@@ -30,6 +30,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   Programs that `prom build` makes now carry a new format
   (`prom-program 4`). (PROM-137)
 
+### Changed
+
+- `prom fmt` is written in prom (PROM-147, M10 T1; spec/typed.md §6.65):
+  its rewriting, both passes, moved from 2,100 lines of Rust to
+  `selfhost/fmt.prom`, which is compiled into `prom` with the front end
+  written in prom and works on that front end's tokens and trees as it
+  reads them, with nothing read back into Rust. Its output is the same,
+  byte for byte: the goldens of `tests/fmt.rs` pass as they were, and
+  against 0.17.0, on every `.prom` file of the repository and of v0.9.0,
+  v0.12.0 and v0.15.0 (on stdin, by file, by folder, and writing), on
+  60,000 broken copies of them and on 4,800 small projects, it prints and
+  writes the same. Rust keeps finding, reading and writing the files,
+  running them on threads, and the project's types, which pass 2 asks
+  for to tell a list from text. It is also faster: on Apple M1 Max
+  (best / median, alternated with 0.17.0), `prom fmt --check examples`
+  takes 7.4 / 8.7 ms against 8.5 / 10.9, `prom fmt --check selfhost`
+  43.6 / 50.8 against 58.0 / 62.3, and `prom fmt -` on
+  `selfhost/parser.prom` 32.7 / 36.5 against 37.0 / 40.2; other commands
+  are unchanged. The binary is 1.0 MB larger (13.3 MB), as it carries the
+  new module's code; the playground's module, which never formats, is
+  the same size within 0.7%.
+
 ## [0.17.0] - 2026-12-24
 
 M9 is done: prom reads its programs only with the front end written in

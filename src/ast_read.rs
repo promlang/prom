@@ -104,7 +104,8 @@ pub fn tokens(source: &SourceFile, id: FileId, tokens: &Json) -> R<Vec<crate::to
 }
 
 /// [`read`] and [`tokens`] at once, the tokens read once for both: what
-/// `prom fmt` takes of a file (spec/typed.md §6.61).
+/// `prom fmt` took of a file (spec/typed.md §6.61) before it was written in
+/// prom (§6.65), `selfhost::fmt_read`.
 pub fn read_with_tokens(
     source: &SourceFile,
     id: FileId,

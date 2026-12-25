@@ -105,7 +105,7 @@ pub(crate) fn types(p: &Project, typing: &Value) -> Result<Types, String> {
 /// The kind of a value, as the prom checker writes it with how it typed it
 /// (`kind_code` in `selfhost/values.prom`): a value and the one it holds
 /// may start and end at the same place (`c is not a mark`).
-fn kind_code(e: &Expr) -> u8 {
+pub(crate) fn kind_code(e: &Expr) -> u8 {
     match &e.kind {
         ExprKind::Int(_) => 1,
         ExprKind::Float(_) => 2,

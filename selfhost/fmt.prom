@@ -1,0 +1,3087 @@
+# `prom fmt`, written in prom: rewrites the forms prom 0.16 retired into the
+# ones that replace them (spec/core.md §5.8 and §5.6), and the symbols into
+# their words, leaving every other character of the file as it was.
+#
+# It works in two passes over each file, on what the lexer and the parser
+# written in prom read of it (lexer.prom, parser.prom): its tokens, to find
+# the parentheses around a value, which the tree does not keep, and its
+# tree.
+#
+# 1. A `run` inside a value (`hoisted`). A `run` that is part of a larger
+#    value (`if (run check with x: y) and z:`) moves to a line of its own
+#    above the statement, `set total to run total_of with x: y` (named with
+#    the noun of the flow's name, `noun_of`), and the value uses the name. A
+#    `run` on the right of `and` or `or` runs only when the left side lets
+#    it, as before: in an `if` with no `else`, `if a and (run g) > 1:`
+#    becomes `if a:`, the `run`, then `if g > 1:` around the block, one
+#    level deeper; elsewhere the two sides go through a yes/no name, `set ok
+#    to z`, `if ok:` + the `run`. In `repeat while`, the lines above the loop
+#    are repeated at the end of its body, so the condition is worked out
+#    again before each round. Three cases are left for a person, and
+#    reported: a `run` in an `else if` condition, on the right of
+#    `otherwise`, and inside `together`.
+# 2. Old calls and symbols (`phrased`). Each call of a built-in, `count(x)`,
+#    becomes its phrase, `count of x`, with parentheses only where the
+#    phrase would otherwise be read differently. `part` becomes `characters
+#    a to b of t` on text and `items a to b of l` on a list: the checker's
+#    types (of the whole project, after pass 1) tell which. The same pass
+#    writes the symbols in words (PROM-114): `a.b` as `b of a`, `l[i]` as
+#    `item i of l` (on a list), `[]` as `an empty list`, `[a, b]` as `a, b`
+#    where it is the whole value of a line, and `> < >= <= == !=` as `is
+#    more than`, ... A field named like a phrase word, a module path, a
+#    table's key and the fields of a test keep their symbols.
+#
+# Neither pass changes what a program does: a word form is the same tree.
+#
+# A place in the text is an offset: how many characters come before it.
+# Each change is a range of characters and the text that replaces it; the
+# characters outside the changes, comments included, are copied.
+#
+# src/fmt.rs walks the folders, reads and writes the files, and asks the
+# checker for the types of the project (spec/typed.md §6.65).
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what a file gives -----
+
+# What `prom fmt` makes of a file.
+formatted has:
+    text: text                "the file after both passes; while `waiting`, after pass 1"
+    first: text               "the file after pass 1, which the project's types are worked out on"
+    first_left: list of text  "what pass 1 left for a person, each `<line>: <why>`"
+    left: list of text        "what pass 2 left for a person"
+    waiting: yes/no           "pass 2 asks whether a value is a list, which only the project's types tell: it is done by `phrased_of`, with them"
+    flows: integer            "how many flows the file declares after pass 1, to find their types among the project's"
+
+# A change to a text: the characters from `start` to just before `end`
+# replaced by `text`.
+edit has:
+    start: integer
+    end: integer
+    text: text
+
+# A change, with what it is sorted by: where it starts, then where it ends.
+sorted_edit has:
+    key: integer
+    start: integer
+    end: integer
+    text: text
+
+# Where a value starts and ends.
+bounds has:
+    start: integer
+    end: integer
+
+# A file being rewritten: its text, where its lines start, and where its
+# tokens that hold text start and end (layout tokens are left out).
+page has:
+    source: text
+    size: integer                "how many characters the text has"
+    line_starts: list of integer "where each line starts"
+    tok_start: list of integer   "where each token starts"
+    tok_end: list of integer     "where it ends"
+    tok_kind: list of text       "`(`, `)`, `]`, `i` (a name a call can follow), or `.` (any other)"
+    unit: text                   "the indentation of one level: that of the first indented line, or 4 spaces"
+
+
+# ----- the flows src/fmt.rs runs -----
+
+# Both passes on a file. With `typed`, a file whose second pass needs the
+# project's types (`asks_types`) is left `waiting` after the first.
+flow format_of source as text and typed as yes/no, gives formatted:
+    # Read strictly first, as a project reads it; again, leniently, only
+    # when that finds a `run` inside a larger value (E0117). Without one,
+    # both readings are the same.
+    set strict to run parser.read_of with source: source
+    set lenient to no
+    for each p in problems of strict:
+        if code of p is "E0117":
+            set lenient to yes
+    set first_read to strict
+    if lenient:
+        set first_read to run parser.lenient_read_of with source: source
+    set errors to no
+    for each p in problems of first_read:
+        if not (code of p starts with "W"):
+            set errors to yes
+    set page to run page_of with source: source, tokens: tokens of first_read
+    set first to run hoisted with page: page, tree: tree of first_read, errors: errors
+    set written to text of first
+    set read to strict
+    # A text pass 1 changed is read strictly again.
+    if written is not source:
+        set read to run parser.read_of with source: written
+        set page to run page_of with source: written, tokens: tokens of read
+    set flows to run flow_count with tree: tree of read
+    # A tree src/fmt.rs could not read back (src/ast_read.rs) was an empty
+    # one before prom 0.18: pass 2 changed nothing in such a file, and the
+    # project had no types (spec/typed.md §6.65).
+    if run unreadable with page: page, read: read:
+        finish with formatted:
+            text: written
+            first: written
+            first_left: left of first
+            left: an empty list
+            waiting: no
+            flows: 0
+    if typed:
+        if run asks_types with tree: tree of read, types: table of text, doubts: no:
+            finish with formatted:
+                text: written
+                first: written
+                first_left: left of first
+                left: an empty list
+                waiting: yes
+                flows: flows
+    set phrased to run phrased with page: page, tree: tree of read, types: table of text
+    finish with formatted:
+        text: text of phrased
+        first: written
+        first_left: left of first
+        left: left of phrased
+        waiting: no
+        flows: flows
+
+# Pass 2 on `source`, a text pass 1 left (`format_of`), with the types the
+# checker gave for the flows it declares (`checker.typed_flow`, in order).
+# Those are the types as the checker wrote them down; src/fmt.rs works out
+# from them, on its own trees, a few more where the checker said `unknown`
+# (src/types.rs, `Refine`). When pass 2 asks whether a value is a list
+# whose type that may change, the file is left `waiting` for those types
+# (`phrased_with`).
+flow phrased_of source as text and flows as list of checker.typed_flow, gives formatted:
+    set read to run parser.read_of with source: source
+    set types to run types_of with flows: flows
+    set flow_count to run flow_count with tree: tree of read
+    if run asks_types with tree: tree of read, types: types, doubts: yes:
+        finish with formatted:
+            text: source
+            first: source
+            first_left: an empty list
+            left: an empty list
+            waiting: yes
+            flows: flow_count
+    set page to run page_of with source: source, tokens: tokens of read
+    set phrased to run phrased with page: page, tree: tree of read, types: types
+    finish with formatted:
+        text: text of phrased
+        first: source
+        first_left: an empty list
+        left: left of phrased
+        waiting: no
+        flows: flow_count
+
+# Pass 2 on `source`, a text pass 1 left, where the values that are lists
+# are those of `lists`, each `<line>:<col>:<end line>:<end col>:<kind>`
+# (`types_of`): what src/fmt.rs found in the types of the project.
+flow phrased_with source as text and lists as list of text, gives formatted:
+    set read to run parser.read_of with source: source
+    set page to run page_of with source: source, tokens: tokens of read
+    set types to table of text
+    for each key in lists:
+        set types[key] to "list of unknown"
+    set phrased to run phrased with page: page, tree: tree of read, types: types
+    set flow_count to run flow_count with tree: tree of read
+    finish with formatted:
+        text: text of phrased
+        first: source
+        first_left: an empty list
+        left: left of phrased
+        waiting: no
+        flows: flow_count
+
+# How many flows a file declares: to find the types of a file's flows
+# among those of its project, the files before it are counted.
+flow flows_in source as text, gives integer:
+    set read to run parser.read_of with source: source
+    set page to run page_of with source: source, tokens: tokens of read
+    if run unreadable with page: page, read: read:
+        finish with 0
+    finish with run flow_count with tree: tree of read
+
+flow flow_count tree as checker.tree, gives integer:
+    set n to 0
+    for each d in declarations of tree:
+        if d is "flow":
+            set n to n + 1
+    finish with n
+
+
+# ----- the page -----
+
+flow page_of source as text and tokens as list of lexer.token, gives page:
+    set pieces to source split by "\n"
+    set line_starts to [0]
+    set at to 0
+    set pieces_count to count of pieces
+    for each k from 1 to pieces_count - 1:
+        set piece to item k of pieces
+        set at to at + length of piece + 1
+        add at to line_starts
+    set size to length of source
+    set starts to an empty list
+    for each t in tokens:
+        set offset to run offset_in with line_starts: line_starts, size: size, line: line of t, col: col of t
+        add offset to starts
+    set tok_start to an empty list
+    set tok_end to an empty list
+    set tok_kind to an empty list
+    set total to count of tokens
+    for each k from 1 to total:
+        set t to item k of tokens
+        set kind to kind of t
+        if kind is not one of "newline", "indent", "dedent", "eof":
+            set start to item k of starts
+            set ending to start
+            if kind is "prompt":
+                # A prompt runs to where the token after it starts.
+                set ending to size
+                if k is less than total:
+                    set ending to item k + 1 of starts
+            else if kind is "symbol" or kind is "keyword":
+                set ending to start + length of text of t
+            else:
+                set ending to run word_end with pieces: pieces, line_starts: line_starts, size: size, t: t
+            add start to tok_start
+            add ending to tok_end
+            set shape to "."
+            if kind is "symbol":
+                if text of t is one of "(", ")", "]":
+                    set shape to text of t
+            else if kind is "name":
+                set continues to run continues_a_value with word: text of t
+                if not continues:
+                    set shape to "i"
+            add shape to tok_kind
+    set unit to run indent_unit with source: source
+    finish with page:
+        source: source
+        size: size
+        line_starts: line_starts
+        tok_start: tok_start
+        tok_end: tok_end
+        tok_kind: tok_kind
+        unit: unit
+
+# The offset of a line and column (a column counts characters, from 1): a
+# place past the end of the text is the end of the text.
+flow offset_in line_starts as list of integer and size as integer and line as integer and col as integer, gives integer:
+    set row to line
+    if row is less than 1:
+        set row to 1
+    if row is more than count of line_starts:
+        finish with size
+    set c to col - 1
+    if c is less than 0:
+        set c to 0
+    set at to item row of line_starts + c
+    if at is more than size:
+        finish with size
+    finish with at
+
+# Where a name, a number or a text ends, as the lexer reads it: a name runs
+# over letters, digits, `_` and marks; a number over digits, `_` and one
+# `.` followed by a digit; a text to its closing `"`, or to the end of its
+# line when it is left open (a `\` at the end of a line goes on to the
+# next one).
+flow word_end pieces as list of text and line_starts as list of integer and size as integer and t as lexer.token, gives integer:
+    set row to line of t
+    set line to item row of pieces
+    set col to col of t
+    set kind to kind of t
+    set width to length of text of t
+    if kind is "name":
+        if characters col to col + width - 1 of line is text of t:
+            finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col + width
+        set going to yes
+        repeat while going and col is at most length of line:
+            set c to characters col to col of line
+            set going to c is "_" or c is a letter or c is a digit or c is a mark
+            if going:
+                set col to col + 1
+        finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col
+    if kind is "text":
+        if characters col to col + width + 1 of line is "\"" + text of t + "\"":
+            finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col + width + 2
+        set col to col + 1
+        set closed to no
+        repeat while not closed and col is at most length of line:
+            set c to characters col to col of line
+            if c is "\\" and col is length of line:
+                if row is less than count of pieces:
+                    set row to row + 1
+                    set line to item row of pieces
+                    set col to 1
+                else:
+                    set col to col + 1
+            else if c is "\\":
+                set col to col + 2
+            else:
+                set col to col + 1
+                set closed to c is "\""
+        finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col
+    if kind is "integer" or kind is "number":
+        set dotted to no
+        set going to yes
+        repeat while going and col is at most length of line:
+            set c to characters col to col of line
+            set digit to run is_ascii_digit with c: c
+            set next_digit to run is_ascii_digit with c: characters col + 1 to col + 1 of line
+            if c is "_" or digit:
+                set col to col + 1
+            else if c is "." and not dotted and next_digit:
+                set dotted to yes
+                set col to col + 1
+            else:
+                set going to no
+        finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col
+    finish with run offset_in with line_starts: line_starts, size: size, line: row, col: col
+
+# The indentation of one level: that of the first indented line that is
+# not blank and not a comment, or 4 spaces.
+flow indent_unit source as text, gives text:
+    for each line in lines of source:
+        set n to run leading_spaces with t: line
+        if n is more than 0:
+            set bare to line trimmed
+            if bare is not "" and not (bare starts with "#"):
+                finish with characters 1 to n of line
+    finish with "    "
+
+flow leading_spaces t as text, gives integer:
+    set n to 0
+    set size to length of t
+    repeat while n is less than size and characters n + 1 to n + 1 of t is " ":
+        set n to n + 1
+    finish with n
+
+# The place of a node: where it starts, and just after where it ends.
+flow start_of page as page and line as integer and col as integer, gives integer:
+    finish with run offset_in with line_starts: line_starts of page, size: size of page, line: line, col: col
+
+flow value_start page as page and e as values.expr, gives integer:
+    finish with run offset_in with line_starts: line_starts of page, size: size of page, line: line of e, col: col of e
+
+flow value_end page as page and e as values.expr, gives integer:
+    finish with run offset_in with line_starts: line_starts of page, size: size of page, line: end_line of e, col: end_col of e
+
+# The line of an offset, counted from 1.
+flow line_at page as page and offset as integer, gives integer:
+    set low to 1
+    set high to count of line_starts of page
+    repeat while low is less than high:
+        set middle to (low + high + 1) div 2
+        if item middle of line_starts of page is at most offset:
+            set low to middle
+        else:
+            set high to middle - 1
+    finish with low
+
+# Where the line of an offset starts.
+flow line_start page as page and offset as integer, gives integer:
+    set line_at to run line_at with page: page, offset: offset
+    finish with item line_at of line_starts of page
+
+# The first end of a line at or after an offset, or the end of the text.
+flow line_end page as page and offset as integer, gives integer:
+    set line_at to run line_at with page: page, offset: offset
+    if line_at is less than count of line_starts of page:
+        finish with item line_at + 1 of line_starts of page - 1
+    finish with size of page
+
+# The characters from `start` to just before `end`.
+flow part_of page as page and start as integer and end as integer, gives text:
+    finish with characters start + 1 to end of source of page
+
+
+# ----- tokens -----
+
+# How many tokens start before an offset.
+flow first_at page as page and offset as integer, gives integer:
+    set low to 0
+    set high to count of tok_start of page
+    repeat while low is less than high:
+        set middle to (low + high) div 2
+        if item middle + 1 of tok_start of page is less than offset:
+            set low to middle + 1
+        else:
+            set high to middle
+    finish with low
+
+# The characters of a value: from where it starts to where it ends, widened
+# over the parentheses those cut through (`(a) + (b)` is the value `a) +
+# (b`, the parentheses being no node of the tree).
+flow balanced page as page and start as integer and end as integer, gives bounds:
+    set i to run first_at with page: page, offset: start
+    set j to run first_at with page: page, offset: end
+    set depth to 0
+    set lowest to 0
+    for each k from i + 1 to j:
+        set kind to item k of tok_kind of page
+        if kind is "(":
+            set depth to depth + 1
+        else if kind is ")":
+            set depth to depth - 1
+            if depth is less than lowest:
+                set lowest to depth
+    set from_at to start
+    set k to i
+    set n to 0
+    repeat while n is less than 0 - lowest and k is more than 0:
+        set k to k - 1
+        set from_at to item k + 1 of tok_start of page
+        set n to n + 1
+    set upto to end
+    set total to count of tok_start of page
+    set k to j
+    set n to 0
+    repeat while n is less than depth - lowest and k is less than total:
+        set upto to item k + 1 of tok_end of page
+        set k to k + 1
+        set n to n + 1
+    finish with { start: from_at, end: upto }
+
+flow balanced_value page as page and e as values.expr, gives bounds:
+    set start to run value_start with page: page, e: e
+    set end to run value_end with page: page, e: e
+    finish with run balanced with page: page, start: start, end: end
+
+# Whether the characters from `start` to `end` are right inside a pair of
+# parentheses, not those of a call (`count(x)`).
+flow wrapped page as page and start as integer and end as integer, gives yes/no:
+    set i to run first_at with page: page, offset: start
+    set j to run first_at with page: page, offset: end
+    if i is 0 or j is at least count of tok_start of page:
+        finish with no
+    if item i of tok_kind of page is not "(" or item j + 1 of tok_kind of page is not ")":
+        finish with no
+    if i is more than 1 and item i - 1 of tok_kind of page is one of "i", ")", "]":
+        finish with no
+    finish with yes
+
+# Whether they are right inside a pair of parentheses, those of a call too.
+flow in_parens page as page and start as integer and end as integer, gives yes/no:
+    set i to run first_at with page: page, offset: start
+    set j to run first_at with page: page, offset: end
+    if i is 0 or j is at least count of tok_start of page:
+        finish with no
+    finish with item i of tok_kind of page is "(" and item j + 1 of tok_kind of page is ")"
+
+# `balanced`, with the parentheses around the value too.
+flow grouped page as page and e as values.expr, gives bounds:
+    set b to run balanced_value with page: page, e: e
+    set start to start of b
+    set end to end of b
+    repeat while run wrapped with page: page, start: start, end: end:
+        set i to run first_at with page: page, offset: start
+        set j to run first_at with page: page, offset: end
+        set start to item i of tok_start of page
+        set end to item j + 1 of tok_end of page
+    finish with { start: start, end: end }
+
+# The characters from `start` to `end`, with `edits` made (none overlap;
+# changes at one place keep their order).
+flow applied page as page and start as integer and end as integer and edits as list of edit, gives text:
+    if count of edits is 0:
+        finish with run part_of with page: page, start: start, end: end
+    set keyed to an empty list
+    for each e in edits:
+        add sorted_edit { key: start of e * 1000000000 + end of e, start: start of e, end: end of e, text: text of e } to keyed
+    set pieces to an empty list
+    set at to start
+    for each e in keyed sorted by key:
+        if start of e is at least at:
+            set part_of to run part_of with page: page, start: at, end: start of e
+            add part_of to pieces
+            add text of e to pieces
+            set at to end of e
+    set part_of to run part_of with page: page, start: at, end: end
+    add part_of to pieces
+    finish with pieces joined with ""
+
+
+# ----- the values right inside a value -----
+
+# The values right inside a value, in the order they are worked out.
+flow children_of e as values.expr, gives list of values.expr:
+    when e is "field":
+        finish with [value of e]
+    when e is "index":
+        finish with value of e, index of e
+    when e is "call":
+        finish with [function of e] + arguments of e
+    when e is "run":
+        set found to an empty list
+        for each a in arguments of e:
+            add value of a to found
+        finish with found
+    when e is "unary":
+        finish with [value of e]
+    when e is "binary":
+        finish with left of e, right of e
+    when e is "one_of":
+        finish with [value of e] + items of e
+    when e is "list":
+        finish with items of e
+    when e is "has":
+        finish with value of e, key of e
+    when e is "update":
+        set found to [value of e]
+        for each f in fields of e:
+            add value of f to found
+        finish with found
+    when e is "record":
+        set found to an empty list
+        for each f in fields of e:
+            add value of f to found
+        finish with found
+    otherwise:
+        finish with an empty list
+
+flow has_run e as values.expr, gives yes/no:
+    # Every value inside, in a loop rather than one flow inside another for
+    # each level: a long chain (`a + b + c ...`) goes deeper than flows may
+    # run each other. So do the other walks of a whole value.
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        if x is "run":
+            finish with yes
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with no
+
+# Whether the name `name` is read anywhere in a value.
+flow reads_name e as values.expr and name as text, gives yes/no:
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        if x is "name":
+            if name of x is name:
+                finish with yes
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with no
+
+# ----- words -----
+
+flow is_keyword word as text, gives yes/no:
+    finish with run lexer.is_keyword with word: word
+
+# Words that go on a value already read (`x as text`, `l sorted`, `a div
+# b`, `t starts with p`, ...), or that end one (`to`, `of`, `in`, ...).
+flow continues_a_value word as text, gives yes/no:
+    finish with word is one of "of", "to", "in", "by", "with", "as", "has", "from", "then", "using", "about", "while", "trimmed", "sorted", "split", "joined", "lowercased", "uppercased", "normalized", "decomposed", "div", "mod", "starts", "ends", "contains"
+
+# The built-ins that have a phrase (spec/core.md §5.8).
+flow is_builtin name as text, gives yes/no:
+    finish with name is one of "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem"
+
+# The words of a phrase of one value.
+flow is_phrase_word word as text, gives yes/no:
+    finish with word is one of "count", "length", "first", "last", "keys", "lines", "characters", "character", "sum"
+
+# Whether a character counts in a word: a letter, a digit or `_`.
+flow is_word_character c as text, gives yes/no:
+    finish with c is "_" or c is a letter or c is a digit
+
+flow is_ascii_digit c as text, gives yes/no:
+    finish with c is one of "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+
+# The first character of a text, or a space when it is empty.
+flow first_character t as text, gives text:
+    if t is "":
+        finish with " "
+    finish with characters 1 to 1 of t
+
+# The word a text starts with, if it starts with one.
+flow first_word t as text, gives text:
+    set n to 0
+    set size to length of t
+    set going to yes
+    repeat while going and n is less than size:
+        set c to characters n + 1 to n + 1 of t
+        set going to run is_word_character with c: c
+        if going:
+            set n to n + 1
+    finish with characters 1 to n of t
+
+# A text without the spaces it starts with.
+flow without_leading_spaces t as text, gives text:
+    set n to run leading_spaces with t: t
+    finish with characters n + 1 to (length of t) of t
+
+# A text without the ends of lines it ends with.
+flow without_trailing_newlines t as text, gives text:
+    set n to length of t
+    repeat while n is more than 0 and characters n to n of t is "\n":
+        set n to n - 1
+    finish with characters 1 to n of t
+
+# A text without the white space it ends with.
+flow trim_end t as text, gives text:
+    set n to length of t
+    repeat while n is more than 0 and characters n to n of t trimmed is "":
+        set n to n - 1
+    finish with characters 1 to n of t
+
+flow repeated t as text and n as integer, gives text:
+    set out to ""
+    for each k from 1 to n:
+        set out to out + t
+    finish with out
+
+# Whether `t` is a name: a letter or `_`, then letters, digits and `_`,
+# and not a keyword.
+flow is_name t as text, gives yes/no:
+    if t is "":
+        finish with no
+    set c to characters 1 to 1 of t
+    if not (c is a letter or c is "_"):
+        finish with no
+    set size to length of t
+    for each k from 2 to size:
+        set word_character to run is_word_character with c: characters k to k of t
+        if not word_character:
+            finish with no
+    if run is_keyword with word: t:
+        finish with no
+    finish with yes
+
+
+# ----- pass 1: `run` inside a value -----
+
+# A line to put above a statement, `depth` levels deeper than it.
+pre_line has:
+    depth: integer
+    text: text
+
+# What pass 1 has made of a file so far.
+hoisting has:
+    edits: list of edit       "the changes made, by the statements done"
+    left: list of text        "what was left for a person: `<line>: <why>`"
+    names: table of yes/no    "every name written in the flow at hand: a new name is none of them"
+    temps: table of text      "the names this pass made in the flow at hand, each with the flow whose result it holds (empty for a yes/no name)"
+    in_use: table of yes/no   "the names made for the statement at hand: each holds a value until the statement reads it, so none is used twice"
+    pre: list of pre_line     "the lines to put above the statement at hand"
+    local: list of edit       "the changes inside the statement at hand"
+    why: text                 "why the statement at hand cannot be rewritten; empty while it can"
+
+# A hoisting, and a text: a value with its `run`s replaced, or a name.
+hoisted_text has:
+    h: hoisting
+    text: text
+
+# What pass 1 gives: the new text, and what was left for a person.
+first_pass has:
+    text: text
+    left: list of text
+
+# Pass 1 on a file: each `run` inside a larger value moves to a line of its
+# own. `tree` is what the parser read of the text, leniently (a `run`
+# inside a larger value read without an error); with `errors`, it had
+# syntax errors and nothing is changed.
+flow hoisted page as page and tree as checker.tree and errors as yes/no, gives first_pass:
+    if errors:
+        finish with { text: source of page, left: [" has syntax errors: fix them, then run `prom fmt` again"] }
+    set h to hoisting:
+        edits: an empty list
+        left: an empty list
+        names: table of yes/no
+        temps: table of text
+        in_use: table of yes/no
+        pre: an empty list
+        local: an empty list
+        why: ""
+    for each d in declarations of tree:
+        if d is "flow":
+            set names to run flow_names with f: d
+            set h to h with names: names, temps: table of text
+            set h to run hoist_block with page: page, h: h, body: body of d, in_together: no
+    set written to run applied with page: page, start: 0, end: size of page, edits: edits of h
+    finish with { text: written, left: left of h }
+
+# Every name written in a flow: its inputs, and the names its statements
+# make or read.
+flow flow_names f as checker.declaration, gives table of yes/no:
+    set names to table of yes/no
+    if f is "flow":
+        for each i in inputs of f:
+            set names[name of i] to yes
+        set names to run statement_names with body: body of f, names: names
+    finish with names
+
+flow statement_names body as list of statements.statement and names as table of yes/no, gives table of yes/no:
+    set found to names
+    for each s in body:
+        when s is "ask":
+            set found[name of s] to yes
+        when s is "set":
+            set found[name of s] to yes
+            set found to run value_names_in with e: value of s, names: found
+        when s is "add":
+            set found[list of s] to yes
+            set found to run value_names_in with e: value of s, names: found
+        when s is set_entry:
+            set found to run value_names_in with e: key of s, names: found
+            set found to run value_names_in with e: value of s, names: found
+        when s is remove:
+            set found to run value_names_in with e: key of s, names: found
+        when s is "if":
+            set found to run value_names_in with e: condition of s, names: found
+            set found to run statement_names with body: body of s, names: found
+            if else_body of s is not missing:
+                set found to run statement_names with body: else_body of s otherwise an empty list, names: found
+        when s is "when":
+            for each a in arms of s:
+                set found to run statement_names with body: body of a, names: found
+            if otherwise_body of s is not missing:
+                set found to run statement_names with body: otherwise_body of s otherwise an empty list, names: found
+        when s is for_each:
+            set found[variable of s] to yes
+            set found to run value_names_in with e: s.in, names: found
+            set found to run statement_names with body: body of s, names: found
+        when s is for_range:
+            set found[variable of s] to yes
+            set found to run value_names_in with e: s.from, names: found
+            set found to run value_names_in with e: s.to, names: found
+            set found to run statement_names with body: body of s, names: found
+        when s is repeat_while:
+            set found to run value_names_in with e: condition of s, names: found
+            set found to run statement_names with body: body of s, names: found
+        when s is "finish":
+            if value of s is not missing:
+                set found to run value_names_in with e: value of s, names: found
+        when s is "stop":
+            set found to run value_names_in with e: message of s, names: found
+        when s is hand_over:
+            for each a in arguments of s:
+                set found to run value_names_in with e: value of a, names: found
+        when s is "together":
+            set found to run statement_names with body: branches of s, names: found
+        when s is expression:
+            set found to run value_names_in with e: value of s, names: found
+        otherwise:
+            set found to found
+    finish with found
+
+flow value_names_in e as values.expr and names as table of yes/no, gives table of yes/no:
+    set found to names
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        if x is "name":
+            set found[name of x] to yes
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with found
+
+flow hoist_block page as page and h as hoisting and body as list of statements.statement and in_together as yes/no, gives hoisting:
+    set now to h
+    for each s in body:
+        set now to run hoist_statement with page: page, h: now, s: s, in_together: in_together
+    finish with now
+
+# Where a statement starts: its first word, or a value of its own, with the
+# parentheses it starts in.
+flow statement_start page as page and s as statements.statement, gives integer:
+    if s is expression:
+        set b to run balanced_value with page: page, e: value of s
+        finish with start of b
+    finish with run start_of with page: page, line: line of s, col: col of s
+
+# The hoisting with a note on the line of `offset`.
+flow noted_at page as page and h as hoisting and offset as integer and why as text, gives hoisting:
+    set line_at to run line_at with page: page, offset: offset
+    set left to left of h
+    add line_at as text + ": " + why to left
+    finish with h with left: left
+
+flow hoist_statement page as page and h as hoisting and s as statements.statement and in_together as yes/no, gives hoisting:
+    set now to h
+    # The blocks inside, first.
+    when s is "if":
+        set now to run hoist_block with page: page, h: now, body: body of s, in_together: in_together
+        if else_body of s is not missing:
+            set now to run hoist_block with page: page, h: now, body: else_body of s otherwise an empty list, in_together: in_together
+    when s is "when":
+        for each a in arms of s:
+            set now to run hoist_block with page: page, h: now, body: body of a, in_together: in_together
+        if otherwise_body of s is not missing:
+            set now to run hoist_block with page: page, h: now, body: otherwise_body of s otherwise an empty list, in_together: in_together
+    when s is for_each:
+        set now to run hoist_block with page: page, h: now, body: body of s, in_together: in_together
+    when s is for_range:
+        set now to run hoist_block with page: page, h: now, body: body of s, in_together: in_together
+    when s is repeat_while:
+        set now to run hoist_block with page: page, h: now, body: body of s, in_together: in_together
+    when s is "together":
+        set now to run hoist_block with page: page, h: now, body: branches of s, in_together: yes
+    otherwise:
+        set now to now
+    set start to run statement_start with page: page, s: s
+    set now to now with in_use: table of yes/no
+    if not in_together:
+        set nested to run nested_if with page: page, h: now, s: s, start: start
+        if why of nested is "done":
+            finish with nested with why: ""
+        set now to nested
+    set ls to run line_start with page: page, offset: start
+    set prefix to run part_of with page: page, start: ls, end: start
+    # `set going to c is "_" or (run is_digit with c: c)`: `going` is
+    # worked out in place, by the lines of `lazy`.
+    if s is "set" and not in_together and prefix trimmed is "":
+        set value to value of s
+        if value is "binary":
+            if op of value is one of "and", "or":
+                set right_runs to run has_run with e: right of value
+                set reads_name to run reads_name with e: value, name: name of s
+                if right_runs and not reads_name:
+                    set now to now with pre: an empty list, why: ""
+                    set lazy to run lazy with page: page, h: now, op: op of value, l: left of value, r: right of value, depth: 0, named: name of s
+                    set now to h of lazy
+                    if why of now is not "":
+                        set why to why of now
+                        set now to now with why: ""
+                        finish with run noted_at with page: page, h: now, offset: start, why: why
+                    set lines to run lines_of with page: page, pre: pre of now, indent: prefix
+                    set g to run grouped with page: page, e: value
+                    set bare to run without_leading_spaces with t: lines
+                    set bare to run without_trailing_newlines with t: bare
+                    set edits to edits of now
+                    add { start: start, end: end of g, text: bare } to edits
+                    finish with now with edits: edits, pre: an empty list
+    set now to now with pre: an empty list, local: an empty list, why: ""
+    when s is "set":
+        set now to run whole with page: page, h: now, e: value of s
+    when s is expression:
+        set now to run whole with page: page, h: now, e: value of s
+    when s is "add":
+        set now to run whole with page: page, h: now, e: value of s
+    when s is "finish":
+        if value of s is not missing:
+            set now to run whole with page: page, h: now, e: value of s
+    when s is "stop":
+        set now to run whole with page: page, h: now, e: message of s
+    when s is set_entry:
+        set now to run collect with page: page, h: now, e: key of s, depth: 0
+        if why of now is "":
+            set now to run whole with page: page, h: now, e: value of s
+    when s is remove:
+        set now to run collect with page: page, h: now, e: key of s, depth: 0
+    when s is "if":
+        set now to run whole with page: page, h: now, e: condition of s
+    when s is repeat_while:
+        set now to run whole with page: page, h: now, e: condition of s
+    when s is for_each:
+        set now to run whole with page: page, h: now, e: s.in
+    when s is for_range:
+        set now to run collect with page: page, h: now, e: s.from, depth: 0
+        if why of now is "":
+            set now to run collect with page: page, h: now, e: s.to, depth: 0
+    when s is hand_over:
+        for each a in arguments of s:
+            if why of now is "":
+                set now to run collect with page: page, h: now, e: value of a, depth: 0
+    otherwise:
+        set now to now
+    if why of now is not "":
+        set why to why of now
+        set now to now with why: "", pre: an empty list, local: an empty list
+        finish with run noted_at with page: page, h: now, offset: start, why: why
+    set pre to pre of now
+    set local to local of now
+    set now to now with pre: an empty list, local: an empty list
+    if count of pre is 0:
+        set edits to edits of now
+        for each e in local:
+            add e to edits
+        finish with now with edits: edits
+    set bare_prefix to prefix trimmed
+    if in_together:
+        finish with run noted_at with page: page, h: now, offset: start, why: "a `run` inside a value in `together`: give its result a name in a flow of its own"
+    if bare_prefix is "else":
+        finish with run noted_at with page: page, h: now, offset: start, why: "a `run` inside the condition of `else if`: write `else:`, then the `run` on a line of its own, then `if`"
+    set edits to edits of now
+    set indent to prefix
+    set lead to ""
+    if bare_prefix is not "":
+        if not (bare_prefix ends with ":"):
+            finish with run noted_at with page: page, h: now, offset: start, why: "a `run` inside a value here: give its result a name on a line of its own"
+        # A one-line body (`when c is "(": set ...`) becomes a block.
+        set spaces to run leading_spaces with t: prefix
+        set trimmed_prefix to run trim_end with t: prefix
+        set colon to ls + length of trimmed_prefix
+        set indent to characters 1 to spaces of prefix + unit of page
+        add { start: colon, end: start, text: "" } to edits
+        set lead to "\n" + indent
+    set lines to run lines_of with page: page, pre: pre, indent: indent
+    set bare to run without_leading_spaces with t: lines
+    add { start: start, end: start, text: lead + bare + indent } to edits
+    for each e in local:
+        add e to edits
+    set now to now with edits: edits
+    # `repeat while`: the same lines at the end of the body, so the
+    # condition is worked out again before the next round.
+    if s is repeat_while:
+        set ends to no
+        set body to body of s
+        if count of body is more than 0:
+            set last_statement to last of body
+            set ends to last_statement is one of "finish", "stop", hand_over
+            if not ends:
+                set fs to run statement_start with page: page, s: first of body
+                set body_ls to run line_start with page: page, offset: fs
+                set body_indent to run part_of with page: page, start: body_ls, end: fs
+                if body_indent trimmed is not "":
+                    finish with run noted_at with page: page, h: now, offset: start, why: "`repeat while` with its body on the same line: write the body as a block"
+                set end_of_statement to run start_of with page: page, line: end_line of s, col: end_col of s
+                set eol to run line_end with page: page, offset: end_of_statement
+                set more to run lines_of with page: page, pre: pre, indent: body_indent
+                set more to run without_trailing_newlines with t: more
+                set edits to edits of now
+                add { start: eol, end: eol, text: "\n" + more } to edits
+                set now to now with edits: edits
+    finish with now
+
+# The lines of `pre`, at `indent`, each ending with an end of line.
+flow lines_of page as page and pre as list of pre_line and indent as text, gives text:
+    set out to an empty list
+    for each p in pre:
+        add indent to out
+        for each k from 1 to depth of p:
+            add unit of page to out
+        add text of p to out
+        add "\n" to out
+    finish with out joined with ""
+
+# `if a and (run g) > 1:` with no `else`, its block on the lines below: the
+# `run` goes inside an `if a:`, and the block one level deeper, under `if
+# g > 1:`. This keeps the right side from running when the left one is
+# `no`, as `and` does, without a yes/no name. Gives the hoisting with `why`
+# set to `done` when it did; otherwise as it was, but for the names a
+# failed attempt made (when the statement is not such an `if`, or when a
+# line of its block changes too).
+flow nested_if page as page and h as hoisting and s as statements.statement and start as integer, gives hoisting:
+    if s is not "if":
+        finish with h
+    when s is "if":
+        if else_body of s is not missing:
+            finish with h
+        set cond to condition of s
+        if cond is not "binary":
+            finish with h
+        when cond is "binary":
+            if op of cond is not "and":
+                finish with h
+            set l to left of cond
+            set r to right of cond
+            set ls to run line_start with page: page, offset: start
+            set indent to run part_of with page: page, start: ls, end: start
+            set right_runs to run has_run with e: r
+            set left_runs to run has_run with e: l
+            if not right_runs or left_runs or indent trimmed is not "":
+                finish with h
+            set g to run grouped with page: page, e: cond
+            # The `:` right after the condition, then the end of the line.
+            set source to source of page
+            set colon to end of g
+            repeat while colon is less than size of page and characters colon + 1 to colon + 1 of source is " ":
+                set colon to colon + 1
+            if characters colon + 1 to colon + 1 of source is not ":":
+                finish with h
+            set after to colon + 1
+            repeat while after is less than size of page and characters after + 1 to after + 1 of source is " ":
+                set after to after + 1
+            if characters after + 1 to after + 1 of source is not one of "\n", "\r", "#":
+                finish with h
+            if count of body of s is 0:
+                finish with h
+            set body_start to size of page
+            set eol to run line_end with page: page, offset: colon
+            if eol is less than size of page:
+                set body_start to eol + 1
+            set body_end to run start_of with page: page, line: end_line of s, col: end_col of s
+            if body_start is at least body_end:
+                finish with h
+            for each e in edits of h:
+                if end of e is more than body_start and start of e is less than body_end:
+                    finish with h
+            set now to h with pre: an empty list
+            set rewrite to run rewrite with page: page, h: now, e: r, depth: 0
+            set now to h of rewrite
+            if why of now is not "":
+                finish with now with why: "", pre: an empty list
+            set right_text to text of rewrite
+            set pre to pre of now
+            set lg to run grouped with page: page, e: l
+            set left_text to run part_of with page: page, start: start of lg, end: end of lg
+            set inner to indent + unit of page
+            set pieces to an empty list
+            for each p in pre:
+                add "\n" + inner to pieces
+                for each k from 1 to depth of p:
+                    add unit of page to pieces
+                add text of p to pieces
+            add "\n" + inner + "if " + right_text + ":" to pieces
+            set edits to edits of now
+            add { start: start of g, end: end of g, text: left_text } to edits
+            add { start: colon + 1, end: colon + 1, text: pieces joined with "" } to edits
+            # The block, one level deeper.
+            set at to body_start
+            repeat while at is less than body_end:
+                set line_end to run line_end with page: page, offset: at
+                set line_text to run part_of with page: page, start: at, end: line_end
+                if line_text trimmed is not "":
+                    add { start: at, end: at, text: unit of page } to edits
+                set at to line_end + 1
+            finish with now with edits: edits, pre: an empty list, why: "done"
+        otherwise:
+            finish with h
+    otherwise:
+        finish with h
+
+# A value that fills a whole position: a `run` that is all of it stays
+# (without parentheses); the values given to it are looked at.
+flow whole page as page and h as hoisting and e as values.expr, gives hoisting:
+    if e is not "run":
+        finish with run collect with page: page, h: h, e: e, depth: 0
+    set now to h
+    when e is "run":
+        for each a in arguments of e:
+            if why of now is "":
+                set now to run collect with page: page, h: now, e: value of a, depth: 0
+    otherwise:
+        set now to now
+    if why of now is not "":
+        finish with now
+    # `set x to (run f)`: the parentheses go.
+    set b to run balanced_value with page: page, e: e
+    set s to start of b
+    set t to end of b
+    set s2 to s
+    set t2 to t
+    repeat while run wrapped with page: page, start: s2, end: t2:
+        set i to run first_at with page: page, offset: s2
+        set j to run first_at with page: page, offset: t2
+        set s2 to item i of tok_start of page
+        set t2 to item j + 1 of tok_end of page
+    if s2 is s and t2 is t:
+        finish with now
+    set inside to an empty list
+    set rest to an empty list
+    for each x in local of now:
+        if start of x is at least s and end of x is at most t:
+            add x to inside
+        else:
+            add x to rest
+    set inner to run applied with page: page, start: s, end: t, edits: inside
+    add { start: s2, end: t2, text: inner } to rest
+    finish with now with local: rest
+
+# The text of a value with its `run`s replaced, their lines added to `pre`
+# at `depth`.
+flow rewrite page as page and h as hoisting and e as values.expr and depth as integer, gives hoisted_text:
+    set saved to local of h
+    set now to h with local: an empty list
+    set now to run collect with page: page, h: now, e: e, depth: depth
+    if why of now is not "":
+        finish with { h: (now with local: saved), text: "" }
+    set g to run grouped with page: page, e: e
+    set inside to an empty list
+    for each x in local of now:
+        if start of x is at least start of g and end of x is at most end of g:
+            add x to inside
+    set written to run applied with page: page, start: start of g, end: end of g, edits: inside
+    finish with { h: (now with local: saved), text: written }
+
+# The arguments of a `run` with their `run`s replaced: ` with a: x, b: y`,
+# or nothing.
+flow run_arguments page as page and h as hoisting and arguments as list of checker.argument and depth as integer, gives hoisted_text:
+    set now to h
+    set parts to an empty list
+    for each a in arguments:
+        set rewrite to run rewrite with page: page, h: now, e: value of a, depth: depth
+        set now to h of rewrite
+        if why of now is not "":
+            finish with { h: now, text: "" }
+        add name of a + ": " + text of rewrite to parts
+    if count of parts is 0:
+        finish with { h: now, text: "" }
+    finish with { h: now, text: " with " + parts joined with ", " }
+
+flow collect page as page and h as hoisting and e as values.expr and depth as integer, gives hoisting:
+    # Nothing to do in a value without a `run`.
+    set runs to run has_run with e: e
+    if not runs:
+        finish with h
+    when e is "run":
+        set arguments to run run_arguments with page: page, h: h, arguments: arguments of e, depth: depth
+        set now to h of arguments
+        if why of now is not "":
+            finish with now
+        set temp to run temp with h: now, target: target of e
+        set now to h of temp
+        set pre to pre of now
+        add { depth: depth, text: "set " + text of temp + " to run " + target of e + text of arguments } to pre
+        set g to run grouped with page: page, e: e
+        set local to local of now
+        add { start: start of g, end: end of g, text: text of temp } to local
+        finish with now with pre: pre, local: local
+    when e is "binary":
+        if op of e is one of "and", "or":
+            if run has_run with e: right of e:
+                set lazy to run lazy with page: page, h: h, op: op of e, l: left of e, r: right of e, depth: depth, named: ""
+                set now to h of lazy
+                if why of now is not "":
+                    finish with now
+                set g to run grouped with page: page, e: e
+                set local to local of now
+                add { start: start of g, end: end of g, text: text of lazy } to local
+                finish with now with local: local
+    when e is "call":
+        set f to function of e
+        if f is "name" and count of arguments of e is 2:
+            when f is "name":
+                if name of f is "value_or":
+                    if run has_run with e: item 2 of arguments of e:
+                        finish with h with why: "a `run` on the right of `otherwise` (`value_or`) runs only when the value is missing: write an `if ... is missing:` with the `run` inside it"
+            otherwise:
+                set skip to yes
+    otherwise:
+        set skip to yes
+    if e is "binary":
+        # A chain (`a + b + c ...`) down its left side, in a loop (see
+        # `inside`): the same lines, in the same order.
+        set spine to [e]
+        set lowest to e
+        set going to yes
+        repeat while going:
+            set going to no
+            when lowest is "binary":
+                set below to left of lowest
+                if below is "binary":
+                    set lazy_below to no
+                    if op of below is one of "and", "or":
+                        set lazy_below to run has_run with e: right of below
+                    set below_runs to run has_run with e: below
+                    if below_runs and not lazy_below:
+                        add below to spine
+                        set lowest to below
+                        set going to yes
+            otherwise:
+                set skip to yes
+        set now to h
+        when lowest is "binary":
+            set now to run collect with page: page, h: now, e: left of lowest, depth: depth
+        otherwise:
+            set skip to yes
+        set n to count of spine
+        for each k from 1 to n:
+            set node to item n - k + 1 of spine
+            when node is "binary":
+                if why of now is "":
+                    set now to run collect with page: page, h: now, e: right of node, depth: depth
+            otherwise:
+                set skip to yes
+        finish with now
+    set now to h
+    set children_of to run children_of with e: e
+    for each c in children_of:
+        if why of now is "":
+            set now to run collect with page: page, h: now, e: c, depth: depth
+    finish with now
+
+# `l and r` or `l or r` where `r` has a `run`: lines that work it out into
+# a yes/no name (`named`, or a new one), which is given back. The right
+# side runs only when the left one lets it. The left side is the condition
+# of an `if`, so what it says about a value (`x is not missing`, `s is
+# question`) holds for the right side, as in `and` and `or`.
+flow lazy page as page and h as hoisting and op as text and l as values.expr and r as values.expr and depth as integer and named as text, gives hoisted_text:
+    set rewrite to run rewrite with page: page, h: h, e: l, depth: depth
+    set now to h of rewrite
+    if why of now is not "":
+        finish with { h: now, text: "" }
+    set left_text to text of rewrite
+    set flag to ""
+    set temps to temps of now
+    set made_for to temps[left_text]
+    set pre to pre of now
+    if named is "" and made_for is not missing and made_for is "":
+        set negation to ""
+        if op is "or":
+            set negation to "not "
+        add { depth: depth, text: "if " + negation + left_text + ":" } to pre
+        set flag to left_text
+    else:
+        set flag to named
+        if named is "":
+            set temp to run temp with h: now, target: ""
+            set now to h of temp
+            set flag to text of temp
+        if op is "and":
+            add { depth: depth, text: "set " + flag + " to no" } to pre
+            add { depth: depth, text: "if " + left_text + ":" } to pre
+        else:
+            add { depth: depth, text: "set " + flag + " to yes" } to pre
+            add { depth: depth, text: "if not (" + left_text + "):" } to pre
+    set now to now with pre: pre
+    set right_text to ""
+    if r is "run":
+        when r is "run":
+            # `set ok to run f`: the `run` is all of the value.
+            set arguments to run run_arguments with page: page, h: now, arguments: arguments of r, depth: depth + 1
+            set now to h of arguments
+            if why of now is not "":
+                finish with { h: now, text: "" }
+            set right_text to "run " + target of r + text of arguments
+        otherwise:
+            set right_text to ""
+    else:
+        set rewrite to run rewrite with page: page, h: now, e: r, depth: depth + 1
+        set now to h of rewrite
+        if why of now is not "":
+            finish with { h: now, text: "" }
+        set right_text to text of rewrite
+    set pre to pre of now
+    add { depth: depth + 1, text: "set " + flag + " to " + right_text } to pre
+    finish with { h: (now with pre: pre), text: flag }
+
+# A new name for the result of `run target` (a noun from the flow's name,
+# `noun_of`), or for a yes/no value (`target` empty: `ok`). The same name
+# is used again for the same flow; never one written in the flow.
+flow temp h as hoisting and target as text, gives hoisted_text:
+    set base to "ok"
+    if target is not "":
+        set parts to target split by "."
+        set base to run noun_of with name: last of parts
+    set n to 1
+    set temps to temps of h
+    set in_use to in_use of h
+    repeat while yes:
+        set name to base
+        if n is more than 1:
+            set name to base + "_" + n as text
+        set keyword to run is_keyword with word: name
+        set used to in_use has name
+        set free to not (names of h has name) and not keyword and not used
+        set made_for to temps[name]
+        if made_for is not missing:
+            # Made before for the same flow, by another statement: its
+            # result has the same type.
+            if (made_for otherwise "") is target and not used:
+                set in_use[name] to yes
+                finish with { h: (h with in_use: in_use), text: name }
+        else if free:
+            set temps[name] to target
+            set in_use[name] to yes
+            finish with { h: (h with temps: temps, in_use: in_use), text: name }
+        set n to n + 1
+    finish with { h: h, text: base }
+
+# A name for the result of the flow `name`: the noun in its name, so that
+# the line reads `set total to run total_of`, `set step to run find_step`.
+# Words before or after it that say what the flow does (`_of`, `check_`,
+# `find_`, ...) are left out; a name that would read as a phrase word
+# (`first`, `count`), a type (`text`) or that is empty keeps the flow's
+# name.
+flow noun_of name as text, gives text:
+    set noun to name
+    set stripped to no
+    for each suffix in "_of", "_at", "_for", "_in", "_from" and "_with":
+        if not stripped and noun ends with suffix:
+            set noun to characters 1 to (length of noun - length of suffix) of noun
+            set stripped to yes
+    set stripped to no
+    for each prefix in "get_", "make_", "find_", "read_", "check_", "parse_", "build_", "compute_", "load_", "fetch_", "look_up_", "work_out_", "count_" and "list_":
+        if not stripped and noun starts with prefix:
+            set noun to characters (length of prefix + 1) to (length of noun) of noun
+            set stripped to yes
+    if noun is "":
+        finish with name
+    set c to characters 1 to 1 of noun
+    if run is_ascii_digit with c: c:
+        finish with name
+    if run is_keyword with word: noun:
+        finish with name
+    if run continues_a_value with word: noun:
+        finish with name
+    if noun is one of "count", "length", "first", "last", "keys", "lines", "characters", "character", "sum", "item", "items", "read", "table", "run", "an", "text", "number", "integer", "list":
+        finish with name
+    finish with noun
+
+
+# ----- pass 2: old calls and symbols -----
+
+# How tightly a value holds together, for parentheses (spec/core.md §5.8):
+# a value of a lower level needs them where a higher one is wanted.
+#
+#   0 `or`, 1 `and`, 2 `not`, 3 `otherwise`, 4 a comparison, 5 `+ -`,
+#   6 `* /`, 7 a phrase after a value (`as text`, `sorted`, ...), 8 `-x`,
+#   9 `of` (a phrase of one value, a field, an item), 10 a term.
+#   -1: only a whole value (`run ... with`, `w with f: v`).
+#   11: a position of `item i of l` or `characters a to b of t`: a value
+#   with `+ - * /` where a name before `of` is a name, so a field written
+#   in words needs parentheses there (spec/core.md §5.8).
+
+# What pass 2 looks at a file with.
+scope has:
+    page: page
+    values: table of yes/no  "the names the flow at hand makes values with (inputs, `set`, `ask`, loops): a field of one of them is written in words, a dotted name that starts with anything else (`step.done`, an option of a choice) is not"
+    in_test: yes/no          "in a test: only comparisons and lists are written in words there"
+    types: table of text     "the type of each value the checker typed, by `<line>:<col>:<end line>:<end col>:<kind>`; empty without types"
+
+# The changes pass 2 has made, and what it left for a person.
+phrasing has:
+    edits: list of edit
+    left: list of text
+
+# A value written out, at a level; `ok` is no when it could not be.
+rendered has:
+    ok: yes/no
+    text: text
+    level: integer
+    left: list of text
+
+# What pass 2 gives: the new text, and what was left for a person.
+second_pass has:
+    text: text
+    left: list of text
+
+# The types the checker gave for a file's flows (`checker.typed_flow`), by
+# where each value starts and ends and its kind (values.logged).
+flow types_of flows as list of checker.typed_flow, gives table of text:
+    set types to table of text
+    for each f in flows:
+        set texts to type_texts of f
+        set log to log of f
+        set entries to count of log div 3
+        for each k from 1 to entries:
+            set code to item 3 * k - 2 of log
+            set how to code mod 32
+            if how is at most 1:
+                set kind to code mod 1024 div 32
+                set n to code div 1024
+                set from_at to item 3 * k - 1 of log
+                set upto to item 3 * k of log
+                set key to from_at div 16777216 as text + ":" + from_at mod 16777216 as text + ":" + upto div 16777216 as text + ":" + upto mod 16777216 as text + ":" + kind as text
+                set types[key] to item n of texts
+    finish with types
+
+# Whether a file's second pass asks whether a value is a list, which only
+# the checker's types tell: `l[i]`, `part(...)` and `item(...)` on a value
+# that is not a list written out (`is_list`). With `doubts`, only whether
+# it asks so of a value whose type in `types` (`types_of`) src/fmt.rs may
+# change (`doubtful`).
+flow asks_types tree as checker.tree and types as table of text and doubts as yes/no, gives yes/no:
+    for each d in declarations of tree:
+        when d is "flow":
+            set flow_asks to run statements_ask with body: body of d, types: types, doubts: doubts
+            if flow_asks:
+                finish with yes
+        when d is "test":
+            for each i in inputs of d:
+                if run value_asks with e: value of i, in_test: yes, types: types, doubts: doubts:
+                    finish with yes
+            for each p in pretends of d:
+                for each v in values of p:
+                    if run value_asks with e: v, in_test: yes, types: types, doubts: doubts:
+                        finish with yes
+            if result of d is not missing:
+                set result to result of d
+                if result is not missing:
+                    if run value_asks with e: value of result, in_test: yes, types: types, doubts: doubts:
+                        finish with yes
+        otherwise:
+            set skip to yes
+    finish with no
+
+flow statements_ask body as list of statements.statement and types as table of text and doubts as yes/no, gives yes/no:
+    for each s in body:
+        set values_here to run statement_values with s: s
+        for each v in values_here:
+            if run value_asks with e: v, in_test: no, types: types, doubts: doubts:
+                finish with yes
+        set blocks to run statement_blocks with s: s
+        for each b in blocks:
+            if run statements_ask with body: b, types: types, doubts: doubts:
+                finish with yes
+    finish with no
+
+# The values of a statement that pass 2 looks at, its blocks left out.
+flow statement_values s as statements.statement, gives list of values.expr:
+    when s is "ask":
+        finish with about of s otherwise an empty list
+    when s is "set":
+        finish with [value of s]
+    when s is expression:
+        finish with [value of s]
+    when s is "add":
+        finish with [value of s]
+    when s is set_entry:
+        finish with key of s, value of s
+    when s is remove:
+        finish with [key of s]
+    when s is "if":
+        finish with [condition of s]
+    when s is "when":
+        set found to [subject of s]
+        for each a in arms of s:
+            set found to found + values of a
+        finish with found
+    when s is for_each:
+        finish with [s.in]
+    when s is for_range:
+        finish with s.from, s.to
+    when s is repeat_while:
+        finish with [condition of s]
+    when s is "finish":
+        set found to an empty list
+        if value of s is not missing:
+            add value of s to found
+        finish with found
+    when s is "stop":
+        finish with [message of s]
+    when s is hand_over:
+        set found to an empty list
+        for each a in arguments of s:
+            add value of a to found
+        finish with found
+    otherwise:
+        finish with an empty list
+
+# The blocks of a statement.
+flow statement_blocks s as statements.statement, gives list of list of statements.statement:
+    when s is "if":
+        set found to [body of s]
+        if else_body of s is not missing:
+            add else_body of s otherwise an empty list to found
+        finish with found
+    when s is "when":
+        set found to an empty list
+        for each a in arms of s:
+            add body of a to found
+        if otherwise_body of s is not missing:
+            add otherwise_body of s otherwise an empty list to found
+        finish with found
+    when s is for_each:
+        finish with [body of s]
+    when s is for_range:
+        finish with [body of s]
+    when s is repeat_while:
+        finish with [body of s]
+    when s is "together":
+        finish with [branches of s]
+    otherwise:
+        finish with an empty list
+
+flow value_asks e as values.expr and in_test as yes/no and types as table of text and doubts as yes/no, gives yes/no:
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        when x is "index":
+            if not in_test:
+                set base to value of x
+                set start_here to (line of x) * 16777216 + col of x
+                set start_there to (line of base) * 16777216 + col of base
+                if start_here is at least start_there and base is not "list":
+                    if run asked with base: base, types: types, doubts: doubts:
+                        finish with yes
+        when x is "call":
+            set f to function of x
+            if f is "name":
+                when f is "name":
+                    set args to arguments of x
+                    if name of f is "part" and count of args is 3:
+                        if item 1 of args is not "list":
+                            if run asked with base: item 1 of args, types: types, doubts: doubts:
+                                finish with yes
+                    if name of f is "item" and count of args is 2 and not in_test:
+                        if item 1 of args is not "list":
+                            if run asked with base: item 1 of args, types: types, doubts: doubts:
+                                finish with yes
+                otherwise:
+                    set skip to yes
+        otherwise:
+            set skip to yes
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with no
+
+# Whether pass 2 asking whether `base` is a list counts: always, or with
+# `doubts`, when its type is one src/fmt.rs may change (`doubtful`).
+flow asked base as values.expr and types as table of text and doubts as yes/no, gives yes/no:
+    if not doubts:
+        finish with yes
+    finish with run doubtful with types: types, e: base
+
+# Whether src/fmt.rs may tell otherwise than `types` whether `e` is a
+# list. It works out a type only for a value the checker said is `unknown`,
+# and for a name whose type holds `unknown` (src/types.rs, `Refine`); one
+# of a list or a table stays one, but a name of an optional type may
+# become another.
+flow doubtful types as table of text and e as values.expr, gives yes/no:
+    if e is "record":
+        finish with no
+    set kind to run values.kind_code with value: e
+    set key to line of e as text + ":" + col of e as text + ":" + end_line of e as text + ":" + end_col of e as text + ":" + kind as text
+    set ty to types[key]
+    if ty is missing:
+        finish with no
+    if ty is "unknown":
+        finish with yes
+    finish with e is "name" and ty starts with "optional " and ty contains "unknown"
+
+# Pass 2 on a file: each call of a built-in becomes its phrase, and the
+# symbols their words. `types` are the checker's (`types_of`), or empty.
+flow phrased page as page and tree as checker.tree and types as table of text, gives second_pass:
+    set out to phrasing { edits: an empty list, left: an empty list }
+    for each d in declarations of tree:
+        when d is "flow":
+            set values to run flow_values with f: d
+            set sc to scope { page: page, values: values, in_test: no, types: types }
+            set out to run phrase_block with sc: sc, body: body of d, out: out
+        when d is "test":
+            set sc to scope { page: page, values: table of yes/no, in_test: yes, types: types }
+            for each i in inputs of d:
+                set out to run line_value with sc: sc, e: value of i, out: out
+            for each p in pretends of d:
+                for each v in values of p:
+                    set out to run patch with sc: sc, e: v, want: 0, out: out
+            if result of d is not missing:
+                set result to result of d
+                if result is not missing:
+                    set out to run line_value with sc: sc, e: value of result, out: out
+        otherwise:
+            set out to out
+    set written to run applied with page: page, start: 0, end: size of page, edits: edits of out
+    finish with { text: written, left: left of out }
+
+# The names a flow makes values with: its inputs, and the names of `set`,
+# `ask` and loops.
+flow flow_values f as checker.declaration, gives table of yes/no:
+    set names to table of yes/no
+    if f is "flow":
+        for each i in inputs of f:
+            set names[name of i] to yes
+        set names to run block_values with body: body of f, names: names
+    finish with names
+
+flow block_values body as list of statements.statement and names as table of yes/no, gives table of yes/no:
+    set found to names
+    for each s in body:
+        when s is "ask":
+            set found[name of s] to yes
+        when s is "set":
+            set found[name of s] to yes
+        when s is for_each:
+            set found[variable of s] to yes
+            set found to run block_values with body: body of s, names: found
+        when s is for_range:
+            set found[variable of s] to yes
+            set found to run block_values with body: body of s, names: found
+        otherwise:
+            set blocks to run statement_blocks with s: s
+            for each b in blocks:
+                set found to run block_values with body: b, names: found
+    finish with found
+
+flow phrase_block sc as scope and body as list of statements.statement and out as phrasing, gives phrasing:
+    set now to out
+    for each s in body:
+        set now to run phrase_statement with sc: sc, s: s, out: now
+    finish with now
+
+flow phrase_statement sc as scope and s as statements.statement and out as phrasing, gives phrasing:
+    set now to out
+    when s is "ask":
+        for each v in about of s otherwise an empty list:
+            set now to run patch with sc: sc, e: v, want: 9, out: now
+    when s is "set":
+        set now to run line_value with sc: sc, e: value of s, out: now
+    when s is expression:
+        set now to run whole_value with sc: sc, e: value of s, condition: no, out: now
+    when s is "add":
+        set now to run whole_value with sc: sc, e: value of s, condition: no, out: now
+    when s is set_entry:
+        set now to run patch with sc: sc, e: key of s, want: 0, out: now
+        set now to run line_value with sc: sc, e: value of s, out: now
+    when s is remove:
+        set now to run patch with sc: sc, e: key of s, want: 0, out: now
+    when s is "if":
+        set now to run whole_value with sc: sc, e: condition of s, condition: yes, out: now
+        set now to run phrase_block with sc: sc, body: body of s, out: now
+        if else_body of s is not missing:
+            set now to run phrase_block with sc: sc, body: else_body of s otherwise an empty list, out: now
+    when s is "when":
+        set now to run patch with sc: sc, e: subject of s, want: 5, out: now
+        for each a in arms of s:
+            for each v in values of a:
+                set now to run patch with sc: sc, e: v, want: 8, out: now
+            set now to run phrase_block with sc: sc, body: body of a, out: now
+        if otherwise_body of s is not missing:
+            set now to run phrase_block with sc: sc, body: otherwise_body of s otherwise an empty list, out: now
+    when s is for_each:
+        set now to run line_value with sc: sc, e: s.in, out: now
+        set now to run phrase_block with sc: sc, body: body of s, out: now
+    when s is for_range:
+        set now to run patch with sc: sc, e: s.from, want: 0, out: now
+        set now to run patch with sc: sc, e: s.to, want: 0, out: now
+        set now to run phrase_block with sc: sc, body: body of s, out: now
+    when s is repeat_while:
+        set now to run whole_value with sc: sc, e: condition of s, condition: yes, out: now
+        set now to run phrase_block with sc: sc, body: body of s, out: now
+    when s is "finish":
+        if value of s is not missing:
+            set now to run line_value with sc: sc, e: value of s, out: now
+    when s is "stop":
+        set now to run whole_value with sc: sc, e: message of s, condition: no, out: now
+    when s is hand_over:
+        for each a in arguments of s:
+            set now to run patch with sc: sc, e: value of a, want: 0, out: now
+    when s is "together":
+        set now to run phrase_block with sc: sc, body: branches of s, out: now
+    otherwise:
+        set now to now
+    finish with now
+
+# A value that fills a whole position. The values given to a `run` in a
+# condition end before a comparison, `and`, `or`, `otherwise`.
+flow whole_value sc as scope and e as values.expr and condition as yes/no and out as phrasing, gives phrasing:
+    if e is "run":
+        set at to 0
+        if condition:
+            set at to 5
+        set now to out
+        when e is "run":
+            for each a in arguments of e:
+                set now to run patch with sc: sc, e: value of a, want: at, out: now
+        otherwise:
+            set now to now
+        finish with now
+    finish with run patch with sc: sc, e: e, want: -1, out: out
+
+# The built-in an old call calls (`count(x)`), or nothing.
+flow old_call e as values.expr, gives text:
+    if e is not "call":
+        finish with ""
+    when e is "call":
+        set f to function of e
+        if f is not "name":
+            finish with ""
+        when f is "name":
+            if run is_builtin with name: name of f:
+                finish with name of f
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+    finish with ""
+
+# `not is_letter(c)`, which becomes `c is not a letter`.
+flow is_not_call e as values.expr, gives yes/no:
+    if e is not "unary":
+        finish with no
+    when e is "unary":
+        if op of e is not "not":
+            finish with no
+        set inner to value of e
+        set name to run old_call with e: inner
+        if name is not one of "is_letter", "is_numeric", "is_mark":
+            finish with no
+        when inner is "call":
+            finish with count of arguments of inner is 1
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# Whether a field is written in words, `name of base`: it starts before its
+# record.
+flow before_its_value page as page and e as values.expr and base as values.expr, gives yes/no:
+    set here to run value_start with page: page, e: e
+    set there to run value_start with page: page, e: base
+    finish with here is less than there
+
+# Field names that cannot be written `name of x`: the words of a phrase of
+# one value, which always mean the built-in (`count of order`), and words
+# that end or go on a value.
+flow field_in_words name as text, gives yes/no:
+    if run continues_a_value with word: name:
+        finish with no
+    finish with name is not one of "count", "length", "first", "last", "keys", "lines", "characters", "character", "sum", "table", "one", "run", "read"
+
+# The name a value is read from, through its fields and items (`o` for
+# `o.lines[1].x`); empty for a value worked out another way.
+flow value_root e as values.expr, gives text:
+    set x to e
+    repeat while yes:
+        when x is "name":
+            finish with name of x
+        when x is "field":
+            set below to value of x
+            set x to below
+        when x is "index":
+            set below to value of x
+            set x to below
+        otherwise:
+            finish with ""
+    finish with ""
+
+# `base.name`, a field that can be written in words, `name of base`: not in
+# a test, not a dotted name that does not start with a value (`step.done`),
+# and not a field whose name is a word of a phrase (`order.count`: `count
+# of order` is the built-in).
+flow dotted_field sc as scope and e as values.expr, gives yes/no:
+    if in_test of sc or e is not "field":
+        finish with no
+    when e is "field":
+        set base to value of e
+        if run before_its_value with page: page of sc, e: e, base: base:
+            finish with no
+        set in_words to run field_in_words with name: name of e
+        if not in_words:
+            finish with no
+        # `line of from` would not read `from` as a value.
+        set root to run value_root with e: base
+        if root is not "":
+            if not (values of sc has root):
+                finish with no
+            if run continues_a_value with word: root:
+                finish with no
+        finish with yes
+    otherwise:
+        finish with no
+
+# `list[i]` on a list, which is written `item i of list`. Keys of a table
+# keep their brackets: `prices["apple"]`.
+flow bracket_item sc as scope and e as values.expr, gives yes/no:
+    if in_test of sc or e is not "index":
+        finish with no
+    when e is "index":
+        set base to value of e
+        if run before_its_value with page: page of sc, e: e, base: base:
+            finish with no
+        finish with run is_list with sc: sc, e: base
+    otherwise:
+        finish with no
+
+# `[]`, which is written `an empty list`.
+flow bracket_empty sc as scope and e as values.expr, gives yes/no:
+    if e is not "list":
+        finish with no
+    when e is "list":
+        if count of items of e is not 0:
+            finish with no
+        set start to run value_start with page: page of sc, e: e
+        set c to run part_of with page: page of sc, start: start, end: start + 1
+        finish with c is "["
+    otherwise:
+        finish with no
+
+# Whether `e` is a list of two values or more in brackets on one line,
+# which a line can hold in words.
+flow line_list sc as scope and e as values.expr, gives yes/no:
+    if e is not "list":
+        finish with no
+    when e is "list":
+        if count of items of e is less than 2:
+            finish with no
+        set start to run value_start with page: page of sc, e: e
+        set end to run value_end with page: page of sc, e: e
+        set c to run part_of with page: page of sc, start: start, end: start + 1
+        if c is not "[":
+            finish with no
+        set inside to run part_of with page: page of sc, start: start, end: end
+        finish with not (inside contains "\n")
+    otherwise:
+        finish with no
+
+# Whether the checker found a list here (for `part` and `l[i]`).
+flow is_list sc as scope and e as values.expr, gives yes/no:
+    if e is "list":
+        finish with yes
+    if count of types of sc is 0 or e is "record":
+        finish with no
+    set kind to run values.kind_code with value: e
+    set key to line of e as text + ":" + col of e as text + ":" + end_line of e as text + ":" + end_col of e as text + ":" + kind as text
+    set types to types of sc
+    set ty to types[key] otherwise ""
+    repeat while ty starts with "optional ":
+        set ty to characters 10 to (length of ty) of ty
+    finish with ty starts with "list of "
+
+# Whether `e` itself changes, read at level `want`: an old call, or a form
+# with symbols that has words. A field or an item becomes a phrase only
+# where no parentheses are needed around it.
+flow rewrites sc as scope and e as values.expr and want as integer, gives yes/no:
+    set old_call to run old_call with e: e
+    if old_call is not "":
+        finish with yes
+    if run is_not_call with e: e:
+        finish with yes
+    if run bracket_empty with sc: sc, e: e:
+        finish with yes
+    if want is at most 9:
+        if run dotted_field with sc: sc, e: e:
+            finish with yes
+        if run bracket_item with sc: sc, e: e:
+            finish with yes
+    finish with no
+
+# Whether anything in `e` changes.
+flow changes sc as scope and e as values.expr, gives yes/no:
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        if run rewrites with sc: sc, e: x, want: 9:
+            finish with yes
+        set comparison to run symbol_comparison with sc: sc, e: x
+        if start of comparison is at least 0:
+            finish with yes
+        if run line_list with sc: sc, e: x:
+            finish with yes
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with no
+
+# The edit that writes the symbol of a comparison in words: `>` is `is
+# more than`, `<=` `is at most`, `==` `is`, `!=` `is not`. One that starts
+# at -1 when there is none.
+flow symbol_comparison sc as scope and e as values.expr, gives edit:
+    set none to edit { start: -1, end: -1, text: "" }
+    if e is not "binary":
+        finish with none
+    when e is "binary":
+        set op to op of e
+        if op is not one of ">", "<", ">=", "<=", "==", "!=":
+            finish with none
+        set words to "is not"
+        when op is ">":
+            set words to "is more than"
+        when op is "<":
+            set words to "is less than"
+        when op is ">=":
+            set words to "is at least"
+        when op is "<=":
+            set words to "is at most"
+        when op is "==":
+            set words to "is"
+        otherwise:
+            set words to "is not"
+        set page to page of sc
+        set lb to run balanced_value with page: page, e: left of e
+        set rb to run balanced_value with page: page, e: right of e
+        set i to run first_at with page: page, offset: end of lb
+        set j to run first_at with page: page, offset: start of rb
+        for each k from i + 1 to j:
+            set a to item k of tok_start of page
+            set b to item k of tok_end of page
+            set written to run part_of with page: page, start: a, end: b
+            if written is one of ">", "<", ">=", "<=", "==", "!=":
+                finish with { start: a, end: b, text: words }
+        finish with none
+    otherwise:
+        finish with none
+
+# The level of a value.
+flow level_of sc as scope and e as values.expr, gives integer:
+    when e is "field":
+        if run before_its_value with page: page of sc, e: e, base: value of e:
+            finish with 9
+        finish with 10
+    when e is "index":
+        if run before_its_value with page: page of sc, e: e, base: value of e:
+            finish with 9
+        finish with 10
+    when e is "binary":
+        set op to op of e
+        if op is "or":
+            finish with 0
+        if op is "and":
+            finish with 1
+        if op is one of "+", "-":
+            finish with 5
+        if op is one of "*", "/":
+            finish with 6
+        finish with 4
+    when e is "unary":
+        if op of e is "not":
+            finish with 2
+        finish with 8
+    when e is "one_of":
+        finish with 4
+    when e is "has":
+        finish with 4
+    when e is "update":
+        finish with -1
+    when e is "run":
+        if count of arguments of e is more than 0:
+            finish with -1
+        finish with 10
+    when e is "call":
+        set f to function of e
+        when f is "name":
+            finish with run phrase_level with name: name of f
+        otherwise:
+            finish with 10
+    otherwise:
+        finish with 10
+
+# The level of a built-in's phrase.
+flow phrase_level name as text, gives integer:
+    if name is "value_or":
+        finish with 3
+    if name is one of "starts_with", "ends_with", "contains", "is_letter", "is_numeric", "is_mark":
+        finish with 4
+    if name is one of "text_of", "number_of", "integer_of", "trim", "lower", "upper", "normalize", "decompose", "sort", "split", "join", "div", "rem":
+        finish with 7
+    if name is one of "count", "length", "first", "last", "keys", "lines", "characters", "character_of", "sum", "part", "read_file":
+        finish with 9
+    finish with 10
+
+# The level each value right inside `e` is read at, in the order of
+# `children_of`.
+flow wanted sc as scope and e as values.expr, gives list of integer:
+    when e is "binary":
+        set op to op of e
+        if op is "or":
+            finish with 0, 1
+        if op is "and":
+            finish with 1, 2
+        if op is one of "+", "-":
+            finish with 5, 6
+        if op is one of "*", "/":
+            finish with 6, 7
+        finish with 5, 5
+    when e is "unary":
+        if op of e is "not":
+            finish with [2]
+        finish with [8]
+    when e is "field":
+        if run before_its_value with page: page of sc, e: e, base: value of e:
+            finish with [9]
+        finish with [10]
+    when e is "index":
+        if run before_its_value with page: page of sc, e: e, base: value of e:
+            finish with 9, 11
+        finish with 10, 0
+    when e is "has":
+        finish with 5, 5
+    when e is "one_of":
+        set found to [5]
+        for each v in items of e:
+            add 5 to found
+        finish with found
+    when e is "update":
+        set found to [10]
+        for each f in fields of e:
+            add 0 to found
+        finish with found
+    otherwise:
+        # A list, a record, a call or a `run` reads each of its values
+        # whole.
+        set children_of to run children_of with e: e
+        set found to an empty list
+        for each c in children_of:
+            add 0 to found
+        finish with found
+
+# Rewrite the old calls and symbols in `e`, read at level `want`.
+flow patch sc as scope and e as values.expr and want as integer and out as phrasing, gives phrasing:
+    if want is 11:
+        finish with run patch_position with sc: sc, e: e, out: out
+    set changes to run changes with sc: sc, e: e
+    if not changes:
+        finish with out
+    if run rewrites with sc: sc, e: e, want: want:
+        set b to run balanced_value with page: page of sc, e: e
+        set r to run render with sc: sc, e: e, left: left of out
+        set now to out with left: left of r
+        if ok of r:
+            set written to text of r
+            if level of r is less than want:
+                set wrapped to run wrapped with page: page of sc, start: start of b, end: end of b
+                if not wrapped:
+                    set written to "(" + written + ")"
+            set edits to edits of now
+            add { start: start of b, end: end of b, text: written } to edits
+            finish with now with edits: edits
+        # Left as it is; the values inside may still change.
+        set children_of to run children_of with e: e
+        for each c in children_of:
+            set now to run patch with sc: sc, e: c, want: 0, out: now
+        finish with now
+    finish with run inside with sc: sc, e: e, out: out
+
+# The changes inside `e`, which itself stays: its comparison symbol, the
+# values right inside it, the lines of a record block.
+flow inside sc as scope and e as values.expr and out as phrasing, gives phrasing:
+    set now to out
+    set comparison to run symbol_comparison with sc: sc, e: e
+    if start of comparison is at least 0:
+        set edits to edits of now
+        add comparison to edits
+        set now to now with edits: edits
+    if e is "record":
+        when e is "record":
+            set fields to fields of e
+            if count of fields is more than 0:
+                set start to run value_start with page: page of sc, e: e
+                set head to first of fields
+                set head_start to run start_of with page: page of sc, line: line of head, col: col of head
+                set before to run part_of with page: page of sc, start: start, end: head_start
+                if not (before contains "{"):
+                    # A record written as a block: each field is a line of
+                    # its own.
+                    for each f in fields:
+                        set now to run line_value with sc: sc, e: value of f, out: now
+                    finish with now
+        otherwise:
+            set now to now
+    if e is "binary":
+        # A chain of values joined by operators (`a + b + c ...`) is walked
+        # down its left side in a loop, not one flow inside another for
+        # each value (a long one goes deeper than flows may run each
+        # other): each value on the left that changes is patched as `patch`
+        # would, its comparison symbol, then its left and right values, so
+        # the changes and the notes are the same, in the same order.
+        set spine to [e]
+        set lowest to e
+        set going to yes
+        repeat while going:
+            set going to no
+            when lowest is "binary":
+                set below to left of lowest
+                if below is "binary":
+                    set below_changes to run changes with sc: sc, e: below
+                    if below_changes:
+                        add below to spine
+                        set lowest to below
+                        set going to yes
+            otherwise:
+                set skip to yes
+        set n to count of spine
+        when lowest is "binary":
+            set wants to run wanted with sc: sc, e: lowest
+            set now to run patch with sc: sc, e: left of lowest, want: item 1 of wants, out: now
+        otherwise:
+            set skip to yes
+        for each k from 1 to n:
+            set node to item n - k + 1 of spine
+            if k is less than n:
+                set comparison to run symbol_comparison with sc: sc, e: node
+                if start of comparison is at least 0:
+                    set edits to edits of now
+                    add comparison to edits
+                    set now to now with edits: edits
+            when node is "binary":
+                set wants to run wanted with sc: sc, e: node
+                set now to run patch with sc: sc, e: right of node, want: item 2 of wants, out: now
+            otherwise:
+                set skip to yes
+        finish with now
+    set wants to run wanted with sc: sc, e: e
+    set children_of to run children_of with e: e
+    set n to count of children_of
+    for each k from 1 to n:
+        set now to run patch with sc: sc, e: item k of children_of, want: item k of wants, out: now
+    finish with now
+
+# A position (`item i of l`, `characters a to b of t`): a field written in
+# words there goes in parentheses.
+flow patch_position sc as scope and e as values.expr and out as phrasing, gives phrasing:
+    set mine to run patch with sc: sc, e: e, want: 5, out: (out with edits: an empty list)
+    set page to page of sc
+    set b to run balanced_value with page: page, e: e
+    set edits to edits of out
+    if run in_parens with page: page, start: start of b, end: end of b:
+        for each x in edits of mine:
+            add x to edits
+        finish with out with edits: edits, left: left of mine
+    set inner to run applied with page: page, start: start of b, end: end of b, edits: edits of mine
+    if run needs_group with t: inner:
+        add { start: start of b, end: end of b, text: "(" + inner + ")" } to edits
+    else:
+        for each x in edits of mine:
+            add x to edits
+    finish with out with edits: edits, left: left of mine
+
+# The text of a value with its old calls and symbols rewritten, and its
+# level, read at level `want`.
+flow value_text sc as scope and e as values.expr and want as integer and left as list of text, gives rendered:
+    set notes to left
+    if run rewrites with sc: sc, e: e, want: want:
+        set r to run render with sc: sc, e: e, left: notes
+        if ok of r:
+            finish with r
+        set notes to left of r
+    set b to run balanced_value with page: page of sc, e: e
+    set o to run inside with sc: sc, e: e, out: phrasing { edits: an empty list, left: notes }
+    set written to run applied with page: page of sc, start: start of b, end: end of b, edits: edits of o
+    set level to run level_of with sc: sc, e: e
+    finish with { ok: yes, text: written, level: level, left: left of o }
+
+# `value_text`, in parentheses if its level is below `want`.
+flow at sc as scope and e as values.expr and want as integer and left as list of text, gives rendered:
+    set r to run value_text with sc: sc, e: e, want: want, left: left
+    if level of r is less than want:
+        finish with r with text: "(" + text of r + ")"
+    finish with r
+
+# The text of a position: in parentheses when it holds an `of` (a field
+# written in words must, and a phrase reads better so), or when it does not
+# start like a position (`starts`: `item`, `range` or `any`).
+flow position sc as scope and e as values.expr and starts as text and left as list of text, gives rendered:
+    set r to run at with sc: sc, e: e, want: 5, left: left
+    set t to text of r
+    set starts_well to yes
+    if starts is "item":
+        set starts_well to run starts_item with t: t
+    else if starts is "range":
+        set starts_well to run starts_range with t: t
+    set needs_group to run needs_group with t: t
+    set grouped to run one_group with t: t
+    if (needs_group or not starts_well) and not grouped:
+        finish with r with text: "(" + t + ")"
+    finish with r
+
+# A value that fills a line (`set`, `finish with`, `for each ... in`, a
+# field of a block, a test's input): a list of two values or more, written
+# on one line in brackets, is written in words there, `"a", "b" and "c"`
+# (spec/core.md §3.4).
+flow line_value sc as scope and e as values.expr and out as phrasing, gives phrasing:
+    if run line_list with sc: sc, e: e:
+        when e is "list":
+            set notes to left of out
+            set parts to an empty list
+            for each it in items of e:
+                set r to run value_text with sc: sc, e: it, want: 2, left: notes
+                set notes to left of r
+                # `is one of` would take the commas of the list.
+                set alone to level of r is at least 2 and it is not "one_of"
+                set grouped to run one_group with t: text of r
+                if alone or grouped:
+                    add text of r to parts
+                else:
+                    add "(" + text of r + ")" to parts
+            set n to count of parts
+            set last_part to item n of parts
+            set others to items 1 to n - 1 of parts
+            set written to ""
+            if n - 1 is 1:
+                set written to item 1 of others + ", " + last_part
+            else:
+                set written to (others joined with ", ") + " and " + last_part
+            set b to run balanced_value with page: page of sc, e: e
+            set edits to edits of out
+            add { start: start of b, end: end of b, text: written } to edits
+            finish with out with edits: edits, left: notes
+        otherwise:
+            finish with out
+    finish with run whole_value with sc: sc, e: e, condition: no, out: out
+
+# The line of a value, and a note on it.
+flow note sc as scope and e as values.expr and left as list of text and why as text, gives list of text:
+    set start to run value_start with page: page of sc, e: e
+    set line_at to run line_at with page: page of sc, offset: start
+    set notes to left
+    add line_at as text + ": " + why to notes
+    finish with notes
+
+# What a value given to `sum` or `sort` names a field with: a name, or a
+# text that is a name; empty otherwise.
+flow field_named e as values.expr, gives text:
+    when e is "name":
+        finish with name of e
+    when e is "text":
+        if run is_name with t: value of e:
+            finish with value of e
+        finish with ""
+    otherwise:
+        finish with ""
+
+# The phrase for an old call (or `not is_letter(c)`), and its level; not ok
+# when `e` is neither, or when the call cannot be rewritten (it has the
+# wrong number of values: the checker says so).
+flow render sc as scope and e as values.expr and left as list of text, gives rendered:
+    set failed to rendered { ok: no, text: "", level: 10, left: left }
+    if run dotted_field with sc: sc, e: e:
+        # `a.b.c` is `c of b of a`: the fields of a dotted chain written in
+        # words are named in a loop, down to the value they start from,
+        # not one flow inside another for each (see `inside`).
+        set names to an empty list
+        set lowest to e
+        set going to yes
+        repeat while going:
+            set going to no
+            when lowest is "field":
+                add name of lowest to names
+                set below to value of lowest
+                set lowest to below
+                set going to run dotted_field with sc: sc, e: below
+            otherwise:
+                set skip to yes
+        set b to run at with sc: sc, e: lowest, want: 9, left: left
+        add text of b to names
+        finish with { ok: yes, text: names joined with " of ", level: 9, left: left of b }
+    if run bracket_item with sc: sc, e: e:
+        when e is "index":
+            set p to run position with sc: sc, e: index of e, starts: "item", left: left
+            set l to run at with sc: sc, e: value of e, want: 9, left: left of p
+            finish with { ok: yes, text: "item " + text of p + " of " + text of l, level: 9, left: left of l }
+        otherwise:
+            finish with failed
+    if run bracket_empty with sc: sc, e: e:
+        finish with { ok: yes, text: "an empty list", level: 10, left: left }
+    if run is_not_call with e: e:
+        when e is "unary":
+            set inner to value of e
+            set name to run old_call with e: inner
+            set what to "mark"
+            if name is "is_letter":
+                set what to "letter"
+            else if name is "is_numeric":
+                set what to "digit"
+            when inner is "call":
+                set a to run at with sc: sc, e: item 1 of arguments of inner, want: 5, left: left
+                finish with { ok: yes, text: text of a + " is not a " + what, level: 4, left: left of a }
+            otherwise:
+                finish with failed
+        otherwise:
+            finish with failed
+    set name to run old_call with e: e
+    if name is "":
+        finish with failed
+    when e is "call":
+        set args to arguments of e
+        set n to count of args
+        set arity_ok to n is 1
+        if name is "part":
+            set arity_ok to n is 3
+        else if name is "sort":
+            set arity_ok to n is one of 1, 2
+        else if name is one of "sum", "starts_with", "ends_with", "contains", "split", "join", "item", "value_or", "div", "rem":
+            set arity_ok to n is 2
+        if not arity_ok:
+            set notes to run note with sc: sc, e: e, left: left, why: "`" + name + "(...)` with " + n as text + " value(s) is not a call prom knows: rewrite it by hand"
+            finish with failed with left: notes
+        set level to run phrase_level with name: name
+        if name is one of "count", "length", "first", "last", "keys", "lines", "characters":
+            set a to run at with sc: sc, e: item 1 of args, want: 9, left: left
+            finish with { ok: yes, text: name + " of " + text of a, level: level, left: left of a }
+        if name is "character_of":
+            set a to run at with sc: sc, e: item 1 of args, want: 9, left: left
+            finish with { ok: yes, text: "character of " + text of a, level: level, left: left of a }
+        if name is "read_file":
+            set a to run at with sc: sc, e: item 1 of args, want: 9, left: left
+            set v to text of a
+            set starts_value to run starts_value with t: v
+            if not starts_value:
+                set v to "(" + v + ")"
+            finish with { ok: yes, text: "read file " + v, level: level, left: left of a }
+        if name is "sum":
+            set f to run field_named with e: item 2 of args
+            if f is "":
+                set notes to run note with sc: sc, e: e, left: left, why: "`sum` of a field that is not a name: rewrite it by hand"
+                finish with failed with left: notes
+            set a to run at with sc: sc, e: item 1 of args, want: 9, left: left
+            finish with { ok: yes, text: "sum of " + f + " in " + text of a, level: level, left: left of a }
+        if name is "part":
+            set word to "characters"
+            if run is_list with sc: sc, e: item 1 of args:
+                set word to "items"
+            set from_text to run position with sc: sc, e: item 2 of args, starts: "range", left: left
+            set to_text to run position with sc: sc, e: item 3 of args, starts: "any", left: left of from_text
+            set a to run at with sc: sc, e: item 1 of args, want: 9, left: left of to_text
+            finish with { ok: yes, text: word + " " + text of from_text + " to " + text of to_text + " of " + text of a, level: level, left: left of a }
+        if name is "item":
+            set listed to no
+            if not in_test of sc:
+                set listed to run is_list with sc: sc, e: item 1 of args
+            if listed:
+                set p to run position with sc: sc, e: item 2 of args, starts: "item", left: left
+                set a to run at with sc: sc, e: item 1 of args, want: 9, left: left of p
+                finish with { ok: yes, text: "item " + text of p + " of " + text of a, level: level, left: left of a }
+            set l to run at with sc: sc, e: item 1 of args, want: 10, left: left
+            set i to run value_text with sc: sc, e: item 2 of args, want: 0, left: left of l
+            finish with { ok: yes, text: text of l + "[" + text of i + "]", level: 10, left: left of i }
+        if name is one of "starts_with", "ends_with", "contains":
+            set words to "contains"
+            if name is "starts_with":
+                set words to "starts with"
+            else if name is "ends_with":
+                set words to "ends with"
+            set a to run at with sc: sc, e: item 1 of args, want: 5, left: left
+            set b to run at with sc: sc, e: item 2 of args, want: 5, left: left of a
+            finish with { ok: yes, text: text of a + " " + words + " " + text of b, level: level, left: left of b }
+        if name is one of "is_letter", "is_numeric", "is_mark":
+            set what to "mark"
+            if name is "is_letter":
+                set what to "letter"
+            else if name is "is_numeric":
+                set what to "digit"
+            set a to run at with sc: sc, e: item 1 of args, want: 5, left: left
+            finish with { ok: yes, text: text of a + " is a " + what, level: level, left: left of a }
+        if name is "value_or":
+            set a to run at with sc: sc, e: item 1 of args, want: 4, left: left
+            set b to run at with sc: sc, e: item 2 of args, want: 3, left: left of a
+            finish with { ok: yes, text: text of a + " otherwise " + text of b, level: level, left: left of b }
+        if name is "sort":
+            set a to run at with sc: sc, e: item 1 of args, want: 7, left: left
+            if n is 1:
+                finish with { ok: yes, text: text of a + " sorted", level: level, left: left of a }
+            set f to run field_named with e: item 2 of args
+            if f is "":
+                set notes to run note with sc: sc, e: e, left: left of a, why: "`sort` by a field that is not a name: rewrite it by hand"
+                finish with failed with left: notes
+            finish with { ok: yes, text: text of a + " sorted by " + f, level: level, left: left of a }
+        if name is one of "split", "join", "div", "rem":
+            set words to "mod"
+            if name is "split":
+                set words to "split by"
+            else if name is "join":
+                set words to "joined with"
+            else if name is "div":
+                set words to "div"
+            set a to run at with sc: sc, e: item 1 of args, want: 7, left: left
+            set b to run at with sc: sc, e: item 2 of args, want: 8, left: left of a
+            finish with { ok: yes, text: text of a + " " + words + " " + text of b, level: level, left: left of b }
+        set words to "decomposed"
+        when name is "text_of":
+            set words to "as text"
+        when name is "number_of":
+            set words to "as number"
+        when name is "integer_of":
+            set words to "as integer"
+        when name is "trim":
+            set words to "trimmed"
+        when name is "lower":
+            set words to "lowercased"
+        when name is "upper":
+            set words to "uppercased"
+        when name is "normalize":
+            set words to "normalized"
+        otherwise:
+            set words to "decomposed"
+        set a to run at with sc: sc, e: item 1 of args, want: 7, left: left
+        finish with { ok: yes, text: text of a + " " + words, level: level, left: left of a }
+    otherwise:
+        finish with failed
+
+# Whether `t` is one value in parentheses: `(a + 1)`, not `(a) + (b)`.
+flow one_group t as text, gives yes/no:
+    if not (t starts with "("):
+        finish with no
+    set depth to 0
+    set in_text to no
+    set escaped to no
+    set size to length of t
+    for each k from 1 to size:
+        set c to characters k to k of t
+        if in_text:
+            if escaped:
+                set escaped to no
+            else if c is "\\":
+                set escaped to yes
+            else if c is "\"":
+                set in_text to no
+        else if c is "\"":
+            set in_text to yes
+        else if c is "(":
+            set depth to depth + 1
+        else if c is ")":
+            set depth to depth - 1
+            if depth is 0:
+                finish with k is size
+    finish with no
+
+# Whether `t` has the word `of` outside parentheses, brackets, braces and
+# texts.
+flow has_of t as text, gives yes/no:
+    set depth to 0
+    set in_text to no
+    set escaped to no
+    set size to length of t
+    for each k from 1 to size:
+        set c to characters k to k of t
+        if in_text:
+            if escaped:
+                set escaped to no
+            else if c is "\\":
+                set escaped to yes
+            else if c is "\"":
+                set in_text to no
+        else if c is "\"":
+            set in_text to yes
+        else if c is one of "(", "[", "{":
+            set depth to depth + 1
+        else if c is one of ")", "]", "}":
+            set depth to depth - 1
+        else if c is "o" and depth is 0 and characters k to k + 1 of t is "of":
+            set before_ok to k is 1
+            if k is more than 1:
+                set before_ok to characters k - 1 to k - 1 of t is " "
+            set after_ok to k + 1 is size
+            if k + 1 is less than size:
+                set after_ok to characters k + 2 to k + 2 of t is " "
+            if before_ok and after_ok:
+                finish with yes
+    finish with no
+
+# Whether a position needs parentheses: it holds an `of`, or it ends with a
+# word that `of` would make a phrase of (`item first of l` reads `first of
+# l`).
+flow needs_group t as text, gives yes/no:
+    if run has_of with t: t:
+        finish with yes
+    set ending to run trim_end with t: t
+    set n to length of ending
+    set k to n
+    set going to yes
+    repeat while going and k is more than 0:
+        set going to run is_word_character with c: characters k to k of ending
+        if going:
+            set k to k - 1
+    set word to characters k + 1 to n of ending
+    finish with run is_phrase_word with word: word
+
+# Whether `t`, written after `read file`, is read as its value.
+flow starts_value t as text, gives yes/no:
+    set c to run first_character with t: t
+    if c is one of "\"", "(", "[":
+        finish with yes
+    if run is_ascii_digit with c: c:
+        finish with yes
+    set w to run first_word with t: t
+    if w is "":
+        finish with no
+    set continues to run continues_a_value with word: w
+    finish with not continues
+
+# Whether `t`, written after `item`, starts its position.
+flow starts_item t as text, gives yes/no:
+    if t starts with "\"":
+        finish with yes
+    finish with run starts_range with t: t
+
+# Whether `t`, written after `characters` or `items`, starts the range.
+flow starts_range t as text, gives yes/no:
+    set c to run first_character with t: t
+    if run one_group with t: t:
+        finish with yes
+    if run is_ascii_digit with c: c:
+        finish with yes
+    set w to run first_word with t: t
+    if w is "":
+        finish with no
+    if run continues_a_value with word: w:
+        finish with no
+    set keyword to run is_keyword with word: w
+    finish with not keyword
+
+
+# ----- trees src/ast_read.rs could not read -----
+#
+# Until prom 0.18, `prom fmt` read the parser's tree back into the Rust
+# tree (src/ast_read.rs) before it rewrote a file. A tree with syntax errors
+# could fail to read back, an unclosed text at the end of a flow, say, where
+# the parser and the reader disagree on where the last token ends; the file
+# then had an empty tree: pass 2 changed nothing in it, and its project had
+# no types. These flows tell such a tree, doing what the reader checks, and
+# nothing else: that a node starts where a token starts and ends where one
+# ends, and that the tokens it counts past are there. A tree without syntax
+# errors always reads back.
+
+# The tokens the reader counts: those that hold text, but for the empty
+# prompt of an `ask` with none, each with where it starts and ends.
+reader has:
+    page: page
+    starts: list of integer
+    ends: list of integer
+    kinds: list of text
+    texts: list of text
+    prompts: list of integer  "where each prompt starts, empty ones too"
+
+# Whether the reader could not read the tree of `read` (with syntax errors
+# only).
+flow unreadable page as page and read as parser.file_read, gives yes/no:
+    set errors to no
+    for each p in problems of read:
+        if not (code of p starts with "W"):
+            set errors to yes
+    if not errors:
+        finish with no
+    set r to run reader_of with page: page, tokens: tokens of read
+    for each d in declarations of tree of read:
+        set ok to run declaration_reads with r: r, d: d
+        if not ok:
+            finish with yes
+    finish with no
+
+flow reader_of page as page and tokens as list of lexer.token, gives reader:
+    set starts to an empty list
+    set ends to an empty list
+    set kinds to an empty list
+    set texts to an empty list
+    set prompts to an empty list
+    set k to 0
+    for each t in tokens:
+        if kind of t is not one of "newline", "indent", "dedent", "eof":
+            set k to k + 1
+            if kind of t is "prompt":
+                add item k of tok_start of page to prompts
+            if kind of t is not "prompt" or text of t is not "":
+                add item k of tok_start of page to starts
+                add item k of tok_end of page to ends
+                add kind of t to kinds
+                add text of t to texts
+    finish with reader:
+        page: page
+        starts: starts
+        ends: ends
+        kinds: kinds
+        texts: texts
+        prompts: prompts
+
+# How many of the reader's tokens start before an offset.
+flow tokens_before r as reader and offset as integer, gives integer:
+    set low to 0
+    set high to count of starts of r
+    repeat while low is less than high:
+        set middle to (low + high) div 2
+        if item middle + 1 of starts of r is less than offset:
+            set low to middle + 1
+        else:
+            set high to middle
+    finish with low
+
+# The token (counted from 0) that starts at an offset, or -1.
+flow token_at r as reader and offset as integer, gives integer:
+    set i to run tokens_before with r: r, offset: offset
+    if i is less than count of starts of r:
+        if item i + 1 of starts of r is offset:
+            finish with i
+    finish with -1
+
+# Whether a token ends at an offset: the last one that starts before it.
+flow token_ends r as reader and offset as integer, gives yes/no:
+    set i to run tokens_before with r: r, offset: offset
+    if i is 0:
+        finish with no
+    finish with item i of ends of r is offset
+
+# Whether token `i` (counted from 0) is there.
+flow token_there r as reader and i as integer, gives yes/no:
+    finish with i is at least 0 and i is less than count of starts of r
+
+# The token at a node's start, or -1.
+flow node_token r as reader and line as integer and col as integer, gives integer:
+    set start to run start_of with page: page of r, line: line, col: col
+    finish with run token_at with r: r, offset: start
+
+flow node_ends r as reader and line as integer and col as integer, gives yes/no:
+    set end to run start_of with page: page of r, line: line, col: col
+    finish with run token_ends with r: r, offset: end
+
+# The token after a dotted name whose first part is token `i`, or -1 when
+# one of its parts is not there.
+flow dotted_after r as reader and name as text and i as integer, gives integer:
+    set at to i
+    set n to 0
+    for each part in name split by ".":
+        if n is more than 0:
+            set at to at + 1
+        set there to run token_there with r: r, i: at
+        if not there:
+            finish with -1
+        set at to at + 1
+        set n to n + 1
+    finish with at
+
+flow dotted_reads r as reader and name as text and i as integer, gives yes/no:
+    set after to run dotted_after with r: r, name: name, i: i
+    finish with after is at least 0
+
+flow declaration_reads r as reader and d as checker.declaration, gives yes/no:
+    set first to run node_token with r: r, line: line of d, col: col of d
+    set ends to run node_ends with r: r, line: end_line of d, col: end_col of d
+    when d is "use":
+        if first is -1:
+            finish with no
+        set i to first + 1
+        set n to 0
+        for each segment in path of d split by "/":
+            if n is more than 0:
+                set i to i + 1
+                set there to run token_there with r: r, i: i
+                if not there:
+                    finish with no
+                set going to yes
+                repeat while going:
+                    set going to no
+                    set next_there to run token_there with r: r, i: i + 1
+                    if next_there:
+                        if item i + 2 of kinds of r is "symbol" and item i + 2 of texts of r is "-":
+                            set i to i + 2
+                            set going to yes
+                            set there to run token_there with r: r, i: i
+                            if not there:
+                                finish with no
+                set i to i + 1
+            set n to n + 1
+        if alias of d is not missing:
+            finish with ends
+        finish with yes
+    when d is record_type:
+        if first is -1:
+            finish with no
+        set fields_read to run field_decls_read with r: r, fields: fields of d
+        finish with fields_read and ends
+    when d is choice_type:
+        for each o in options of d:
+            if fields of o is not missing:
+                set fields_read to run field_decls_read with r: r, fields: fields of o otherwise an empty list
+                if not fields_read:
+                    finish with no
+            set option_token to run node_token with r: r, line: line of o, col: col of o
+            if option_token is -1:
+                finish with no
+            set option_ends to run node_ends with r: r, line: end_line of o, col: end_col of o
+            if not option_ends:
+                finish with no
+        finish with first is not -1 and ends
+    when d is "knowledge":
+        if first is -1:
+            finish with no
+        set there to run token_there with r: r, i: first + 1
+        finish with there and ends
+    when d is "flow":
+        for each input in inputs of d:
+            set input_token to run node_token with r: r, line: line of input, col: col of input
+            if input_token is -1:
+                finish with no
+            if type of input is not missing:
+                set type_reads to run type_reads with r: r, t: type of input
+                if not type_reads:
+                    finish with no
+        if first is -1:
+            finish with no
+        set there to run token_there with r: r, i: first + 1
+        if not there:
+            finish with no
+        if gives of d is not missing:
+            set type_reads to run type_reads with r: r, t: gives of d
+            if not type_reads:
+                finish with no
+        set body_reads to run statements_read with r: r, body: body of d
+        finish with body_reads and ends
+    when d is "test":
+        if first is -1:
+            finish with no
+        set name_at to first + 1
+        if flow_name of d is not missing:
+            set there to run token_there with r: r, i: name_at + 2
+            if not there:
+                finish with no
+        for each i in inputs of d:
+            set input_token to run node_token with r: r, line: line of i, col: col of i
+            if input_token is -1:
+                finish with no
+            set value_reads to run value_reads with r: r, e: value of i
+            if not value_reads:
+                finish with no
+        for each p in pretends of d:
+            set pretend_token to run node_token with r: r, line: line of p, col: col of p
+            if pretend_token is -1:
+                finish with no
+            set dotted_reads to run dotted_reads with r: r, name: target of p, i: pretend_token + 1
+            if not dotted_reads:
+                finish with no
+            for each v in values of p:
+                set value_reads to run value_reads with r: r, e: v
+                if not value_reads:
+                    finish with no
+        if expectation of d is not missing:
+            set x to expectation of d
+            if x is not missing:
+                set at to run node_token with r: r, line: line of x, col: col of x
+                if at is -1:
+                    finish with no
+                when x is expect_steps:
+                    set i to at + 3
+                    set n to 0
+                    for each step in steps of x:
+                        if n is more than 0:
+                            set i to i + 1
+                        set i to run dotted_after with r: r, name: step, i: i
+                        if i is -1:
+                            finish with no
+                        set n to n + 1
+                when x is expect_stop:
+                    set value_reads to run value_reads with r: r, e: message of x
+                    if not value_reads:
+                        finish with no
+                otherwise:
+                    set skip to yes
+        if result of d is not missing:
+            set result to result of d
+            if result is not missing:
+                set at to run node_token with r: r, line: line of result, col: col of result
+                if at is -1:
+                    finish with no
+                set value_reads to run value_reads with r: r, e: value of result
+                if not value_reads:
+                    finish with no
+        set there to run token_there with r: r, i: name_at
+        finish with there and ends
+    otherwise:
+        finish with yes
+
+flow field_decls_read r as reader and fields as list of checker.field_decl, gives yes/no:
+    for each f in fields:
+        set at to run node_token with r: r, line: line of f, col: col of f
+        if at is -1:
+            finish with no
+        set type_reads to run type_reads with r: r, t: type of f
+        if not type_reads:
+            finish with no
+        set ends to run node_ends with r: r, line: end_line of f, col: end_col of f
+        if not ends:
+            finish with no
+    finish with yes
+
+flow type_reads r as reader and t as checker.type_node, gives yes/no:
+    when t is named_type:
+        set at to run node_token with r: r, line: line of t, col: col of t
+        if at is -1:
+            finish with no
+        finish with run dotted_reads with r: r, name: name of t, i: at
+    when t is list_type:
+        finish with run type_reads with r: r, t: item of t
+    when t is table_type:
+        finish with run type_reads with r: r, t: item of t
+    when t is one_of_type:
+        set at to run node_token with r: r, line: line of t, col: col of t
+        if at is -1:
+            finish with no
+        set n to count of options of t
+        for each k from 1 to n:
+            set there to run token_there with r: r, i: at + 2 + 2 * (k - 1)
+            if not there:
+                finish with no
+        finish with yes
+    otherwise:
+        finish with yes
+
+flow statements_read r as reader and body as list of statements.statement, gives yes/no:
+    for each s in body:
+        set ok to run statement_reads with r: r, s: s
+        if not ok:
+            finish with no
+    finish with yes
+
+flow statement_reads r as reader and s as statements.statement, gives yes/no:
+    set first to run node_token with r: r, line: line of s, col: col of s
+    if first is -1:
+        finish with no
+    set ends to run node_ends with r: r, line: end_line of s, col: end_col of s
+    when s is "ask":
+        set there to run token_there with r: r, i: first + 1
+        if not there:
+            finish with no
+        if about of s is not missing:
+            for each v in about of s otherwise an empty list:
+                set value_reads to run value_reads with r: r, e: v
+                if not value_reads:
+                    finish with no
+        set answer_type to answer of s
+        set type_reads to run type_reads with r: r, t: answer_type
+        if not type_reads:
+            finish with no
+        # `, using <model>` and `, with <document> and <document>`, after
+        # the answer.
+        set answer_end to run start_of with page: page of r, line: end_line of answer_type, col: end_col of answer_type
+        set i to run tokens_before with r: r, offset: answer_end
+        set documents to 0
+        set going to yes
+        repeat while going:
+            set going to no
+            set comma to run token_there with r: r, i: i
+            if comma:
+                if item i + 1 of kinds of r is "symbol" and item i + 1 of texts of r is ",":
+                    set going to yes
+                    set word_there to run token_there with r: r, i: i + 1
+                    if not word_there:
+                        finish with no
+                    if item i + 2 of texts of r is "using":
+                        if using of s is missing:
+                            finish with no
+                        set model_there to run token_there with r: r, i: i + 2
+                        if not model_there:
+                            finish with no
+                        set i to i + 3
+                    else:
+                        set i to i + 2
+                        set more to yes
+                        repeat while more:
+                            set more to no
+                            if documents is at least count of s.with:
+                                finish with no
+                            set i to run dotted_after with r: r, name: item documents + 1 of s.with, i: i
+                            if i is -1:
+                                finish with no
+                            set documents to documents + 1
+                            set and_there to run token_there with r: r, i: i
+                            if and_there:
+                                if item i + 1 of kinds of r is "keyword" and item i + 1 of texts of r is "and":
+                                    set i to i + 1
+                                    set more to yes
+        if prompt of s is not "":
+            set start to run start_of with page: page of r, line: line of s, col: col of s
+            set found to no
+            for each p in prompts of r:
+                if p is at least start:
+                    set found to yes
+            if not found:
+                finish with no
+        finish with ends
+    when s is "set":
+        set there to run token_there with r: r, i: first + 1
+        set value_reads to run value_reads with r: r, e: value of s
+        finish with there and value_reads
+    when s is "add":
+        set v to value of s
+        set block to no
+        if v is "record":
+            set at to run node_token with r: r, line: line of v, col: col of v
+            if at is -1:
+                finish with no
+            set block to run is_block with r: r, at: at
+        if block:
+            set at to run node_token with r: r, line: line of v, col: col of v
+            set there to run token_there with r: r, i: at + 1
+            if not there:
+                finish with no
+            finish with run record_reads with r: r, e: v, type_at: first + 1
+        if not ends:
+            finish with no
+        finish with run value_reads with r: r, e: v
+    when s is set_entry:
+        set there to run token_there with r: r, i: first + 1
+        set key_reads to run value_reads with r: r, e: key of s
+        set value_reads to run value_reads with r: r, e: value of s
+        finish with there and key_reads and value_reads
+    when s is remove:
+        set key_reads to run value_reads with r: r, e: key of s
+        finish with key_reads and ends
+    when s is "if":
+        set cond_reads to run value_reads with r: r, e: condition of s
+        if not cond_reads:
+            finish with no
+        set body_reads to run statements_read with r: r, body: body of s
+        if not body_reads:
+            finish with no
+        if else_body of s is not missing:
+            set else_reads to run statements_read with r: r, body: else_body of s otherwise an empty list
+            if not else_reads:
+                finish with no
+        finish with ends
+    when s is "when":
+        set subject_reads to run value_reads with r: r, e: subject of s
+        if not subject_reads:
+            finish with no
+        for each a in arms of s:
+            for each v in values of a:
+                set value_reads to run value_reads with r: r, e: v
+                if not value_reads:
+                    finish with no
+            set body_reads to run statements_read with r: r, body: body of a
+            if not body_reads:
+                finish with no
+            set arm_token to run node_token with r: r, line: line of a, col: col of a
+            if arm_token is -1:
+                finish with no
+            set arm_ends to run node_ends with r: r, line: end_line of a, col: end_col of a
+            if not arm_ends:
+                finish with no
+        if otherwise_body of s is not missing:
+            set otherwise_reads to run statements_read with r: r, body: otherwise_body of s otherwise an empty list
+            if not otherwise_reads:
+                finish with no
+        finish with ends
+    when s is for_each:
+        set in_reads to run value_reads with r: r, e: s.in
+        set there to run token_there with r: r, i: first + 2
+        if not in_reads or not there:
+            finish with no
+        set body_reads to run statements_read with r: r, body: body of s
+        finish with body_reads and ends
+    when s is for_range:
+        set to_reads to run value_reads with r: r, e: s.to
+        set there to run token_there with r: r, i: first + 2
+        set from_reads to run value_reads with r: r, e: s.from
+        if not to_reads or not there or not from_reads:
+            finish with no
+        set body_reads to run statements_read with r: r, body: body of s
+        finish with body_reads and ends
+    when s is repeat_while:
+        set cond_reads to run value_reads with r: r, e: condition of s
+        if not cond_reads:
+            finish with no
+        set body_reads to run statements_read with r: r, body: body of s
+        finish with body_reads and ends
+    when s is "finish":
+        if value of s is not missing:
+            finish with run value_reads with r: r, e: value of s
+        finish with yes
+    when s is "stop":
+        finish with run value_reads with r: r, e: message of s
+    when s is hand_over:
+        set dotted_reads to run dotted_reads with r: r, name: target of s, i: first + 3
+        if not dotted_reads:
+            finish with no
+        finish with run arguments_read with r: r, arguments: arguments of s
+    when s is "together":
+        set branches_read to run statements_read with r: r, body: branches of s
+        finish with branches_read and ends
+    when s is expression:
+        finish with run value_reads with r: r, e: value of s
+    otherwise:
+        finish with yes
+
+flow arguments_read r as reader and arguments as list of checker.argument, gives yes/no:
+    for each a in arguments:
+        set at to run node_token with r: r, line: line of a, col: col of a
+        if at is -1:
+            finish with no
+        set value_reads to run value_reads with r: r, e: value of a
+        if not value_reads:
+            finish with no
+    finish with yes
+
+flow fields_read r as reader and fields as list of values.field_value, gives yes/no:
+    for each f in fields:
+        set at to run node_token with r: r, line: line of f, col: col of f
+        if at is -1:
+            finish with no
+        set value_reads to run value_reads with r: r, e: value of f
+        if not value_reads:
+            finish with no
+    finish with yes
+
+# Whether a record whose first token is `at` is written as a block of
+# fields: after its type, if any, comes `:`, not `{`.
+flow is_block r as reader and at as integer, gives yes/no:
+    set i to at
+    set size to count of starts of r
+    repeat while i is less than size:
+        set kind to item i + 1 of kinds of r
+        if kind is "name":
+            set i to i + 1
+        else if kind is "symbol":
+            if item i + 1 of texts of r is ".":
+                set i to i + 1
+            else:
+                finish with item i + 1 of texts of r is ":"
+        else:
+            finish with yes
+    finish with yes
+
+# A record; its type starts at token `type_at` when that is not -1 (`add
+# <type> to <list>:`), else where the record starts.
+flow record_reads r as reader and e as values.expr and type_at as integer, gives yes/no:
+    when e is "record":
+        set at to run node_token with r: r, line: line of e, col: col of e
+        if at is -1:
+            finish with no
+        if type of e is not missing:
+            set from_at to at
+            if type_at is not -1:
+                set from_at to type_at
+            set dotted_reads to run dotted_reads with r: r, name: type of e otherwise "", i: from_at
+            if not dotted_reads:
+                finish with no
+        finish with run fields_read with r: r, fields: fields of e
+    otherwise:
+        finish with yes
+
+flow value_reads r as reader and e as values.expr, gives yes/no:
+    # Every value inside, in a loop (see `has_run`).
+    set todo to [e]
+    set k to 1
+    repeat while k is at most count of todo:
+        set x to item k of todo
+        set here to run value_reads_here with r: r, e: x
+        if not here:
+            finish with no
+        set children_of to run children_of with e: x
+        for each c in children_of:
+            add c to todo
+        set k to k + 1
+    finish with yes
+
+# What the reader checks of a value itself, the values inside it left out.
+flow value_reads_here r as reader and e as values.expr, gives yes/no:
+    when e is "field":
+        set here to run value_start with page: page of r, e: e
+        set there to run value_start with page: page of r, e: value of e
+        if here is less than there:
+            set at to run token_at with r: r, offset: here
+            finish with at is not -1
+        finish with run node_ends with r: r, line: end_line of e, col: end_col of e
+    when e is "run":
+        set at to run node_token with r: r, line: line of e, col: col of e
+        if at is -1:
+            finish with no
+        set dotted_reads to run dotted_reads with r: r, name: target of e, i: at + 1
+        if not dotted_reads:
+            finish with no
+        finish with run argument_places_read with r: r, arguments: arguments of e
+    when e is new_table:
+        finish with run type_reads with r: r, t: item of e
+    when e is update:
+        finish with run field_places_read with r: r, fields: fields of e
+    when e is "record":
+        set at to run node_token with r: r, line: line of e, col: col of e
+        if at is -1:
+            finish with no
+        if type of e is not missing:
+            set dotted_reads to run dotted_reads with r: r, name: type of e otherwise "", i: at
+            if not dotted_reads:
+                finish with no
+        finish with run field_places_read with r: r, fields: fields of e
+    otherwise:
+        finish with yes
+
+# Whether the name of each argument starts where a token does (its value is
+# looked at on its own).
+flow argument_places_read r as reader and arguments as list of checker.argument, gives yes/no:
+    for each a in arguments:
+        set at to run node_token with r: r, line: line of a, col: col of a
+        if at is -1:
+            finish with no
+    finish with yes
+
+flow field_places_read r as reader and fields as list of values.field_value, gives yes/no:
+    for each f in fields:
+        set at to run node_token with r: r, line: line of f, col: col of f
+        if at is -1:
+            finish with no
+    finish with yes

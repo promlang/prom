@@ -10958,7 +10958,6 @@ on `vm`.
 code of the selfhost programs, linked as machine code, and the reading of
 it).
 
-
 **Tested.** `tests/cli.rs`
 (`lowering_takes_the_prom_checkers_types`): with `PROM_NO_RUST_CHECKER`,
 which makes the Rust checker stop the process when it is asked for a
@@ -11876,7 +11875,6 @@ without default features and for the playground; the build without
 `playground/test-depth.sh` (in Chrome: every case passes). No `unsafe`
 changed.
 
-
 **Version.** The program an executable carries is `prom-program 3` (no
 flag before `checked`: it is always there). `selfhost.ast`, built into
 prom, has its trees found by a hash of their text and the selfhost
@@ -12358,6 +12356,143 @@ the `tally` of `own.prom`: `prom test tir.prom` does not use that file,
 which has errors on purpose, so it is not lowered (the `tally` of
 `tir.prom` is still there; `own.dump` has the other).
 
+### 6.65. `prom fmt` written in prom, as built (M10 T1, PROM-147)
+
+M10 moves the tools from Rust to prom. `prom fmt` goes first: its
+rewriting, 2,100 lines of Rust in `src/fmt.rs` (and `src/words.rs`), is now
+`selfhost/fmt.prom`, a module of the selfhost project, compiled into `prom`
+with the front end (§6.50, §6.57) and run on its machine code. Its output
+is the same, byte for byte.
+
+**What moved.** Both passes. Pass 1 (`hoisted`): a `run` inside a larger
+value moved to a line of its own, named with the noun of the flow's name
+(`noun_of`), the nested `if` for a `run` after `and`, the yes/no name
+elsewhere, the lines repeated at the end of a `repeat while`, a one-line
+body made a block, and the notes for what is left to a person. Pass 2
+(`phrased`): old calls written as phrases, symbols as words, lists of a
+line in words, with the levels of spec/core.md §5.8 deciding the
+parentheses. Each works, as the Rust passes did, on edits (a range of the
+text and its new text, made at the end by `applied`, so comments and
+layout stay), and finds the parentheses around a value, which no node of
+the tree keeps, in the tokens (`page_of`: where each token that holds text
+starts and ends, as `src/ast_read.rs` measured it, and whether it is `(`,
+`)`, `]` or a name a call can follow). It reads the prom parser's tree and
+tokens directly: `parser.read_of`, and `parser.lenient_read_of` when the
+strict reading finds E0117 (§6.61); nothing is read back into Rust.
+Offsets are counted in characters, where Rust counted bytes: every edit
+starts and ends at a token or a line, so the two are the same text.
+
+**What stays in Rust, and why.** `src/fmt.rs` keeps what prom has no words
+for yet: finding the files of a target (`project::load_cached` with
+`ParseCache::unread()`), reading them and, in `src/cli/fmt_cli.rs`,
+writing them and printing; running the files on up to 8 threads (prom has
+`together` for AI questions, not threads over files); and the types of the
+project. Pass 2 asks whether a value is a list for `part(...)`,
+`item(...)` and `l[i]`; the answer is lowering's types (`prom_types::types`,
+§6.56), which are the prom checker's (`checked.typing`) with, where it
+said `unknown`, what `Types::finish_flow` works out on the Rust trees
+(`Refine`: a field of a structural record, a variable's join, ...). Moving
+that would move lowering's types; it is not fmt's.
+
+**How a file goes.** `fmt.format_of` runs both passes on a file. With a
+project behind it, a file whose pass 2 will ask about a list
+(`asks_types`, a walk over the values pass 2 looks at, the same ones) stops
+after pass 1, `waiting`. When some file waits, `src/fmt.rs` loads the
+project as pass 1 left its files (no file read by Rust), checks it once
+with the prom checker (`selfhost::typing_of`, the same session and cache as
+before), and runs `fmt.phrased_of` on each waiting file, on threads, with
+the typed flows of its own module (the flows of every module, in order,
+cut by how many each declares: `format_of` and `flows_in` count them).
+`phrased_of` reads the checker's log (`types_of`: each value's type by
+where it starts and ends and its kind). Only where pass 2 would ask about a
+value the checker typed `unknown`, or a name of an optional type that holds
+`unknown` (the two cases `Refine` may change: a list or a table stays
+one), does the file wait once more (`doubtful`): then, and only then,
+`src/fmt.rs` loads the project with its trees, as it did for every typed
+file before, computes lowering's types, and gives `fmt.phrased_with` the
+places of the values that are lists, as `tests/fixtures/offline/held.prom`
+of v0.12.0 and v0.15.0 needs (`p.next.errors[n]`, where `p` is a record
+written without a type: the checker says `unknown`, lowering's types a
+list of text).
+
+**What the Rust trees did, kept.** Rust read the prom tree back into its
+own (`ast_read`) before pass 1 and pass 2. A tree with syntax errors can
+fail to read back, an unclosed text at the end of a flow, say, where the
+parser and the reader disagree on where the last token ends; the file then
+had an empty tree, so pass 2 changed nothing in it, and its project had no
+types (the checker typed more flows than the trees had). `fmt.prom` does
+what the reader checks, and nothing else (`unreadable`: a node starts where
+a token starts and ends where one ends, the tokens counted past are there,
+in the order `ast_read` reads them), for a file with syntax errors only,
+and gives it no pass 2 and no flows.
+
+**Deep values.** Flows run each other at most 1,000 levels deep (core.md
+§5.10), and a walk with one flow per level of a value stops there; Rust
+recursed on its stack. The walks of a whole value (`has_run`, `changes`,
+`value_asks`, the reader's) are loops over a list of values; a chain of
+operators (`a + b + c ...`, `x and y and ...`) is walked down its left side
+in a loop, in `inside` and `collect`, each value patched in the order the
+recursion took, and a dotted chain (`a.b.c`) is written in words in a loop.
+A chain of 3,000 old calls joined by `+` and `and`, a `run` at its bottom,
+and dotted chains of 2,000 fields give what the Rust version gave.
+
+**Tested.** `tests/fmt.rs` and the goldens of `tests/fixtures/golden/`
+unchanged: every existing case gives the same output; the cases of the new
+file (its tokens, tree, check and formatting, in `fmt-*.txt`, `index.txt`,
+`lexer.txt`, `parser.txt`, `trees.txt`, `checker.txt`) and the 16 checks
+of a target in `selfhost/` (whose report lists the project's modules) were
+written by v0.17.0's code with `selfhost/fmt.prom` added to its
+`selfhost/`, so they are the Rust version's. The unit tests of
+`src/fmt.rs` run the prom flows. Against v0.17.0's binary, on copies of the
+repository and of the `.prom` files of v0.9.0, v0.12.0 and v0.15.0 (591
+files): `prom fmt -` on every file, `prom fmt --check` on every file and
+every folder, `prom fmt` writing every file in turn, then every top folder,
+then `--check` again: 2,559 runs, the same exit codes, stdout, stderr and
+files written. Then 60,000 copies of those files changed at random (lines
+deleted, repeated, re-indented, old calls, symbols, `run`s, brackets,
+quotes, tabs, `\r\n` and byte order marks put in), each on stdin, and
+4,800 projects of one to four such files, each folder checked, each file
+checked alone, and the folder written: no difference.
+
+**Faster.** On `examples/`, files that need no types are read and rewritten
+in one run each, with nothing read back into Rust; on `selfhost/`, every
+file waits for types and is read once more by `phrased_of`, which costs
+less than the reading back it replaces.
+
+**Measured** on an Apple M1 Max, shared and heavily loaded (load average
+16 to 40), release binaries of main (with PROM-137) and of this change
+alternated in shuffled order, ms, best / median: 25 rounds for `prom fmt
+--check` (copies of `examples/` and of main's `selfhost/`), 40 for `prom
+fmt -`, 60 for the others.
+
+| | main | PROM-147 |
+|---|---|---|
+| `prom fmt --check examples` | 8.5 / 10.9 | 7.4 / 8.7 |
+| `prom fmt --check selfhost` | 58.0 / 62.3 | 43.6 / 50.8 |
+| `prom fmt - < selfhost/parser.prom` | 37.0 / 40.2 | 32.7 / 36.5 |
+| `prom check examples/shop` | 4.9 / 6.7 | 5.2 / 6.7 |
+| `prom check selfhost` | 25.9 / 30.3 | 26.6 / 30.2 |
+
+`prom test examples/shop` and `prom run examples/reply --offline` are
+the same within the noise (best 5.9 / 6.2 and 5.2 / 5.2 ms). On `selfhost/` (every file waits for types),
+the first pass of all files takes about 11 ms, the check about 20 ms, and
+the second pass about 13 ms, most of it `parser.prom` read again.
+
+**Size.** The binary: 12,224,320 → 13,267,648 bytes (+8.5%): the
+machine code and typed program of `fmt.prom`'s 126 flows, more than the
+Rust they replace. The seed (`stage0/seed/selfhost.seed`, which holds each
+selfhost source with its tree): 1,549,446 → 1,998,587 bytes (+29%);
+`scripts/refresh-seed.sh --check` reaches the fixed point. The playground
+never formats, and since §6.66 it links only the selfhost flows it runs:
+`prom_playground_bg.wasm` after `wasm-opt -Oz` 2,415,447 → 2,428,820 bytes,
+732,041 → 737,526 with brotli (+0.7%; none of `fmt.prom`'s flows are in
+it). `tools/wasm-vm` builds, and `scripts/wasm-vm.sh` gives what the
+native build gives.
+
+**Version.** The selfhost sources changed (a new module), so the key of
+what `.prom-cache/selfhost/` keeps changed with their hash; no format
+changed.
+
 ### 6.66. The playground links only what it runs (PROM-148)
 
 The browser playground runs two flows of the selfhost programs:
@@ -12434,6 +12569,7 @@ there, that the roots are there, and that fewer flows are.
 
 **Version.** The image's format is still 4, `selfhost.files`' layout and
 the seed's are unchanged; a native build links the same bytes as before.
+
 
 ## 7. Migration
 
@@ -12633,3 +12769,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T60 | Ready to delete the Rust front end | What the Rust lexer and parser printed for every `.prom` file of the repository kept in `tests/fixtures/golden/` (exit code and hashes of stdout and stderr, outputs of 32 KB or less whole); `prom tokens` and `prom ast` print from the lexer and parser written in prom (`lexed_of`; `read_of` read back with `ast_read`, its tokens with `ast_read::tokens`, printed by `ast_dump`), the same bytes, `--rust-frontend` for the Rust ones; the prom parser ends a text continued past a `\` at the end of a line where the lexer does. `Tok`, `Token`, `Kw`, `punct`, `is_keyword`, `unicode_escape` moved to `token.rs`, `BUILTIN_PHRASES`, `builtin_phrase`, `continues_a_value` to `words.rs`; `ast::label_text` no longer lexes (`token::is_plain_name`). `cache::parse` (and so `project::load`) reads with the prom parser, `ParseCache::rust()` and `parse_rust` with the Rust one; the types of a project nothing else typed are the prom checker's; the prom checker's types that cannot be read stop the process; `selfhost.ast` carries the selfhost programs' typing (their trees found by a hash of their text) and `whole` is lowered with it, a text without a tree stops; binaries without `native` default to the prom front end on the typed VM, whatever the program's engine; `prom build` always carries what the prom front end read (`prom-program 3`). Tests take goldens (`tests/golden.rs`; `lexer.txt`, `parser.txt`, `trees.txt`, `checker.txt` and their broken inputs, written after the Rust-oracle tests passed on the same inputs) or the prom checker (`tests/check.rs`, `selfhost::problems_of`, `types_of_project`). `cache::parse` and the default types no longer reach the Rust ones in the playground either. §6.60 lists every use left: `--rust-frontend`, `prom fmt` (lenient parsing of retired forms), `prom-stage0`'s guard, and the tests of `--rust-frontend`. | T58, T59 | `tests/golden.rs` (322 runs); the four selfhost tests against their goldens, broken inputs included; the compare matrix (198 runs each: default, `PROM_FRONTEND=rust`; 132 without `native`); `scripts/refresh-seed.sh --check`; `scripts/native-smoke.sh`; `playground/test-depth.sh` | default path unchanged (within 0.2 ms); without `native` the prom front end is the default at +4.2 ms (`check examples/shop` 4.0 → 8.2), profiled: 57% decoding the typed VM's operations, 18% reading TIR |
 | T61 | `prom fmt` on the front end written in prom | `parser.lenient_read_of` (a `lenient` field of `cursor`: the three places that report E0117 keep the value instead) reads a `run` inside a larger value as `parse_lenient` did; `selfhost::fmt_read` gives the prom front end's tokens (as `Token`s), tree and errors, read back in one pass (`ast_read::read_with_tokens`); `prom fmt` reads each file once, strictly, on up to 8 threads (leniently too only where E0117 was found; again if pass 1 changed it), lists the files without reading them (`ParseCache::unread`) and loads its project from those trees (`ParseCache::keep`); `fmt::Front` (`Prom`, `Rust` for `--rust-frontend`) replaces `TypesOf`. Pass 1 counts a statement's line only where it is said (it was quadratic), pass 2 finds modules by path once. `PROM_NO_RUST_FRONTEND` stops the Rust lexer, parser and checker. §6.61: the Rust front end is now used only by `--rust-frontend`, its tests and `prom-stage0`'s guard. The goldens' entries for `selfhost/parser.prom` (and the targets of its project, and the broken inputs made from them) written again, each first compared with the Rust front end's output. | T60 | `tests/fmt.rs` (tokens, trees and errors the same as the Rust front end's, strictly and leniently; fmt the same with each front end on every `.prom` file and six old programs, on stdin, by file and by folder); `tests/cli.rs` (`fmt_never_reaches_the_rust_front_end`); against main's binary on 590 files (the repository and the `.prom` files of v0.9.0, v0.12.0, v0.15.0): 1,924 runs, the same bytes, files written and exit codes, by default and with `--rust-frontend`; `scripts/refresh-seed.sh --check` | `fmt --check selfhost/` 114.4 → 53.5 ms, `examples/` 9.1 → 8.7 ms (medians of 40 rounds) |
 | T62 | The Rust front end deleted | `src/lexer.rs`, `src/parser.rs`, `src/check.rs` deleted with all that only they used: `cli::Front` and `PROM_FRONTEND`, `--selfhost=compare` (`compare_checkers`, `compare_fronts`, `prom_types::compare`, `ir_dump`, `tir_compare_dump`, `selfhost::differences`, `tree_differences`), `fmt::Front`, `check_json::Report` and its `run`s and `json`, `lsp::analyze` and `analyze_cached`, `cache::parse_rust` and `ParseCache::rust`, the Rust tokens' printing (`tokens::json_lines`), `Tok::describe`, and the guards (`not_while_building`, `not_in_the_browser`, `not_without_rust_front_end`, `PROM_NO_RUST_FRONTEND`, `PROM_NO_RUST_CHECKER`); 8,825 lines of `src/` fewer. `--rust-frontend` and `--selfhost=compare` are refused by every command (exit code 2, one line saying why, `cli::front_flag`); `--selfhost` is still taken and does nothing; `PROM_FRONTEND` and the editor's `"selfhost"` setting are ignored. Tests that compared with the Rust front end compare with what it gave, written by main on the same inputs: `tests/fixtures/golden/cli/` (23 runs of `check`, `run`, `test`, `--estimate`, `replay`, `build`, with no AI provider found), `fmt-*.txt`, `lsp*.txt`, `serve.txt`; no golden kept before changed. CI no longer runs the Rust front end; the native jobs check and test every example. | T61 | `scripts/temp-check.sh --workspace`; the new goldens, first passed against the binary and library of main with the Rust front end; `tests/cli.rs` (`the_flags_of_the_rust_front_end_are_refused`); clippy on the workspace, without `native`, for the playground (wasm32) and `prom-wasm-vm` (wasip1); `scripts/native-smoke.sh`; `scripts/wasm-vm.sh`; `scripts/refresh-seed.sh --check` | the same within the noise (`check selfhost` 21.4 → 21.1 ms median of 25, alternated); binary 12,817,776 → 12,219,360 bytes |
+| M10 T1 | `prom fmt` written in prom | `selfhost/fmt.prom` (both passes, the levels of the phrases, the notes, and a check of what `ast_read` could read back) replaces the rewriting of `src/fmt.rs` and `src/words.rs`; `src/fmt.rs` keeps the files, the threads and the types of the project, asking lowering's types (`Refine`) only where the checker said `unknown` (`phrased_with`); deep chains walked in loops (§6.65) | T61, T62 | `tests/fmt.rs` and the goldens, the new file's cases written by v0.17.0's code; 2,559 runs against v0.17.0 on the repository and three tags; 60,000 broken files and 4,800 projects at random | `prom fmt --check selfhost` and `examples` faster (measured, §6.65) |

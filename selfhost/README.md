@@ -13,6 +13,7 @@ runtime kernel. This folder holds the parts written so far.
 | `calls.prom` | The types of the built-in functions and their values |
 | `offline.prom` | Which tests run offline: the questions a test may reach under its pretended answers |
 | `places.prom` | The range of a problem, from the ends of the nodes of the tree and, for one word of a line, from the tokens |
+| `fmt.prom` | `prom fmt`: the forms prom 0.16 retired rewritten into the ones that replace them, and symbols into words, from the parser's tokens and tree and the checker's types |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -845,3 +846,36 @@ parse cache by default, and `--selfhost` was a setting to choose. The
 selfhost programs compiled ahead of time (PROM-49) brought it under: since
 spec/typed.md §6.55 the front end written in prom is the default of
 `prom lsp` too, and since §6.62 the only one.
+
+## `prom fmt` (M10)
+
+`fmt.prom` is `prom fmt`'s rewriting, moved from Rust (`src/fmt.rs`,
+spec/typed.md §6.65), with the same output byte for byte. `format_of`
+takes the text of a file and gives it back rewritten, with what was left
+for a person, in two passes: a `run` inside a larger value moved to a line
+of its own (`hoisted`), then old calls, symbols and lists written as
+phrases and words (`phrased`). Both work on what `parser.read_of` (or
+`parser.lenient_read_of`, for a `run` inside a value) reads of the file,
+as it reads it: its tree, and its tokens, from which `page_of` finds where
+each token that holds text starts and ends (the parentheses around a
+value are no node of the tree). Every change is a range of characters and
+its new text, made at the end (`applied`), so comments and layout stay.
+
+```sh
+prom run selfhost/fmt.prom --flow format_of --input '{"source": "set a to count(l)\n", "typed": false}'
+```
+
+What stays in `src/fmt.rs` is what prom has no words for yet: finding the
+files of a target, reading and writing them, running files on threads of
+their own, and the types of a project. A file whose second pass asks
+whether a value is a list (`part(...)`, `item(...)`, `l[i]`) waits after
+its first (`waiting`); `src/fmt.rs` checks the project once, as the first
+pass left it, and runs `phrased_of` with the types the checker gave the
+file's flows. Where the checker said `unknown` and the Rust side works out
+more on its own trees (`Types::finish_flow`), the file waits once more and
+`phrased_with` takes the values Rust found to be lists, so the answer is
+always the one lowering would take.
+
+`tests/fmt.rs` compares what `prom fmt` gives, on stdin, file by file and
+folder by folder, with what the Rust version gave, on every `.prom` file of
+the repository and on programs in the retired forms.

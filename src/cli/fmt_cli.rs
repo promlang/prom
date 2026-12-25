@@ -1,15 +1,17 @@
 //! `prom fmt [file-or-folder] [--check]`: rewrite the forms prom 0.16
 //! retired (calls of built-ins, `run` inside a value) into the ones that
-//! replace them, and symbols into words (`crate::fmt`). `prom fmt -` reads a program on stdin and
-//! writes it on stdout, for editors.
+//! replace them, and symbols into words (`crate::fmt`, which runs
+//! `selfhost/fmt.prom`). `prom fmt -` reads a program on stdin and writes it
+//! on stdout, for editors.
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 pub fn cmd_fmt(all: &[String]) -> ExitCode {
-    // The files are read, and lists told from text (`part`, `l[i]`), by the
-    // front end written in prom (spec/typed.md §6.58, §6.61).
+    // The files are read, rewritten, and lists told from text (`part`,
+    // `l[i]`), by programs written in prom (spec/typed.md §6.58, §6.61,
+    // §6.65).
     let mut args = vec![];
     for a in all {
         match super::front_flag("prom fmt", a) {

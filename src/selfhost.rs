@@ -68,6 +68,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("prom.toml", include_str!("../selfhost/prom.toml")),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
     ("checker.prom", include_str!("../selfhost/checker.prom")),
+    ("fmt.prom", include_str!("../selfhost/fmt.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
     ("offline.prom", include_str!("../selfhost/offline.prom")),
     ("parser.prom", include_str!("../selfhost/parser.prom")),
@@ -121,6 +122,9 @@ pub struct Selfhost {
     pub lexer: usize,
     pub parser: usize,
     pub checker: usize,
+    /// `prom fmt` (`selfhost/fmt.prom`): `None` in the programs of a seed
+    /// made before it was written, which only ever compile the sources.
+    pub fmt: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -442,6 +446,7 @@ fn load_selfhost() -> Selfhost {
             .unwrap_or_else(|| panic!("the selfhost project has no module {rel}"))
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
+    let fmt = Some(at("/fmt"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -460,6 +465,7 @@ fn load_selfhost() -> Selfhost {
         lexer,
         parser,
         checker,
+        fmt,
         names,
         problems,
     }
@@ -542,12 +548,14 @@ fn load_selfhost() -> Selfhost {
             .unwrap_or_else(|| fail(format!("no module {rel}")))
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
+    let fmt = Some(at("/fmt"));
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
         lexer,
         parser,
         checker,
+        fmt,
         names: Some(i.names),
         problems,
     }
@@ -1920,14 +1928,14 @@ pub fn types_of_project(p: &Project) -> crate::types::Types {
     }
 }
 
-/// The types of the values of `p`, a project with the prom parser's trees
-/// read back into Rust (`tests/selfhost_tree.rs`), from the prom checker: what `prom fmt` tells a list from text with (spec/typed.md
-/// §6.58). `None` when the prom checker gives none that can be read on
-/// these trees (a file with syntax errors, whose trees may differ). What
+/// What the checker written in prom gives of the types of `p`'s values
+/// (`checked.typing`, spec/typed.md §6.56), as it gives it: what `prom fmt`
+/// tells a list from text with (§6.58, §6.65), on the trees of the prom
+/// parser, which it reads itself. `None` when the check gives none. What
 /// the prom parser reads of each file is kept in the project's cache, as
 /// for `prom check`, and taken from there when the file has not changed.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn types_of(p: &Project) -> Option<crate::types::Types> {
+pub fn typing_of(p: &Project) -> Option<Value> {
     on_large_stack(|| {
         let mut s = match p.in_memory {
             false => Session::with_cache(SelfhostCache::new(&p.root, sources_hash())),
@@ -1935,9 +1943,21 @@ pub fn types_of(p: &Project) -> Option<crate::types::Types> {
         }
         .typing(true);
         s.check(p, &[], "").ok()?;
-        let typing = s.take_typing()?;
-        crate::prom_types::types(p, &typing).ok()
+        s.take_typing()
     })
+}
+
+/// Runs the flow `flow` of `selfhost/fmt.prom` once (`prom fmt`,
+/// spec/typed.md §6.65), keeping nothing, on a thread with a large stack
+/// where there are threads.
+pub fn fmt_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .fmt
+        .ok_or("the selfhost programs have no fmt.prom")?;
+    #[cfg(target_arch = "wasm32")]
+    return run_once(m, flow, inputs);
+    #[cfg(not(target_arch = "wasm32"))]
+    on_large_stack(|| Session::once().run(m, flow, inputs))
 }
 
 /// The prom checker's types could not be read (never, but for a bug): a
@@ -2227,8 +2247,10 @@ pub fn lenient_read_once(source: &str) -> Result<Value, String> {
     on_large_stack(|| Session::once().run(selfhost().parser, "lenient_read_of", inputs))
 }
 
-/// What `prom fmt` takes of `text`, the file `id`, from the lexer and
-/// parser written in prom (spec/typed.md §6.61): its tokens as Rust
+/// What `prom fmt` took of `text`, the file `id`, from the lexer and
+/// parser written in prom until it was written in prom itself
+/// (spec/typed.md §6.61, §6.65), which `tests/fmt.rs` still compares with
+/// what the Rust lexer and parser read: its tokens as Rust
 /// [`crate::token::Token`]s ([`crate::ast_read::tokens`]), its tree, and its errors, the
 /// lexer's and the parser's. With `lenient`, read as
 /// [`lenient_read_once`] reads it. A text the parser cannot read, or
@@ -2630,6 +2652,7 @@ pub mod linking {
                 lexer: at("/lexer")?,
                 parser: at("/parser")?,
                 checker: at("/checker")?,
+                fmt: at("/fmt").ok(),
                 names: None,
                 problems: vec![],
             })
