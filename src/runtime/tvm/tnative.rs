@@ -227,6 +227,25 @@ pub(super) struct Pool {
 
 /// The compiled flows of a project (kept with it, `Shapes`).
 pub(crate) struct Native {
+    /// The flows' `Env`s and what they point to: every flow's, or for the
+    /// code linked into prom, those of the program's first part, the
+    /// others' made when one of their flows is first needed ([`tail`],
+    /// spec/typed.md §6.70).
+    head: NativePart,
+    tail: Option<Box<linked::NativeTail>>,
+    module: Mutex<Option<JITModule>>,
+    /// The thread compiling the code, while it does ([`compile_program`]).
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Set to stop compiling (the project is going).
+    stop: AtomicBool,
+    /// Set once every flow's code is in place.
+    ready: AtomicBool,
+}
+
+/// The `Env`s of some flows of a program, one after the other, numbered
+/// from `first`, and what they point to.
+pub(super) struct NativePart {
+    first: usize,
     envs: Box<[Env]>,
     // Kept: the envs point into it (each env's callees one after the
     // other).
@@ -246,24 +265,76 @@ pub(crate) struct Native {
     /// of arguments that takes, and whether what it gives is returned in a
     /// machine register (spec/typed.md §6.20).
     calls: Vec<(Piece<Pass>, usize, bool)>,
-    module: Mutex<Option<JITModule>>,
-    /// The thread compiling the code, while it does ([`compile_program`]).
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// Set to stop compiling (the project is going).
-    stop: AtomicBool,
-    /// Set once every flow's code is in place.
-    ready: AtomicBool,
 }
 
 // SAFETY: nothing in it changes once it is made; the code is read-only.
 unsafe impl Send for Native {}
 // SAFETY: as above.
 unsafe impl Sync for Native {}
+// SAFETY: as above (a part read later is a part of a `Native`).
+unsafe impl Send for NativePart {}
+// SAFETY: as above.
+unsafe impl Sync for NativePart {}
 
 impl Native {
+    fn new(head: NativePart, tail: Option<Box<linked::NativeTail>>) -> Native {
+        Native {
+            head,
+            tail,
+            module: Mutex::new(None),
+            worker: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+        }
+    }
+
+    /// How many flows it has `Env`s for, made or not.
+    pub(crate) fn len(&self) -> usize {
+        match &self.tail {
+            None => self.head.envs.len(),
+            Some(t) => t.len(),
+        }
+    }
+
+    /// The part flow `k` of `prog` is in, made now if it was not, and the
+    /// flow's place in it.
+    #[inline]
+    fn part(&self, prog: &Program, k: usize) -> (&NativePart, usize) {
+        match k < self.head.envs.len() {
+            true => (&self.head, k),
+            false => self.tail_part(prog, k),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tail_part(&self, prog: &Program, k: usize) -> (&NativePart, usize) {
+        let part = self
+            .tail
+            .as_ref()
+            .and_then(|t| t.part(self, prog, k))
+            .unwrap_or_else(|| panic!("no code for flow {k} of {}", self.len()));
+        (part, k - part.first)
+    }
+
+    /// Flow `k`'s `Env`.
+    #[inline]
+    fn env(&self, prog: &Program, k: usize) -> &Env {
+        let (p, i) = self.part(prog, k);
+        &p.envs[i]
+    }
+
+    /// How flow `k` is called ([`NativePart::calls`]).
+    #[inline]
+    fn call(&self, prog: &Program, k: usize) -> &(Piece<Pass>, usize, bool) {
+        let (p, i) = self.part(prog, k);
+        &p.calls[i]
+    }
+
     /// The instructions of flow `k` of `prog`, all blocks in turn.
     fn insts(&self, prog: &Program, k: usize) -> &[Inst] {
-        self.insts[k].get_or_init(|| {
+        let (p, i) = self.part(prog, k);
+        p.insts[i].get_or_init(|| {
             prog.flows[k]
                 .tir
                 .blocks
@@ -981,7 +1052,7 @@ unsafe fn interp(ctx: *mut Ctx, env: *const Env, d: u64, out: *mut u8, args: &[u
     // SAFETY: as the caller promises.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
-    let (passes, _, word) = &o.native.calls[o.k];
+    let (passes, _, word) = o.native.call(o.prog, o.k);
     let (rt, prog) = (o.rt, o.prog);
     // SAFETY: the runtime's stack, which only this thread uses.
     let st = unsafe { &mut *o.c.stack };
@@ -1294,7 +1365,7 @@ impl<'p> Runtime<'p, '_> {
                     .unwrap_or_else(|e| e.into_inner())
                     .take();
                 if let Some(native) = read.or_else(|| linked::read(l.native, l.code?).map(Box::new))
-                    && native.envs.len() == prog.flows.len()
+                    && native.len() == prog.flows.len()
                 {
                     linked::perf_map(prog, &native);
                     return native;
@@ -1331,9 +1402,8 @@ impl<'p> Runtime<'p, '_> {
             return None;
         }
         let native = self.tn_native(prog);
-        // SAFETY: a flow of the program.
-        let k = unsafe { (fl as *const Flow).offset_from(prog.flows.as_ptr()) } as usize;
-        let env = &native.envs[k];
+        let k = prog.flows.index_of(fl);
+        let env = native.env(prog, k);
         let code = env.code()?;
         // The stack's first chunk, made once (its top is never null after).
         let st = &mut self.tvm.native;
@@ -1341,7 +1411,7 @@ impl<'p> Runtime<'p, '_> {
             // SAFETY: the runtime's own stack; no frame is on it.
             st.cur = unsafe { k_frame(st, 0) };
         }
-        let (passes, _, word) = &native.calls[k];
+        let (passes, _, word) = native.call(prog, k);
         let mut over = vec![];
         // SAFETY: the flow's frame, its inputs set by the typed engine.
         let args = unsafe { take_inputs(fl, passes, fr, &mut over) };
@@ -1898,7 +1968,7 @@ fn compile_program(
             }
             match built.get(&fingerprint(prog, k)) {
                 Some(f) => {
-                    native.envs[k].install(*f);
+                    native.env(prog, k).install(*f);
                     found += 1;
                 }
                 None => why.push("not in the program prom build made".into()),
@@ -2386,7 +2456,7 @@ enum PackAhead {
 /// instructions their code makes inline and through the kernel.
 fn put_in_place(prog: &Program, native: &Native, l: LoadedPack) -> (usize, usize, usize, usize) {
     for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
-        native.envs[k].install(f);
+        native.env(prog, k).install(f);
     }
     perf_map(
         prog,
@@ -2532,7 +2602,9 @@ fn compile_flows(
             if let Some(id) = id {
                 let p = at(id);
                 // SAFETY: compiled with the signature of `TFn`.
-                native.envs[k].install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
+                native
+                    .env(prog, k)
+                    .install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
             }
         }
         perf_map(
@@ -2619,6 +2691,28 @@ fn native_of(
     code: Vec<Option<TFn>>,
     consts: Vec<Vec<crate::runtime::tir::Konst>>,
 ) -> Native {
+    let head = native_part(0, flows, &|_| None, pools, pool_of, calls, code, consts)
+        .expect("every flow a flow of the program");
+    Native::new(head, None)
+}
+
+/// The `Env`s of flows `first`, `first + 1`, ... of a program (`flows`:
+/// each one's frame, in words, and the flows it runs, by number), their
+/// pools and calls made, and the code of each flow `code` has in place:
+/// the others run with [`k_interpreted`] until theirs is. A flow it runs
+/// that is not one of these has its `Env` where `outside` says. `None`
+/// when one is nowhere.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn native_part(
+    first: usize,
+    flows: &[(usize, &[u32])],
+    outside: &dyn Fn(u32) -> Option<*const Env>,
+    pools: Vec<Pool>,
+    pool_of: impl Fn(&[Pool], usize) -> *const W,
+    calls: Vec<(Piece<Pass>, usize, bool)>,
+    code: Vec<Option<TFn>>,
+    consts: Vec<Vec<crate::runtime::tir::Konst>>,
+) -> Option<NativePart> {
     let mut envs: Box<[Env]> = flows
         .iter()
         .enumerate()
@@ -2627,38 +2721,41 @@ fn native_of(
             words: words as u64,
             pool: pool_of(&pools, k),
             callees: std::ptr::null(),
-            flow: k as u32,
+            flow: (first + k) as u32,
             compiled: AtomicBool::new(code[k].is_some()),
             interp: INTERP[calls[k].1],
         })
         .collect();
     let insts = flows.iter().map(|_| OnceLock::new()).collect();
     let base = envs.as_ptr();
+    let here = first..first + flows.len();
     // Every flow's callees in one block, one flow's after another's.
     let mut callees = Vec::with_capacity(flows.iter().map(|(_, c)| c.len()).sum());
     let mut starts = Vec::with_capacity(flows.len());
     for &(_, cs) in flows {
         starts.push(callees.len());
-        // SAFETY: a flow of the program.
-        callees.extend(cs.iter().map(|&g| unsafe { base.add(g as usize) }));
+        for &g in cs {
+            callees.push(match here.contains(&(g as usize)) {
+                // SAFETY: a flow of these.
+                true => unsafe { base.add(g as usize - first) },
+                false => outside(g)?,
+            });
+        }
     }
     let callees: Box<[*const Env]> = callees.into();
     for (e, s) in envs.iter_mut().zip(starts) {
         // SAFETY: at most one past the end of the block.
         e.callees = unsafe { callees.as_ptr().add(s) };
     }
-    Native {
+    Some(NativePart {
+        first,
         envs,
         callees,
         pools,
         insts,
         consts,
         calls,
-        module: Mutex::new(None),
-        worker: Mutex::new(None),
-        stop: AtomicBool::new(false),
-        ready: AtomicBool::new(false),
-    }
+    })
 }
 
 // ----- ahead of time -----

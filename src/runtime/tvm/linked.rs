@@ -10,7 +10,14 @@
 //! flow's TIR and registers the first time an engine needs them
 //! ([`LazyTir`], [`LazySlots`]); a flow whose machine code is linked in
 //! too never needs them unless it fails or runs an instruction through the
-//! kernel.
+//! kernel. A native `prom`'s program is in parts ([`Linking::Tools`]): the
+//! flows a check runs, read with the program, then those only the tools
+//! written in prom run, each part read the first time one of its flows is
+//! needed ([`Tail`], spec/typed.md §6.70), so that a command pays at its
+//! start only for the flows it may run.
+//!
+//! Every part read later is read whole, once ([`OnceLock`]); a part that
+//! is not whole then stops the process, as a damaged binary would.
 //!
 //! Nothing read here is verified: it is part of the binary, made by these
 //! very sources when the binary was built, as trusted as the Rust code
@@ -386,26 +393,52 @@ pub(super) fn compact_slot_bytes(slots: &[Slot]) -> Vec<u8> {
 }
 
 /// The registers [`compact_slot_bytes`] wrote, each of a type the layouts
-/// have, its size that type's; `None` when the bytes are not such.
+/// have, its size that type's; `None` when the bytes are not such. Read
+/// whenever a run enters a flow or the kernel reads its frame for the
+/// first time: in a loop of its own, the usual number one byte.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_compact_slots(bytes: &[u8], layouts: &Layouts) -> Option<Slots> {
-    let mut r = Reader::new(bytes);
-    let n = r.len()?;
-    let mut made = Vec::with_capacity(n.min(bytes.len()));
+    /// The number (LEB128) at `*at` in `b`, which it moves past it.
+    #[inline(always)]
+    fn uint(b: &[u8], at: &mut usize) -> Option<u32> {
+        let first = *b.get(*at)?;
+        *at += 1;
+        if first < 0x80 {
+            return Some(first.into());
+        }
+        let mut n = u64::from(first & 0x7f);
+        for shift in (7..35).step_by(7) {
+            let x = *b.get(*at)?;
+            *at += 1;
+            n |= u64::from(x & 0x7f) << shift;
+            if x < 0x80 {
+                return u32::try_from(n).ok();
+            }
+        }
+        None
+    }
+    let mut at = 0;
+    let n = uint(bytes, &mut at)? as usize;
+    // At least two bytes a register.
+    if n > bytes.len() / 2 {
+        return None;
+    }
+    let sizes = layouts.len();
+    let mut made = Vec::with_capacity(n);
     for _ in 0..n {
-        let at = r.u32()?;
-        let ty = r.u32()?;
-        if ty as usize >= layouts.len() {
+        let off = uint(bytes, &mut at)?;
+        let ty = uint(bytes, &mut at)?;
+        if ty as usize >= sizes {
             return None;
         }
         let size = u32::try_from(layouts.get(TypeId(ty)).size).ok()?;
         made.push(Slot {
-            at,
+            at: off,
             size,
             ty: TypeId(ty),
         });
     }
-    r.at_end().then(|| Slots::Made(made.into()))
+    (at == bytes.len()).then(|| Slots::Made(made.into()))
 }
 
 /// The bytes [`read_slots`] reads of `slots`, written `at` bytes from a
@@ -454,13 +487,24 @@ const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
 /// (`cache::pack`, spec/typed.md §6.67): for a program whose every flow
 /// has machine code linked too, which needs them only off its usual
 /// paths.
+///
+/// `parts` says how many flows each part has, in order (their sum is how
+/// many flows `prog` has): the first is read with the program, each other
+/// the first time one of its flows is needed ([`Tail`], spec/typed.md
+/// §6.70). A flow calls only flows of its own part, of the first, or of a
+/// part read when it is needed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write(
     rt: &Runtime,
     prog: &Program,
     kernel: &[Vec<u32>],
     pack: bool,
+    parts: &[usize],
 ) -> Option<Vec<u8>> {
+    let n = prog.flows.len();
+    if parts.iter().sum::<usize>() != n || parts.is_empty() {
+        return None;
+    }
     let mut w = Writer::default();
     // The type table apart, read only when it is needed (spec/typed.md
     // §6.51), and the record types by their declarations, which is what
@@ -487,61 +531,99 @@ pub(crate) fn write(
     // The layouts as made, so that they are read rather than made again
     // from the types.
     prog.layouts.write(&mut w);
-    // Each flow's entry, then each flow's TIR, registers and what is kept
-    // apart from its TIR, after every entry: reading the entries touches
-    // only their pages of the binary (spec/typed.md §6.52). With `pack`,
-    // what is kept apart and the registers first, then the TIR of every
-    // flow, packed (§6.67).
+    w.len(n);
+    // Each flow by its module and declaration, sorted, in words of a
+    // fixed size, when some flows are read later: looked up where they are
+    // ([`flow_at`]), so that one not read yet is found, and nothing is made
+    // of them when the program is read. A program of one part (the
+    // playground's) has none: made of the flows when they are read.
+    let mut at: Vec<(u32, u32, u32)> = Vec::with_capacity(n);
+    for (k, fl) in prog.flows.iter().enumerate().filter(|_| parts.len() > 1) {
+        let t = &*fl.tir;
+        at.push((
+            u32::try_from(t.module).ok()?,
+            u32::try_from(t.decl).ok()?,
+            k as u32,
+        ));
+    }
+    at.sort_unstable();
+    w.len(at.len() * BY_DECL_BYTES);
+    for (m, d, k) in at {
+        for word in [m, d, k] {
+            w.buf.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    // Each part: how many flows, where what they keep apart and their TIR
+    // start (in `hot` and `cold` below), and each flow's entry; then each
+    // flow's TIR, registers and what is kept apart from its TIR, after
+    // every entry: reading the entries touches only their pages of the
+    // binary (spec/typed.md §6.52). With `pack`, what is kept apart and
+    // the registers first, then the TIR of every flow, packed (§6.67).
     let mut hot = Writer::default();
     let mut blobs = Writer::default();
-    w.len(prog.flows.len());
+    w.len(parts.len());
     let mut schemas: Vec<u32> = vec![];
-    for (k, fl) in prog.flows.iter().enumerate() {
-        let t = &*fl.tir;
-        w.len(t.module);
-        w.len(t.decl);
-        w.len(fl.words);
-        match fl.mode {
-            Mode::Typed => w.u8(0),
-            Mode::Together => w.u8(1),
-            Mode::Dynamic(why) => {
-                w.u8(2);
-                w.u8(REASONS.iter().position(|r| *r == why)? as u8);
+    let mut k = 0;
+    // Where the part's TIR starts: among the TIR of every flow, packed, or
+    // among the bytes of `blobs`.
+    let mut tir_at = 0;
+    for &count in parts {
+        let mut e = Writer::default();
+        let (hot_at, cold_at) = (hot.buf.len(), if pack { tir_at } else { blobs.buf.len() });
+        for fl in &prog.flows.head[k..k + count] {
+            let t = &*fl.tir;
+            e.len(t.module);
+            e.len(t.decl);
+            e.len(fl.words);
+            match fl.mode {
+                Mode::Typed => e.u8(0),
+                Mode::Together => e.u8(1),
+                Mode::Dynamic(why) => {
+                    e.u8(2);
+                    e.u8(REASONS.iter().position(|r| *r == why)? as u8);
+                }
             }
-        }
-        w.len(fl.callees.len());
-        for &c in fl.callees.iter() {
-            w.uint(c.into());
-        }
-        let bytes = keep::encode_tir(t)?;
-        w.len(bytes.len());
-        blobs.buf.extend_from_slice(&bytes);
-        // The registers at a multiple of 4 from the start of the blobs,
-        // which starts at a multiple of 8 in the binary ([`read_slots`]);
-        // with `pack`, apart from the TIR, which is packed, and short
-        // ([`compact_slot_bytes`]): a run on machine code reads those of
-        // the flows it enters and of those that call the kernel.
-        let regs = match pack {
-            true => compact_slot_bytes(&fl.slots),
-            false => slot_bytes(&fl.slots, blobs.buf.len()),
-        };
-        w.len(regs.len());
-        if !pack {
-            blobs.buf.extend_from_slice(&regs);
-        }
-        let mut apart = Writer::default();
-        let mut slow = kernel.get(k).cloned().unwrap_or_default();
-        slow.sort_unstable();
-        slow.dedup();
-        keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
-        w.len(apart.buf.len());
-        match pack {
-            true => {
-                hot.buf.extend_from_slice(&apart.buf);
-                hot.buf.extend_from_slice(&regs);
+            e.len(fl.callees.len());
+            for &c in fl.callees.iter() {
+                e.uint(c.into());
             }
-            false => blobs.buf.extend_from_slice(&apart.buf),
+            let bytes = keep::encode_tir(t)?;
+            e.len(bytes.len());
+            tir_at += bytes.len();
+            blobs.buf.extend_from_slice(&bytes);
+            // The registers at a multiple of 4 from the start of the blobs,
+            // which starts at a multiple of 8 in the binary ([`read_slots`]);
+            // with `pack`, apart from the TIR, which is packed, and short
+            // ([`compact_slot_bytes`]): a run on machine code reads those of
+            // the flows it enters and of those that call the kernel.
+            let regs = match pack {
+                true => compact_slot_bytes(&fl.slots),
+                false => slot_bytes(&fl.slots, blobs.buf.len()),
+            };
+            e.len(regs.len());
+            if !pack {
+                blobs.buf.extend_from_slice(&regs);
+            }
+            let mut apart = Writer::default();
+            let mut slow = kernel.get(k).cloned().unwrap_or_default();
+            slow.sort_unstable();
+            slow.dedup();
+            keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
+            e.len(apart.buf.len());
+            match pack {
+                true => {
+                    hot.buf.extend_from_slice(&apart.buf);
+                    hot.buf.extend_from_slice(&regs);
+                }
+                false => blobs.buf.extend_from_slice(&apart.buf),
+            }
+            k += 1;
         }
+        w.len(count);
+        w.len(hot_at);
+        w.len(cold_at);
+        w.len(e.buf.len());
+        w.buf.extend_from_slice(&e.buf);
     }
     for (t, s) in prog.schemas.iter().enumerate() {
         if s.is_some() {
@@ -565,6 +647,32 @@ pub(crate) fn write(
     w.len(cold.len());
     w.buf.extend_from_slice(&cold);
     Some(w.buf)
+}
+
+/// The size of a flow's place in the table [`write`] writes of the flows
+/// by module and declaration: its module, its declaration and its number,
+/// each a `u32`, little-endian.
+const BY_DECL_BYTES: usize = 12;
+
+/// The number of the flow that is declaration `decl` of module `m` in
+/// `table`, the flows by module and declaration [`write`] wrote (sorted).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn flow_at(table: &[u8], m: usize, decl: usize) -> Option<u32> {
+    let word = |at: usize, i: usize| {
+        let b = &table[at * BY_DECL_BYTES + 4 * i..][..4];
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+    };
+    let n = table.len() / BY_DECL_BYTES;
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        match (word(mid, 0), word(mid, 1)).cmp(&(m, decl)) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Some(word(mid, 2) as u32),
+        }
+    }
+    None
 }
 
 /// What [`read`] reads of a program linked into prom, on a thread of its
@@ -595,8 +703,8 @@ impl Read {
 fn empty_program() -> Program {
     Program {
         layouts: Arc::new(Layouts::with_closed(&crate::types::Types::default(), &[])),
-        flows: vec![],
-        by_decl: DeclMap::default(),
+        flows: Flows::made(vec![]),
+        by_decl: ByDecl::Made(DeclMap::default()),
         schemas: vec![],
         made_us: 0,
         kept: false,
@@ -667,8 +775,10 @@ struct Threads {
     native: Option<Given<Box<super::Native>>>,
 }
 
-/// The program [`write`] wrote: its types and layouts made, its flows' TIR
-/// left to be read when needed. `None` when `bytes` are not one.
+/// The program [`write`] wrote: its types and layouts made, the flows of
+/// its first part made, their TIR left to be read when needed, and the
+/// other parts left to be read when one of their flows is ([`Tail`]).
+/// `None` when `bytes` are not one.
 pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     let mut r = Reader::new(bytes);
     let n = r.len()?;
@@ -694,26 +804,37 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         records: records.into(),
     });
     let n = r.len()?;
-    // Each flow's entry first, the lengths of its parts kept until they
-    // are found after every entry; every flow's callees in one block.
-    let mut entries = Vec::with_capacity(n);
-    let mut all: Vec<u32> = vec![];
-    for _ in 0..n {
-        let (module, decl) = (r.uint()? as usize, r.uint()? as usize);
-        let words = r.uint()? as usize;
-        let mode = match r.u8()? {
-            0 => Mode::Typed,
-            1 => Mode::Together,
-            2 => Mode::Dynamic(REASONS.get(usize::from(r.u8()?))?),
-            _ => return None,
-        };
-        let nc = r.len()?;
-        let at = all.len();
-        for _ in 0..nc {
-            all.push(r.u32()?);
+    let m = r.len()?;
+    let by_decl = r.bytes(m)?;
+    if !by_decl.is_empty() && by_decl.len() != n.checked_mul(BY_DECL_BYTES)? {
+        return None;
+    }
+    // Each part: how many flows, where they start in `hot` and `cold`,
+    // and their entries. The browser playground's program has one part
+    // (`build`).
+    let count = r.len()?;
+    let mut head = TailPart::read(&mut r, 0)?;
+    #[cfg(target_arch = "wasm32")]
+    if count != 1 {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut parts: Vec<TailPart> = Vec::with_capacity(count.saturating_sub(1));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut first = head.count;
+        for _ in 1..count {
+            let p = TailPart::read(&mut r, first)?;
+            first = first.checked_add(p.count)?;
+            parts.push(p);
         }
-        let parts = [r.len()?, r.len()?, r.len()?];
-        entries.push((module, decl, words, mode, (at, nc), parts));
+        if first != n {
+            return None;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if head.count != n {
+        return None;
     }
     let mut shaped = vec![];
     for _ in 0..r.len()? {
@@ -724,13 +845,12 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         shaped.push(t);
     }
     let m = r.len()?;
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-    let mut hot = Reader::new(r.bytes(m)?);
+    let hot = r.bytes(m)?;
     let packed = r.bool()?;
     let pad = r.len()?;
     r.bytes(pad)?;
     let m = r.len()?;
-    let bytes = r.bytes(m)?;
+    let cold = r.bytes(m)?;
     if !r.at_end() {
         return None;
     }
@@ -740,9 +860,9 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     // bytes are: a program is read once (the selfhost programs', on first
     // use).
     #[cfg(not(target_arch = "wasm32"))]
-    let packed_tir: Option<&'static Packed> = packed.then(|| {
+    let packed: Option<&'static Packed> = packed.then(|| {
         &*Box::leak(Box::new(Packed {
-            bytes,
+            bytes: cold,
             unpacked: OnceLock::new(),
         }))
     });
@@ -751,67 +871,62 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     if packed {
         return None;
     }
-    let mut cold = Reader::new(bytes);
+    #[cfg(target_arch = "wasm32")]
+    let packed: Option<()> = None;
+    // Each part ends where the next starts; the last, at the end (of the
+    // TIR unpacked: its length is known only once it is).
+    let last = (
+        hot.len(),
+        if packed.is_some() {
+            usize::MAX
+        } else {
+            cold.len()
+        },
+    );
     #[cfg(not(target_arch = "wasm32"))]
-    let mut off = 0usize;
-    let all: Arc<[u32]> = all.into();
-    let mut flows = Vec::with_capacity(n);
-    let mut by_decl = DeclMap::with_capacity_and_hasher(n, Default::default());
-    for (k, (module, decl, words, mode, (at, nc), [nt, nr, na])) in entries.into_iter().enumerate()
     {
-        let callees = Piece::part(&all, at, nc);
-        #[cfg_attr(target_arch = "wasm32", allow(unused_labels))]
-        let (tir, regs, apart) = 'parts: {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(p) = packed_tir {
-                let tir = off..off.checked_add(nt)?;
-                off = tir.end;
-                let apart = hot.bytes(na)?;
-                break 'parts (Part::Packed(p, tir), Regs::Short(hot.bytes(nr)?), apart);
-            }
-            let tir = Part::Here(cold.bytes(nt)?);
-            let regs = Regs::Here(cold.bytes(nr)?);
-            (tir, regs, cold.bytes(na)?)
-        };
-        let from = || Source {
-            bytes: tir.clone(),
-            regs: regs.clone(),
-            module,
-            decl,
-            types: n_types,
-            layouts: Arc::as_ptr(&layouts),
-        };
-        by_decl.insert((module, decl), k as u32);
-        flows.push(Flow {
-            tir: LazyTir {
-                tir: OnceLock::new(),
-                from: Some(from()),
-            },
-            slots: LazySlots {
-                slots: OnceLock::new(),
-                from: Some(from()),
-            },
-            apart: LazyApart {
-                apart: OnceLock::new(),
-                from: Some((apart, n_types)),
-            },
-            callees,
-            code: OnceLock::new(),
-            zero: OnceLock::new(),
-            words,
-            mode,
+        let mut end = last;
+        for p in parts.iter_mut().rev() {
+            p.ends(end);
+            end = (p.hot.start, p.cold.start);
+        }
+        head.ends(end);
+    }
+    #[cfg(target_arch = "wasm32")]
+    head.ends(last);
+    let bytes = Bytes {
+        len: n,
+        hot,
+        cold,
+        #[cfg(not(target_arch = "wasm32"))]
+        packed,
+        n_types,
+        layouts: Arc::as_ptr(&layouts),
+    };
+    // Each flow by its declaration: in a table of the binary when some
+    // are read later; else made of those read now.
+    let room = if by_decl.is_empty() { head.count } else { 0 };
+    let mut made = DeclMap::with_capacity_and_hasher(room, Default::default());
+    let flows = bytes.read_part(&head, by_decl.is_empty().then_some(&mut made))?;
+    let by_decl = match by_decl.is_empty() {
+        true => ByDecl::Made(made),
+        #[cfg(not(target_arch = "wasm32"))]
+        false => ByDecl::Linked(by_decl),
+        #[cfg(target_arch = "wasm32")]
+        false => return None,
+    };
+    #[cfg(target_arch = "wasm32")]
+    let flows = Flows::made(flows);
+    #[cfg(not(target_arch = "wasm32"))]
+    let flows = {
+        let tail = (!parts.is_empty()).then(|| {
+            Box::new(Tail {
+                bytes,
+                parts: parts.into(),
+            })
         });
-    }
-    if flows
-        .iter()
-        .any(|f| f.callees.iter().any(|&c| c as usize >= n))
-    {
-        return None;
-    }
-    // Every byte is some flow's (when packed, only what is not).
-    if !hot.at_end() || (!packed && !cold.at_end()) {
-        return None;
-    }
+        Flows::linked(flows, tail)
+    };
     let schemas: Vec<Option<Schema>> = vec![None; n_types];
     Some(Read {
         program: Program {
@@ -831,6 +946,247 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     })
 }
 
+/// Where the flows of a program linked into prom are, for reading them
+/// a part at a time ([`Bytes::read_part`]).
+struct Bytes {
+    /// How many flows the program has.
+    len: usize,
+    /// What every flow keeps apart from its TIR and (packed) its registers.
+    hot: &'static [u8],
+    /// The TIR of every flow, packed ([`Bytes::packed`]), or each flow's
+    /// TIR, registers and what is kept apart, one flow after another.
+    cold: &'static [u8],
+    #[cfg(not(target_arch = "wasm32"))]
+    packed: Option<&'static Packed>,
+    n_types: usize,
+    /// The program's own layouts, which outlive its flows (as
+    /// [`Source::layouts`]).
+    layouts: *const Layouts,
+}
+
+/// A part of a program linked into prom ([`Tail`]).
+struct TailPart {
+    /// The number of its first flow, and how many it has.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    first: usize,
+    count: usize,
+    /// Each flow's entry, in turn.
+    entries: &'static [u8],
+    /// Where its flows' bytes are in [`Bytes::hot`] and [`Bytes::cold`]
+    /// (in the TIR unpacked, when packed: up to `usize::MAX` for the
+    /// last).
+    hot: std::ops::Range<usize>,
+    cold: std::ops::Range<usize>,
+    /// Its flows, once read (the first part's are the program's own).
+    #[cfg(not(target_arch = "wasm32"))]
+    flows: OnceLock<Box<[Flow]>>,
+}
+
+impl TailPart {
+    /// The part whose first flow is `first`, as [`write`] wrote it at `r`;
+    /// where its flows' bytes end is set later ([`TailPart::ends`]).
+    fn read(r: &mut Reader<'static>, first: usize) -> Option<TailPart> {
+        let count = r.len()?;
+        let hot = usize::try_from(r.uint()?).ok()?;
+        let cold = usize::try_from(r.uint()?).ok()?;
+        let m = r.len()?;
+        Some(TailPart {
+            first,
+            count,
+            entries: r.bytes(m)?,
+            hot: hot..0,
+            cold: cold..0,
+            #[cfg(not(target_arch = "wasm32"))]
+            flows: OnceLock::new(),
+        })
+    }
+
+    /// Its flows' bytes end at `(hot, cold)`, where the next part's start
+    /// (a part that would end before it starts is refused when it is read:
+    /// [`Bytes::read_part`]).
+    fn ends(&mut self, (hot, cold): (usize, usize)) {
+        (self.hot.end, self.cold.end) = (hot, cold);
+    }
+}
+
+/// The flows of a program linked into prom past its first part, each part
+/// read the first time one of its flows is needed ([`Tail::flow`],
+/// spec/typed.md §6.70): those of a tool written in prom (`prom fmt`, `prom
+/// lsp`'s answers, `--estimate`), which a check never runs. Read on any
+/// thread that first needs them, once ([`OnceLock`]). Never in the browser
+/// playground, whose program has one part.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Tail {
+    bytes: Bytes,
+    /// In the order of their flows, each after the one before.
+    parts: Box<[TailPart]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Tail {
+    /// How many flows the program has, read or not.
+    pub(crate) fn len(&self) -> usize {
+        self.bytes.len
+    }
+
+    /// Flow `k`, its part read now if it was not: `None` when it is one of
+    /// the first part's (or past the last). The parts are few: looked for
+    /// from the last.
+    #[inline]
+    pub(crate) fn flow(&self, k: usize) -> Option<&Flow> {
+        let p = self.parts.iter().rev().find(|p| p.first <= k)?;
+        let flows = match p.flows.get() {
+            Some(flows) => flows,
+            None => self.read(p),
+        };
+        flows.get(k - p.first)
+    }
+
+    /// The flows of part `p`, read now if no other thread did.
+    #[cold]
+    #[inline(never)]
+    fn read<'t>(&'t self, p: &'t TailPart) -> &'t [Flow] {
+        p.flows.get_or_init(|| {
+            let started = std::time::Instant::now();
+            let flows = self
+                .bytes
+                .read_part(p, None)
+                .expect("the program linked into prom is whole");
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!(
+                    "typed: {} more flows linked into prom, read in {} us",
+                    flows.len(),
+                    started.elapsed().as_micros()
+                );
+            }
+            flows.into()
+        })
+    }
+
+    /// The number of the flow at address `at`, of a part read.
+    pub(crate) fn index_of(&self, at: usize) -> Option<usize> {
+        self.parts.iter().find_map(|p| {
+            let r = p.flows.get()?.as_ptr_range();
+            (r.start.addr()..r.end.addr())
+                .contains(&at)
+                .then(|| p.first + (at - r.start.addr()) / std::mem::size_of::<Flow>())
+        })
+    }
+}
+
+impl Bytes {
+    /// The flows of part `p`, each put in `by_decl` when given; `None`
+    /// when its bytes are not theirs.
+    fn read_part(&self, p: &TailPart, mut by_decl: Option<&mut DeclMap>) -> Option<Vec<Flow>> {
+        let mut r = Reader::new(p.entries);
+        // Each flow's entry first, the lengths of its parts kept until
+        // they are found after every entry; every flow's callees in one
+        // block.
+        let mut entries = Vec::with_capacity(p.count);
+        let mut all: Vec<u32> = vec![];
+        for _ in 0..p.count {
+            let (module, decl) = (r.uint()? as usize, r.uint()? as usize);
+            let words = r.uint()? as usize;
+            let mode = match r.u8()? {
+                0 => Mode::Typed,
+                1 => Mode::Together,
+                2 => Mode::Dynamic(REASONS.get(usize::from(r.u8()?))?),
+                _ => return None,
+            };
+            let nc = r.len()?;
+            let at = all.len();
+            for _ in 0..nc {
+                let c = r.u32()?;
+                if c as usize >= self.len {
+                    return None;
+                }
+                all.push(c);
+            }
+            // Lengths in other bytes than these.
+            let mut len = || usize::try_from(r.uint()?).ok();
+            let parts = [len()?, len()?, len()?];
+            entries.push((module, decl, words, mode, (at, nc), parts));
+        }
+        if !r.at_end() {
+            return None;
+        }
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut hot = Reader::new(self.hot.get(p.hot.clone())?);
+        #[cfg(not(target_arch = "wasm32"))]
+        let packed = self.packed;
+        #[cfg(target_arch = "wasm32")]
+        let packed: Option<()> = None;
+        let mut cold = Reader::new(match packed {
+            Some(_) => &[],
+            None => self.cold.get(p.cold.clone())?,
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut off = p.cold.start;
+        let all: Arc<[u32]> = all.into();
+        let mut flows = Vec::with_capacity(p.count);
+        for (module, decl, words, mode, (at, nc), [nt, nr, na]) in entries {
+            let callees = Piece::part(&all, at, nc);
+            #[cfg_attr(target_arch = "wasm32", allow(unused_labels))]
+            let (tir, regs, apart) = 'parts: {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(packed) = packed {
+                    let tir = off..off.checked_add(nt)?;
+                    off = tir.end;
+                    let apart = hot.bytes(na)?;
+                    break 'parts (
+                        Part::Packed(packed, tir),
+                        Regs::Short(hot.bytes(nr)?),
+                        apart,
+                    );
+                }
+                let tir = Part::Here(cold.bytes(nt)?);
+                let regs = Regs::Here(cold.bytes(nr)?);
+                (tir, regs, cold.bytes(na)?)
+            };
+            let from = || Source {
+                bytes: tir.clone(),
+                regs: regs.clone(),
+                module,
+                decl,
+                types: self.n_types,
+                layouts: self.layouts,
+            };
+            if let Some(m) = by_decl.as_deref_mut() {
+                m.insert((module, decl), (p.first + flows.len()) as u32);
+            }
+            flows.push(Flow {
+                tir: LazyTir {
+                    tir: OnceLock::new(),
+                    from: Some(from()),
+                },
+                slots: LazySlots {
+                    slots: OnceLock::new(),
+                    from: Some(from()),
+                },
+                apart: LazyApart {
+                    apart: OnceLock::new(),
+                    from: Some((apart, self.n_types)),
+                },
+                callees,
+                code: OnceLock::new(),
+                zero: OnceLock::new(),
+                words,
+                mode,
+            });
+        }
+        // Every byte is some flow's (when packed, only what is not; the
+        // TIR's lengths up to the next part's).
+        #[cfg(not(target_arch = "wasm32"))]
+        if packed.is_some() && p.cold.end != usize::MAX && off != p.cold.end {
+            return None;
+        }
+        if !hot.at_end() || (packed.is_none() && !cold.at_end()) {
+            return None;
+        }
+        Some(flows)
+    }
+}
+
 /// What [`build`] makes of a project for `build.rs`: its typed program
 /// ([`write`]), whether every flow runs typed, and, when asked for and
 /// possible, what its machine code needs, the code and its alignment
@@ -844,21 +1200,37 @@ pub(crate) struct Built {
     pub no_code: Option<String>,
     /// How many flows it has, and how many the whole program has.
     pub flows: (usize, usize),
+    /// How many flows each part of it has ([`write`]).
+    pub parts: Vec<usize>,
+}
+
+/// Which flows of a project's program [`build`] links, and how.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Linking<'a> {
+    /// Every flow, in one part, read with the program.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Whole,
+    /// Only the flows at these places (module and declaration) and the
+    /// flows they run, at any depth ([`reachable`], spec/typed.md §6.66).
+    Roots(&'a [(usize, usize)]),
+    /// Every flow, the flows of these modules (the tools written in prom,
+    /// by their numbers) and those only they run in parts of their own,
+    /// read when one of their flows is first needed ([`parts`],
+    /// spec/typed.md §6.70).
+    Tools(&'a [usize]),
 }
 
 /// For `build.rs`: the typed program of project `p`, made as for any
 /// project (the checker's types, lowering, ownership, verification), and
 /// its machine code compiled for target `triple` with `features` when
-/// `native` (see `tnative::linked::isa_for`). With `roots` (flows by
-/// module and declaration), only those flows and the flows they run, at
-/// any depth, are kept ([`reachable`], spec/typed.md §6.66). `None` when
-/// the program is not one to keep (it asks), or a root is not one of its
-/// flows.
+/// `native` (see `tnative::linked::isa_for`), its flows as `linking`
+/// says. `None` when the program is not one to keep (it asks), or a root
+/// is not one of its flows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn build(
     p: &Project,
     native: Option<(&str, &[&str])>,
-    roots: Option<&[(usize, usize)]>,
+    linking: Linking,
 ) -> Option<Built> {
     struct NoAi;
     impl Ai for NoAi {
@@ -869,12 +1241,19 @@ pub(crate) fn build(
     let mut rt = Runtime::new(p, &NoAi);
     rt.engine = Engine::Vm;
     let whole = rt.typed_program();
-    let pruned;
-    let prog = match roots {
-        None => whole,
-        Some(roots) => {
-            pruned = pruned_program(&rt, whole, &reachable(whole, roots)?);
-            &pruned
+    let made;
+    let (prog, sizes) = match linking {
+        Linking::Whole => (whole, vec![whole.flows.len()]),
+        Linking::Roots(roots) => {
+            let keep = reachable(whole, roots)?;
+            let order: Vec<usize> = (0..keep.len()).filter(|&k| keep[k]).collect();
+            made = ordered_program(&rt, whole, &order);
+            (&made, vec![order.len()])
+        }
+        Linking::Tools(tools) => {
+            let (order, sizes) = parts(whole, tools);
+            made = ordered_program(&rt, whole, &order);
+            (&made, sizes)
         }
     };
     let all_typed = prog.flows.iter().all(|f| f.mode == Mode::Typed);
@@ -891,7 +1270,7 @@ pub(crate) fn build(
             )
             .and_then(|base| {
                 let speed = super::tnative::linked::isa_for(triple, features, "speed")?;
-                super::tnative::linked::compile(prog, &*base, &*speed)
+                super::tnative::linked::compile(prog, &*base, &*speed, &sizes)
             });
             match made {
                 Ok(n) => (Some(n), None),
@@ -908,44 +1287,92 @@ pub(crate) fn build(
     // Packed when every flow has machine code (spec/typed.md §6.67): the
     // TIR is then needed only off the usual paths. The typed VM needs it
     // for every flow it runs.
-    let program = write(&rt, prog, &kernel, native.is_some())?;
+    let program = write(&rt, prog, &kernel, native.is_some(), &sizes)?;
     Some(Built {
         program,
         all_typed,
         native,
         no_code,
         flows: (prog.flows.len(), whole.flows.len()),
+        parts: sizes,
     })
 }
 
+/// The flows of `prog` in the order [`Linking::Tools`] links them, and
+/// how many each part has: first every flow the modules that are not
+/// `tools` have and run, at any depth (all a check runs); then the others,
+/// in a part for each set of tools that run them (a flow only `prom fmt`
+/// runs in one part, one that both `prom fmt` and `prom lsp` run but no
+/// check in another), the parts in the order of those sets (as numbers,
+/// the first tool the lowest bit), each part's flows in their order in
+/// `prog`. A flow runs only flows of its own part, of the first, or of a
+/// part of more tools: whatever runs it runs them too.
+#[cfg(not(target_arch = "wasm32"))]
+fn parts(prog: &Program, tools: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let module = |k: usize| prog.flows[k].tir.module;
+    let n = prog.flows.len();
+    let from = |starts: &dyn Fn(usize) -> bool| {
+        let roots: Vec<usize> = (0..n).filter(|&k| starts(k)).collect();
+        closure(prog, roots)
+    };
+    let core = from(&|k| !tools.contains(&module(k)));
+    let by_tool: Vec<Vec<bool>> = tools.iter().map(|&t| from(&|k| module(k) == t)).collect();
+    // For each flow that is not the first part's, the tools that run it.
+    let mut sets: std::collections::BTreeMap<u64, Vec<usize>> = Default::default();
+    let mut order: Vec<usize> = (0..n).filter(|&k| core[k]).collect();
+    let mut sizes = vec![order.len()];
+    for k in (0..n).filter(|&k| !core[k]) {
+        let set = by_tool
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r[k])
+            .fold(0u64, |s, (i, _)| s | 1 << i);
+        sets.entry(set).or_default().push(k);
+    }
+    for flows in sets.into_values() {
+        sizes.push(flows.len());
+        order.extend(flows);
+    }
+    (order, sizes)
+}
+
+/// Which flows of `prog` the flows numbered `todo` run, at any depth,
+/// themselves included: by the flow each call runs ([`Flow::callees`]),
+/// the only way one flow runs another.
+#[cfg(not(target_arch = "wasm32"))]
+fn closure(prog: &Program, mut todo: Vec<usize>) -> Vec<bool> {
+    let mut keep = vec![false; prog.flows.len()];
+    while let Some(k) = todo.pop() {
+        if !std::mem::replace(&mut keep[k], true) {
+            todo.extend(prog.flows[k].callees.iter().map(|&c| c as usize));
+        }
+    }
+    keep
+}
+
 /// Which flows of `prog` the flows at `roots` (by module and declaration)
-/// run, at any depth, themselves included: by the flow each call runs
-/// ([`Flow::callees`]), the only way one flow runs another. `None` when a
+/// run, at any depth, themselves included ([`closure`]). `None` when a
 /// root is not a flow of `prog`.
 #[cfg(not(target_arch = "wasm32"))]
 fn reachable(prog: &Program, roots: &[(usize, usize)]) -> Option<Vec<bool>> {
-    let mut keep = vec![false; prog.flows.len()];
-    let mut todo = roots
+    let todo = roots
         .iter()
-        .map(|r| prog.by_decl.get(r).copied())
-        .collect::<Option<Vec<u32>>>()?;
-    while let Some(k) = todo.pop() {
-        if !std::mem::replace(&mut keep[k as usize], true) {
-            todo.extend(prog.flows[k as usize].callees.iter().copied());
-        }
-    }
-    Some(keep)
+        .map(|&(m, d)| prog.by_decl.get(m, d).map(|k| k as usize))
+        .collect::<Option<Vec<usize>>>()?;
+    Some(closure(prog, todo))
 }
 
-/// `prog` with only the flows `keep` says, in their order, each made
-/// ready again as for any program: every flow a kept flow runs is kept
-/// ([`reachable`]), so each call still finds its flow. The types and the
-/// layouts are the whole program's.
+/// The flows of `prog` numbered `order`, in that order, made ready again
+/// as for any program: every flow a flow of `order` runs is in it
+/// ([`reachable`], [`parts`]), so each call still finds its flow. The
+/// types and the layouts are the whole program's.
 #[cfg(not(target_arch = "wasm32"))]
-fn pruned_program(rt: &Runtime, prog: &Program, keep: &[bool]) -> Program {
-    let kept = || prog.flows.iter().zip(keep).filter(|(_, k)| **k);
-    let tirs = kept().map(|(f, _)| (*f.tir).clone()).collect();
-    let modes = kept().map(|(f, _)| f.mode).collect();
+fn ordered_program(rt: &Runtime, prog: &Program, order: &[usize]) -> Program {
+    let tirs = order
+        .iter()
+        .map(|&k| (*prog.flows[k].tir).clone())
+        .collect();
+    let modes = order.iter().map(|&k| prog.flows[k].mode).collect();
     rt.program_of(prog.types(rt), prog.layouts.clone(), tirs, &[], Some(modes))
 }
 
@@ -962,7 +1389,7 @@ mod tests {
     fn a_program_linked_with_roots_has_what_they_run() {
         let p = crate::selfhost::whole();
         let roots = roots_in(p, PLAYGROUND_ROOTS).expect("the playground's roots");
-        let built = build(p, None, Some(&roots)).expect("a program");
+        let built = build(p, None, Linking::Roots(&roots)).expect("a program");
         let (kept, of) = built.flows;
         assert!(0 < kept && kept < of, "{kept} of {of}");
         assert!(built.all_typed);
@@ -970,7 +1397,7 @@ mod tests {
         let prog = std::mem::replace(&mut read.program, empty_program());
         assert_eq!(prog.flows.len(), kept);
         for r in &roots {
-            assert!(prog.by_decl.contains_key(r), "{r:?}");
+            assert!(prog.by_decl.get(r.0, r.1).is_some(), "{r:?}");
         }
         for fl in &prog.flows {
             for (c, &g) in fl.tir.calls.iter().zip(fl.callees.iter()) {
@@ -979,8 +1406,119 @@ mod tests {
             }
         }
         // Without roots, every flow; a root that is not a flow is refused.
-        assert_eq!(build(p, None, None).expect("a program").flows, (of, of));
+        assert_eq!(
+            build(p, None, Linking::Whole).expect("a program").flows,
+            (of, of)
+        );
         assert!(roots_in(p, &[("/lexer", "no_such_flow")]).is_err());
         assert!(roots_in(p, &[("/no_such_module", "tokens_of")]).is_err());
+    }
+
+    /// The typed program linked into a native prom (spec/typed.md §6.70):
+    /// first the flows a check runs (every flow of the modules that are
+    /// not tools, and the flows they run), then the parts of the tools,
+    /// each the flows of one set of tools; read back, only the first part
+    /// is made, a part is made when one of its flows is asked for, each
+    /// call finds its flow, and every flow is found by its declaration.
+    #[test]
+    fn a_program_linked_in_parts_reads_a_part_when_it_is_needed() {
+        let p = crate::selfhost::whole();
+        let tools: Vec<usize> = ["/fmt", "/lsp", "/estimate"]
+            .iter()
+            .map(|t| p.modules.iter().position(|m| m.rel == *t).expect("a tool"))
+            .collect();
+        let built = build(p, None, Linking::Tools(&tools)).expect("a program");
+        let (kept, of) = built.flows;
+        assert_eq!(kept, of);
+        assert!(built.parts.len() > 1, "{:?}", built.parts);
+        assert_eq!(built.parts.iter().sum::<usize>(), of);
+        let mut read = read(Box::leak(built.program.into_boxed_slice())).expect("read back");
+        let prog = std::mem::replace(&mut read.program, empty_program());
+        assert_eq!(prog.flows.len(), of);
+        let head = built.parts[0];
+        assert_eq!(prog.flows.head.len(), head);
+        let tail = prog.flows.tail.as_ref().expect("parts read later");
+        assert!(tail.parts.iter().all(|p| p.flows.get().is_none()));
+        // No flow of the first part is a tool's, or runs one of a later part.
+        for k in 0..head {
+            let fl = &prog.flows[k];
+            assert!(!tools.contains(&fl.tir.module), "{}", fl.tir.name);
+            assert!(fl.callees.iter().all(|&g| (g as usize) < head));
+        }
+        assert!(tail.parts.iter().all(|p| p.flows.get().is_none()));
+        // A flow of the last part: its part is read, not the others.
+        let last = prog.flows.len() - 1;
+        let fl = &prog.flows[last];
+        assert_eq!(prog.flows.index_of(fl), last);
+        let (made, rest) = tail.parts.split_last().expect("a part");
+        assert!(made.flows.get().is_some());
+        assert!(rest.iter().all(|p| p.flows.get().is_none()));
+        for (k, fl) in prog.flows.iter().enumerate() {
+            assert_eq!(prog.flows.index_of(fl), k);
+            let (m, d) = (fl.tir.module, fl.tir.decl);
+            assert_eq!(prog.by_decl.get(m, d), Some(k as u32));
+            for (c, &g) in fl.tir.calls.iter().zip(fl.callees.iter()) {
+                let callee = &prog.flows[g as usize].tir;
+                assert_eq!((callee.module, callee.decl), (c.module, c.decl));
+                // Into the first part, its own, or a later one.
+                let part = |k: usize| {
+                    built
+                        .parts
+                        .iter()
+                        .scan(0, |at, n| {
+                            *at += n;
+                            Some(*at)
+                        })
+                        .position(|end| k < end)
+                };
+                let (from, to) = (part(k), part(g as usize));
+                assert!(to == Some(0) || to >= from, "{k} {g}");
+            }
+        }
+        assert!(prog.by_decl.get(usize::MAX >> 33, 0).is_none());
+    }
+
+    /// The parts of a program linked into prom read from several threads
+    /// at once, each asking for the flows in another order: each part is
+    /// read once, and every thread finds the same flows (spec/typed.md
+    /// §6.70).
+    #[test]
+    fn the_parts_of_a_program_are_read_once_from_many_threads() {
+        let p = crate::selfhost::whole();
+        let tools: Vec<usize> = ["/fmt", "/lsp", "/estimate"]
+            .iter()
+            .map(|t| p.modules.iter().position(|m| m.rel == *t).expect("a tool"))
+            .collect();
+        let built = build(p, None, Linking::Tools(&tools)).expect("a program");
+        for round in 0..4 {
+            let bytes: &'static [u8] = Box::leak(built.program.clone().into_boxed_slice());
+            let mut read = read(bytes).expect("read back");
+            let prog = std::mem::replace(&mut read.program, empty_program());
+            let n = prog.flows.len();
+            let seen: Vec<Vec<usize>> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..8)
+                    .map(|t| {
+                        let prog = &prog;
+                        s.spawn(move || {
+                            let mut at = vec![0; n];
+                            for i in 0..n {
+                                // Each thread in an order of its own.
+                                let k = match (t + round) % 3 {
+                                    0 => i,
+                                    1 => n - 1 - i,
+                                    _ => (i * 7919 + t) % n,
+                                };
+                                let fl = &prog.flows[k];
+                                assert_eq!(prog.flows.index_of(fl), k);
+                                at[k] = (fl as *const Flow).addr();
+                            }
+                            at
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert!(seen.windows(2).all(|w| w[0] == w[1]));
+        }
     }
 }

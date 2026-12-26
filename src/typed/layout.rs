@@ -952,7 +952,12 @@ mod linked {
         /// Writes every layout as made ([`Layouts::read`] reads them).
         /// The browser playground only reads them (spec/typed.md §6.63).
         #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-        pub(crate) fn write(&self, w: &mut Writer) {
+        pub(crate) fn write(&self, out: &mut Writer) {
+            // Every name (of a field, of an option) in one text first,
+            // checked as UTF-8 once when read ([`Names`]); where a name is,
+            // its length.
+            let mut names = String::new();
+            let w = &mut Writer::default();
             w.len(self.table.len());
             w.len(self.closed.len());
             for &c in self.closed.iter() {
@@ -973,7 +978,7 @@ mod linked {
                         w.u8(6);
                         w.len(options.len());
                         for o in options.iter() {
-                            w.str(o.as_str());
+                            name(w, &mut names, o.as_str());
                         }
                     }
                     Kind::List { item } => {
@@ -1005,15 +1010,15 @@ mod linked {
                     Kind::Record { body: b, boxed } => {
                         w.u8(10);
                         w.bool(*boxed);
-                        body(w, b);
+                        body(w, &mut names, b);
                     }
                     Kind::Variant(v) => {
                         w.u8(11);
                         w.bool(v.in_place);
                         w.len(v.options.len());
                         for o in v.options.iter() {
-                            w.str(o.name.as_str());
-                            body(w, &o.body);
+                            name(w, &mut names, o.name.as_str());
+                            body(w, &mut names, &o.body);
                             w.bool(o.fixed.is_some());
                             match o.kind_at {
                                 None => w.u8(0),
@@ -1026,6 +1031,8 @@ mod linked {
                     }
                 }
             }
+            out.str(&names);
+            out.buf.extend_from_slice(&w.buf);
         }
 
         /// The layouts [`Layouts::write`] wrote: the same, field for field,
@@ -1033,6 +1040,10 @@ mod linked {
         /// choice with fields gets its block made anew). `None` when the
         /// bytes are not that.
         pub(crate) fn read(r: &mut Reader<'static>) -> Option<Layouts> {
+            let names = &mut Names {
+                all: r.str()?,
+                at: 0,
+            };
             let n = r.len()?;
             let nc = r.len()?;
             let mut closed = Vec::with_capacity(nc);
@@ -1059,7 +1070,7 @@ mod linked {
                         let k = r.len()?;
                         let mut options = Vec::with_capacity(k);
                         for _ in 0..k {
-                            options.push(Text::from(r.str()?));
+                            options.push(Text::from(names.next(r)?));
                         }
                         Kind::Choice {
                             options: options.into(),
@@ -1085,7 +1096,7 @@ mod linked {
                     10 => {
                         let boxed = r.bool()?;
                         Kind::Record {
-                            body: read_body(r, n)?,
+                            body: read_body(r, names, n)?,
                             boxed,
                         }
                     }
@@ -1094,8 +1105,8 @@ mod linked {
                         let k = r.len()?;
                         let mut options = Vec::with_capacity(k);
                         for i in 0..k {
-                            let name = Text::from(r.str()?);
-                            let body = read_body(r, n)?;
+                            let name = Text::from(names.next(r)?);
+                            let body = read_body(r, names, n)?;
                             // The block is made with the size of the body
                             // as `Builder::variant` makes it: never kept in
                             // place, so as written.
@@ -1130,7 +1141,8 @@ mod linked {
                     pointers,
                 });
             }
-            Some(Layouts {
+            // Every name is some layout's.
+            (names.at == names.all.len()).then(|| Layouts {
                 table,
                 closed: closed.into(),
             })
@@ -1199,10 +1211,37 @@ mod linked {
         Some(out.into())
     }
 
-    fn body(w: &mut Writer, b: &Body) {
+    /// Name `s` written where it is: its length in `w`, its text in
+    /// `names` ([`Layouts::write`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn name(w: &mut Writer, names: &mut String, s: &str) {
+        w.len(s.len());
+        names.push_str(s);
+    }
+
+    /// The names of the layouts read ([`Layouts::write`]), one after the
+    /// other, checked as UTF-8 once, and how far they are read.
+    struct Names {
+        all: &'static str,
+        at: usize,
+    }
+
+    impl Names {
+        /// The next name, its length read at `r`; `None` past the end, or
+        /// where a character does not end.
+        fn next(&mut self, r: &mut Reader) -> Option<&'static str> {
+            let n = usize::try_from(r.uint()?).ok()?;
+            let s = self.all.get(self.at..self.at.checked_add(n)?)?;
+            self.at += n;
+            Some(s)
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn body(w: &mut Writer, names: &mut String, b: &Body) {
         w.len(b.fields.len());
         for f in b.fields.iter() {
-            w.str(f.name.as_str());
+            name(w, names, f.name.as_str());
             w.uint(f.ty.0.into());
             w.uint(f.offset as u64);
             match f.bit {
@@ -1235,11 +1274,11 @@ mod linked {
         pointers(w, &b.pointers);
     }
 
-    fn read_body(r: &mut Reader<'static>, types: usize) -> Option<Body> {
+    fn read_body(r: &mut Reader<'static>, names: &mut Names, types: usize) -> Option<Body> {
         let k = r.len()?;
         let mut fields = Vec::with_capacity(k);
         for _ in 0..k {
-            let n = r.str()?;
+            let n = names.next(r)?;
             let ty = r.u32()?;
             if ty as usize >= types {
                 return None;

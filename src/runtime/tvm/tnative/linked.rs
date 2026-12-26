@@ -74,7 +74,7 @@ pub(crate) fn kernel_of(prog: &Program) -> Vec<Vec<u32>> {
     ) else {
         return vec![];
     };
-    compile(prog, &*base, &*speed)
+    compile(prog, &*base, &*speed, &[prog.flows.len()])
         .map(|(.., kernel)| kernel)
         .unwrap_or_default()
 }
@@ -83,13 +83,16 @@ pub(crate) fn kernel_of(prog: &Program) -> Vec<Vec<u32>> {
 /// typed, compiled at the level each flow is compiled at in a process
 /// ([`at_speed`]) for `base` (`none`) and `speed`, laid out one after the
 /// other, each aligned as it asks: what [`read`] reads (how each flow is
-/// called, its constants and where its code starts), and the code. An
-/// error when a flow that runs typed cannot be compiled: the program is
-/// then not linked with its code, and prom compiles it when it runs.
+/// called, its constants and where its code starts), in the parts the
+/// program is written in (`parts`, how many flows each has: see
+/// `tvm::linked::write`), and the code. An error when a flow that runs
+/// typed cannot be compiled: the program is then not linked with its
+/// code, and prom compiles it when it runs.
 pub(crate) fn compile(
     prog: &Program,
     base: &dyn TargetIsa,
     speed: &dyn TargetIsa,
+    parts: &[usize],
 ) -> Result<Compiled, String> {
     let l = &prog.layouts;
     // Each flow compiled on its own, on as many threads as the machine
@@ -116,12 +119,18 @@ pub(crate) fn compile(
             });
         }
     });
-    let mut w = Writer::default();
+    if parts.iter().sum::<usize>() != n || parts.is_empty() {
+        return Err("parts that are not the program's flows".into());
+    }
     let mut code: Vec<u8> = vec![];
     let mut align = CODE_ALIGN;
     let mut kernel = vec![vec![]; n];
-    w.len(n);
-    for (k, fl) in prog.flows.iter().enumerate() {
+    // Each part's flows' entries in a block of their own, read when the
+    // part is ([`read`]).
+    let mut blocks = vec![];
+    let mut w = Writer::default();
+    let mut entry = |w: &mut Writer, k: usize| -> Result<(), String> {
+        let fl = &prog.flows[k];
         let (passes, arity) = codegen::passes(l, fl);
         w.uint(fl.words as u64);
         w.len(fl.callees.len());
@@ -153,10 +162,10 @@ pub(crate) fn compile(
             .filter(|c| codegen::pooled(c))
             .cloned()
             .collect();
-        keep::encode_konsts(&mut w, &pooled).ok_or("a constant that is not kept")?;
+        keep::encode_konsts(w, &pooled).ok_or("a constant that is not kept")?;
         let Some(m) = made[k].get() else {
             w.u8(0);
-            continue;
+            return Ok(());
         };
         let m = m
             .as_ref()
@@ -170,28 +179,122 @@ pub(crate) fn compile(
         w.uint((at + m.entry) as u64);
         w.uint(m.inline as u64);
         w.uint(m.kernel as u64);
+        Ok(())
+    };
+    let mut k = 0;
+    for &count in parts {
+        for _ in 0..count {
+            entry(&mut w, k)?;
+            k += 1;
+        }
+        blocks.push(std::mem::take(&mut w.buf));
+    }
+    let mut w = Writer::default();
+    w.len(n);
+    w.len(parts.len());
+    for (&count, block) in parts.iter().zip(&blocks) {
+        w.len(count);
+        w.len(block.len());
+        w.buf.extend_from_slice(block);
     }
     Ok((w.buf, code, align, kernel))
 }
 
 /// The compiled program [`compile`] says in `bytes`, its code the code
-/// linked into prom from `code` on: every flow's code in place before the
-/// first runs. `None` when `bytes` are not that (the program is then
-/// compiled as any other).
+/// linked into prom from `code` on: the code of every flow of the
+/// program's first part in place before the first runs, the other parts'
+/// when one of their flows is first needed ([`NativeTail`]). `None` when
+/// `bytes` are not that (the program is then compiled as any other).
 pub(in crate::runtime) fn read(bytes: &'static [u8], code: &'static u8) -> Option<Native> {
     let started = Instant::now();
     let mut r = Reader::new(bytes);
     let n = r.len()?;
+    let mut parts = vec![];
+    let mut first = 0usize;
+    for _ in 0..r.len()? {
+        let count = r.len()?;
+        let m = r.len()?;
+        parts.push((first, count, r.bytes(m)?));
+        first = first.checked_add(count)?;
+    }
+    if first != n || parts.is_empty() || !r.at_end() {
+        return None;
+    }
     let base = code as *const u8;
+    let (_, count, entries) = parts[0];
+    // The first part's flows run only one another.
+    let (head, counts) = read_part(entries, 0, count, n, base, &|_| None)?;
+    let tail = (parts.len() > 1).then(|| {
+        Box::new(NativeTail {
+            len: n,
+            base,
+            parts: parts[1..]
+                .iter()
+                .map(|&(first, count, entries)| TailPart {
+                    first,
+                    count,
+                    entries,
+                    made: OnceLock::new(),
+                })
+                .collect(),
+        })
+    });
+    let native = Native::new(head, tail);
+    native.ready.store(true, Ordering::Release);
+    note(counts, n, started);
+    Some(native)
+}
+
+/// How many flows of a part [`read_part`] read have code, how many do
+/// not, and how many instructions their code makes inline and through
+/// the kernel.
+type Counts = (usize, usize, usize, usize);
+
+/// [`Counts`] of a part read, for `PROM_NATIVE_STATS` and
+/// `PROM_TYPED_STATS`, the program having `n` flows.
+fn note((compiled, interpreted, inline, kernel): Counts, n: usize, started: Instant) {
+    super::super::super::native::note_typed(
+        compiled,
+        compiled,
+        interpreted,
+        &[],
+        inline,
+        kernel,
+        started.elapsed(),
+    );
+    if std::env::var_os("PROM_TYPED_STATS").is_some() {
+        eprintln!(
+            "typed-native: {compiled} of {} flows compiled ({compiled} linked into prom) in {} us",
+            compiled + interpreted,
+            started.elapsed().as_micros()
+        );
+        let _ = n;
+    }
+}
+
+/// The `Env`s of the `count` flows from flow `first` on of a program of
+/// `n` flows, their entries `bytes` ([`compile`]), their code from `base`
+/// on; a flow they run that is not one of them has its `Env` where
+/// `outside` says. `None` when the bytes are not that, or such a flow's
+/// `Env` is nowhere.
+fn read_part(
+    bytes: &'static [u8],
+    first: usize,
+    count: usize,
+    n: usize,
+    base: *const u8,
+    outside: &dyn Fn(u32) -> Option<*const Env>,
+) -> Option<(NativePart, Counts)> {
+    let mut r = Reader::new(bytes);
     // Each flow's frame and where its callees are in `all`; how its
     // inputs are passed, in `passes`.
     let mut all: Vec<u32> = vec![];
     let mut passes: Vec<Pass> = vec![];
     let (mut flows, mut calls, mut fns, mut consts) = (
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
+        Vec::with_capacity(count),
+        Vec::with_capacity(count),
+        Vec::with_capacity(count),
+        Vec::with_capacity(count),
     );
     // The texts among the constants, made together once every flow is
     // read: (flow, place among its constants, string).
@@ -199,7 +302,7 @@ pub(in crate::runtime) fn read(bytes: &'static [u8], code: &'static u8) -> Optio
     let mut flow_texts: Vec<(usize, &'static str)> = vec![];
     let (mut inline, mut kernel, mut interpreted) = (0, 0, 0);
     let uint = |r: &mut Reader| usize::try_from(r.uint()?).ok();
-    for k in 0..n {
+    for k in 0..count {
         let words = uint(&mut r)?;
         let nc = r.len()?;
         let at = all.len();
@@ -273,37 +376,101 @@ pub(in crate::runtime) fn read(bytes: &'static [u8], code: &'static u8) -> Optio
         .collect();
     let compiled = fns.iter().flatten().count();
     let shape: Vec<(usize, &[u32])> = flows.iter().map(|(w, c)| (*w, &all[c.clone()])).collect();
-    let native = native_of(
+    let part = native_part(
+        first,
         &shape,
+        outside,
         pools,
         |p, k| p[0].words.as_ptr().wrapping_add(starts[k]),
         calls,
         fns,
         consts,
-    );
-    native.ready.store(true, Ordering::Release);
-    super::super::super::native::note_typed(
-        compiled,
-        compiled,
-        interpreted,
-        &[],
-        inline,
-        kernel,
-        started.elapsed(),
-    );
-    if std::env::var_os("PROM_TYPED_STATS").is_some() {
-        eprintln!(
-            "typed-native: {compiled} of {n} flows compiled ({compiled} linked into prom) in {} us",
-            started.elapsed().as_micros()
-        );
+    )?;
+    Some((part, (compiled, interpreted, inline, kernel)))
+}
+
+/// The `Env`s of the flows of a program linked into prom past its first
+/// part, each part's made the first time one of its flows is needed
+/// ([`NativeTail::part`], spec/typed.md §6.70), once, on whichever thread
+/// needs it first.
+pub(in crate::runtime) struct NativeTail {
+    /// How many flows the program has.
+    len: usize,
+    /// Where the code linked into prom starts.
+    base: *const u8,
+    /// In the order of their flows.
+    parts: Box<[TailPart]>,
+}
+
+/// A part of [`NativeTail`]: the number of its first flow, how many it
+/// has, their entries ([`compile`]), and their `Env`s once made.
+struct TailPart {
+    first: usize,
+    count: usize,
+    entries: &'static [u8],
+    made: OnceLock<NativePart>,
+}
+
+impl NativeTail {
+    /// How many flows the program has.
+    pub(in crate::runtime) fn len(&self) -> usize {
+        self.len
     }
-    Some(native)
+
+    /// The part of `native` (whose tail this is) that flow `k` of `prog`
+    /// is in, made now if it was not: `None` when `k` is one of the first
+    /// part's, or past the last. The flows it runs outside it are in the
+    /// first part or in later ones (those of more tools: whatever runs a
+    /// flow runs the flows it runs; `tvm::linked::parts`), made first.
+    #[inline]
+    pub(in crate::runtime) fn part(
+        &self,
+        native: &Native,
+        prog: &Program,
+        k: usize,
+    ) -> Option<&NativePart> {
+        // The parts are few: looked for from the last.
+        let p = self.parts.iter().rev().find(|p| p.first <= k)?;
+        Some(match p.made.get() {
+            Some(made) => made,
+            None => self.make(native, prog, p),
+        })
+    }
+
+    /// The `Env`s of part `p`, made now if no other thread did.
+    #[cold]
+    #[inline(never)]
+    fn make<'t>(&'t self, native: &Native, prog: &Program, p: &'t TailPart) -> &'t NativePart {
+        p.made.get_or_init(|| {
+            let started = Instant::now();
+            let end = p.first + p.count;
+            // Only forward: no part waits for one that waits for it.
+            let outside = |g: u32| {
+                let g = g as usize;
+                (g < self.parts[0].first || g >= end).then(|| native.env(prog, g) as *const Env)
+            };
+            let (part, counts) =
+                read_part(p.entries, p.first, p.count, self.len, self.base, &outside)
+                    .expect("the code linked into prom is whole");
+            note(counts, self.len, started);
+            super::perf_map(
+                prog,
+                part.envs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.compiled.load(Ordering::Relaxed))
+                    .map(|(k, e)| (p.first + k, e.code.load(Ordering::Relaxed) as *const u8)),
+            );
+            part
+        })
+    }
 }
 
 /// For `PROM_PERF_MAP`: where the code of each flow of `prog` linked into
 /// prom (`native`) is.
 pub(in crate::runtime) fn perf_map(prog: &Program, native: &Native) {
     let code = native
+        .head
         .envs
         .iter()
         .enumerate()

@@ -12518,7 +12518,7 @@ program's: the records the kept flows use are declared there, and the
 types name them by module and declaration. `build.rs` gives roots only
 for WebAssembly: `linking::PLAYGROUND_ROOTS`, `/lexer` `tokens_of` and
 `/checker` `check_sources`. A native build links every flow, as before:
-`prom` runs them all.
+`prom` runs them all (in parts read when first needed since §6.70).
 
 **No source text.** The playground never reads the text of a selfhost
 source: the image has the declarations of each file, the program the
@@ -13034,6 +13034,185 @@ and the new field), gzip -9 953,208 → 953,244, brotli -q 11 736,071 →
 **Version.** The selfhost sources changed (a new module), so the key of
 what `.prom-cache/selfhost/` keeps changed with their hash; no format
 changed.
+
+
+### 6.70. A command links only what it runs (PROM-152)
+
+"Rust is the floor" holds for start-up too: what every `prom` command
+pays before it runs must not grow with each tool moved to prom. Until
+now, every command put in place every flow of the selfhost programs
+(§6.50) when the front end first ran: 670 flows with PROM-151's
+`estimate.prom`, where 361 were enough before PROM-147's `fmt.prom`,
+though `check`, `test` and `run` never run a flow of `prom fmt`, of `prom
+lsp`'s answers or of `--estimate`. PROM-151 measured every command's
+median 0.1 to 0.2 ms behind.
+
+**What start-up did.** Each step of putting the program linked into prom
+in place, repeated 300 times in one process (best, µs; Apple M1 Max shared
+with other work), and `samply` over 300 runs of `prom check
+examples/shop`:
+
+| | 36b50dd (361 flows, 214 types) | main (670 flows, 307 types) |
+|---|---|---|
+| reading the typed program (`tvm::linked::read`) | 54 | 88 |
+| of which the layouts of the types | 28 | 40 |
+| of which the flows' entries and their `Flow`s | 23 | 42 |
+| putting the machine code in place (`tnative::linked::read`) | 38 | 63 |
+| of which each flow's entry, constants and texts | 35 | 57 |
+| the project of the declarations (`load_selfhost`, threads started) | 30 | 30 |
+
+Two steps grew with the number of flows, by about 70 ns a flow each:
+making each flow's `Flow` (its entry decoded, its TIR and registers left
+to be read, its place in `Program::by_decl`), on a thread of its own while
+the project is made, which the first run waits for; and making each
+flow's `Env` (the pool of its constants, its texts, its callees), on
+another. With the pages of the binary their bytes are in, the 309 flows
+of the tools cost every command about 0.16 ms of work, half of it on the
+way of the first run. Nothing else does: a file's declarations are decoded
+when first asked for (§6.53), a flow's TIR when it fails (§6.67), its
+registers when it is first entered, and the machine code is where it was
+linked. The layouts are those of the whole type table, which the tools'
+records made larger too (what is left; see below).
+
+**Parts.** `tvm::linked::build` now links the program in parts
+(`Linking::Tools`). The selfhost files that are tools, `linking::TOOLS`
+(`estimate.prom`, `fmt.prom`, `lsp.prom`; `PLAYGROUND_LEFT_OUT` is the same
+list), are found among the modules. The first part has every flow of the
+other modules and every flow they run, at any depth (`linked::closure`):
+all a check runs, 361 flows. Every other flow goes in the part of the set
+of tools that run it, the parts in the order of those sets read as
+numbers (`linked::parts`): 37 flows only `--estimate` runs, 93 only
+`prom fmt`, 141 only `prom lsp`, 5 that `prom lsp` and `--estimate` run, 33
+that `prom lsp` and `prom fmt` run. The program is made again with its
+flows in that order (`ordered_program`, as the playground's pruned one is)
+and written with, for each part, how many flows, where their bytes start
+among what is kept apart and among the TIR, and their entries
+(`linked::write`); the tables of the machine code likewise
+(`tnative::linked::compile`), the code itself one block as before. A flow
+runs only flows of its own part, of the first, or of a part of more tools
+(whatever runs a flow runs the flows it runs): of a later part, never of
+an earlier one but the first, which the tests check.
+
+**Read when needed.** `Program::flows` is a `Flows`: the first part's
+flows, read with the program, then a `linked::Tail` whose parts are each
+a `OnceLock`, read the first time one of their flows is asked for
+(`Flows[k]`: the first part's flows indexed, else a call). The machine
+code is the same: `Native` has a `NativePart` for the first part, made
+with the program as before, and a `NativeTail` of `OnceLock<NativePart>`,
+each made the first time an `Env` of its flows is needed (`Native::env`,
+`call`, `insts`). A part's callees outside it are found through
+`Native::env`, which makes their part first; since a part only runs
+later parts (or the first), no part waits for one that waits for it, and
+each `OnceLock` makes its part once, on whichever thread needs it first
+(`prom lsp` and the test suite run flows on several threads).
+`Flows::index_of` finds a flow's number from its address in its part. A
+flow is found by its declaration without reading its part: with more than
+one part, the image has every flow by module and declaration, sorted, in
+words of a fixed size, searched where they are (`linked::flow_at`), and
+nothing is made of it at start; a program of one part (the playground's)
+has none and puts its flows in a `DeclMap` as before. The typed VM makes
+ahead the operations of the first part's flows only (`ops_ahead`; a build
+without `native`), the others' when they first run. A part read later that
+is not whole stops the process, as a damaged binary would; the first is
+checked as before. `PROM_TYPED_STATS` says when a part is read (`typed: 93
+more flows linked into prom, read in 18 us`, `typed-native: 93 of 93 flows
+compiled (93 linked into prom)`); its first lines count the first part.
+The image's format is 6.
+
+So `check`, `test` and `run` read the 361 flows they run, as before
+PROM-147; `prom fmt` 126 more (its part and the one it shares with `prom
+lsp`), `--estimate` 42, `prom lsp` 179, when it first needs them. A tool
+moved to prom from now on adds to the start-up of the commands that run
+it only. What a tool's run pays for its flows being in later parts is a
+lookup of their part when Rust reaches one of them (from the kernel, or
+to enter one): `fmt --check selfhost` runs about 0.3% more instructions,
+in the same time.
+
+**Registers.** Reading a flow's registers when it is first entered
+(§6.67) took the generic reader of numbers; `read_compact_slots` now
+reads them in a loop of its own, one byte for the usual number: a check
+of `examples/shop` reads 2,728 registers of 24 flows, in 20 µs instead of
+32.
+
+**What it saves.** In the process, as above:
+
+| best of 300, µs | 36b50dd | main | PROM-152 |
+|---|---|---|---|
+| reading the typed program | 54 | 88 | 64 |
+| of which the layouts | 28 | 40 | 33 |
+| putting the machine code in place | 38 | 63 | 41 |
+| in all | 92 | 151 | 105 |
+
+Release builds of 36b50dd (before PROM-147), main and this change,
+alternated at random, 100 runs each (`ab.py`, outputs compared with the
+paths made the same: the same everywhere): the time of the process, its
+10th percentile and median in ms; its processor time (user and system,
+median, ms); and the instructions it retired, the fewest of 30 runs
+(millions, `/usr/bin/time -l`), which the machine's other work disturbs
+least:
+
+| | 36b50dd | main | PROM-152 |
+|---|---|---|---|
+| `--version` | 3.90 / 4.37, 2.70, 20.26 | 3.87 / 4.38, 2.67, 20.26 | 3.94 / 4.37, 2.68, 20.22 |
+| `check` of a one-line file | 4.28 / 4.98, 3.77, 25.41 | 4.47 / 5.10, 3.98, 26.44 | 4.43 / 5.03, 3.81, 25.72 |
+| `check examples/shop` | 4.54 / 5.00, 3.85, 26.47 | 4.61 / 5.23, 4.00, 27.31 | 4.52 / 5.14, 3.94, 26.49 |
+| `test examples/shop --offline` | 5.00 / 5.58, 4.70, 30.19 | 5.11 / 5.74, 4.84, 31.13 | 5.06 / 5.56, 4.65, 30.32 |
+| `run examples/reply --offline` | 4.55 / 5.08, 4.02, 27.03 | 4.65 / 5.25, 4.27, 27.89 | 4.55 / 5.01, 4.02, 27.17 |
+| `check examples/support` | 28.06 M | 29.00 M | 28.31 M |
+| `fmt --check examples` | 7.78 / 8.54, 13.97, 65.42 | 6.09 / 6.69, 9.92, 47.34 | 6.00 / 6.64, 9.55, 46.54 |
+| `check selfhost` | 29.81 / 30.88, 35.96 | 29.75 / 31.07, 36.15 | 29.69 / 31.39, 36.29 |
+
+`check`, `test` and `run` are back where they were before PROM-147 within
+the noise of the time, and within 0.1 to 0.3 million instructions (1%):
+the layouts of the larger type table (below). The layouts are read
+faster too: the names of fields and options, which were checked as UTF-8
+one by one, are written in one text, checked once (`Layouts::write`,
+`Names`): 37 → 33 µs.
+
+**What is left.** The type table is still the whole program's: the tools'
+records are in it, and the layouts of its 307 types are read at start
+(33 µs, against 28 for 214). Reading them a part at a time would mean
+numbering the types anew, per part, in the TIR, the layouts and the
+machine code; left for when more tools make it worth it.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 10,938,392 →
+11,004,664 bytes (+0.6%): the table of flows by declaration (8,040 bytes
+of the image, 788,962 → 795,904), and the Rust of the parts, with what it
+moves in LLVM's inlining (the text 5,708,384 → 5,749,068 bytes); the
+machine code is the same size (2,110,452 → 2,110,408 bytes, its flows in
+another order). The browser playground's module (`wasm-opt -Oz`), whose
+program has one part and no table (its reader leaves the parts out):
+2,415,886 → 2,416,695 bytes, gzip -9 953,242 → 953,745, brotli -q 11
+732,730 → 732,417.
+
+**Checked.** The goldens are unchanged. Against main's binary, with outputs
+compared byte for byte (paths made the same): `check`, `fmt --check`,
+`tokens` and `ast` of every `.prom` file of the examples, the test
+fixtures and `selfhost/`, `test`, `test --estimate` and `fmt --check` of
+every example and `run` (offline, and with `--estimate`) of each example
+file, then `check`, `test` and `run` of the examples on every engine
+(`native`, `vm`, `vm-dyn`, `native-dyn`, `tree`) and with
+`PROM_SELFHOST_LINKED=0`: 1,042 commands, the same. `prom lsp` driven over
+the 151 `.prom` files of the examples, fixtures and `selfhost/` (symbols,
+and hover, definition and completion at every token boundary): 1,810,042
+answers, the same. The playground's module of main and of this change in
+Node 24 (the colors, Check, Test, the flows and a run of the first flow
+of 151 files): 755 answers, the same. Tests: the program linked in parts
+read back, a part read only when one of its flows is asked for, every
+call finding its flow, every flow found by its declaration, no flow of
+the first part a tool's, and calls only into the first part, their own
+or a later one (`a_program_linked_in_parts_reads_a_part_when_it_is_needed`);
+eight threads asking for every flow in different orders, four times,
+finding the same flows, each part read once
+(`the_parts_of_a_program_are_read_once_from_many_threads`); the program
+linked into prom the one made of the sources, flow for flow, in its new
+order (`keep_tests`). The whole suite passed three times as this was
+made (the last on it as it is), and its `selfhost`, `lsp`, `fmt` and
+linking tests three times more; `scripts/refresh-seed.sh --check` (the
+seed is unchanged),
+`scripts/native-smoke.sh`, `scripts/wasm-vm.sh` (Node 24),
+`scripts/temp-check.sh --workspace` and clippy in the four settings of the
+CI pass.
 
 
 ## 7. Migration

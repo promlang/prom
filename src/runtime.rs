@@ -51,7 +51,9 @@ pub use tvm::count_blocks;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::kept_program_there;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use tvm::linked::{Built as LinkedBuilt, build as build_linked, pad_for as pad_linked};
+pub(crate) use tvm::linked::{
+    Built as LinkedBuilt, Linking, build as build_linked, pad_for as pad_linked,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::{GivenTyped, TakenTyped};
 pub use vm::Engine;

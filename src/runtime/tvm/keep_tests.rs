@@ -880,7 +880,7 @@ fn linked(src: &str) -> Project {
         let kernel = super::tnative::linked::kernel_of(prog);
         #[cfg(not(prom_native))]
         let kernel = vec![];
-        linked::write(&rt, prog, &kernel, false).expect("a program to link")
+        linked::write(&rt, prog, &kernel, false, &[prog.flows.len()]).expect("a program to link")
     };
     let p = project(src);
     let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
@@ -1100,7 +1100,8 @@ fn a_linked_program_is_the_program_made() {
 }
 
 /// The selfhost programs' program linked into prom is the one the Rust
-/// front end makes of their sources when prom runs, flow for flow, and the
+/// front end makes of their sources when prom runs, flow for flow (in the
+/// order it is linked in), and the
 /// project they run in has the declarations of the whole one.
 #[test]
 fn the_selfhost_programs_linked_into_prom_are_the_ones_made() {
@@ -1133,10 +1134,14 @@ fn the_selfhost_programs_linked_into_prom_are_the_ones_made() {
             .collect()
     };
     assert_eq!(decls(sh.project), decls(whole));
-    same_flows(
-        &flows_without_shapes(whole),
-        &flows_without_shapes(sh.project),
-    );
+    // In another order: the flows a check runs first, then the tools'
+    // (spec/typed.md §6.70).
+    let sorted = |p: &Project| {
+        let mut flows = flows_without_shapes(p);
+        flows.sort();
+        flows
+    };
+    same_flows(&sorted(whole), &sorted(sh.project));
 }
 
 /// `want` and `got` are the same, flow for flow: else where the first

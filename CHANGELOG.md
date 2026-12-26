@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- A command pays at its start only for the selfhost flows it may run
+  (PROM-152; spec/typed.md §6.70): the flows of the tools written in prom
+  (`prom fmt`, `prom lsp`'s answers, `--estimate`) are linked into `prom`
+  in parts of their own, each read the first time one of its flows runs,
+  instead of every command reading all 670 flows when it starts. `check`,
+  `test` and `run` read the 361 flows of the front end, as before `prom
+  fmt` moved to prom; `prom fmt` reads its own 126 more, `prom lsp` 179,
+  `--estimate` 42, and a tool moved to prom later adds nothing to the
+  start of the commands that do not run it. Reading the program linked
+  into prom and putting its machine code in place take 105 µs of work
+  instead of 151 (main), against 92 before `prom fmt` moved; every command
+  prints the same. Reading a flow's registers when it is first entered is
+  faster too.
 - `prom run --estimate` and `prom test --estimate` are written in prom
   (PROM-151, M10 T3; spec/typed.md §6.69): which questions a run could
   ask, with their models, documents and values, the schema of each answer

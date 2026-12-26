@@ -441,15 +441,169 @@ impl std::hash::Hasher for DeclHasher {
 /// Flows by module and declaration ([`Program::by_decl`]).
 pub(crate) type DeclMap = HashMap<(usize, usize), u32, std::hash::BuildHasherDefault<DeclHasher>>;
 
+/// Each flow of a program by module and declaration ([`Program::by_decl`]).
+pub(crate) enum ByDecl {
+    Made(DeclMap),
+    /// For a program linked into prom in parts: a table in the binary,
+    /// sorted by module and declaration, so that a flow not read yet is
+    /// found too ([`linked::flow_at`], spec/typed.md §6.70).
+    #[cfg(not(target_arch = "wasm32"))]
+    Linked(&'static [u8]),
+}
+
+impl ByDecl {
+    /// The number of the flow that is declaration `decl` of module `m`.
+    #[inline]
+    pub(crate) fn get(&self, m: usize, decl: usize) -> Option<u32> {
+        match self {
+            ByDecl::Made(map) => map.get(&(m, decl)).copied(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ByDecl::Linked(table) => linked::flow_at(table, m, decl),
+        }
+    }
+}
+
+/// The flows of a program, by number ([`Flow::callees`]): those made or
+/// read with it, then, for a program linked into prom, its other parts,
+/// each read the first time one of its flows is needed (a tool's flows,
+/// `prom fmt`'s say, that a check never runs; spec/typed.md §6.70). In
+/// the browser playground, whose program has one part, those read with
+/// it.
+pub(crate) struct Flows {
+    head: Vec<Flow>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tail: Option<Box<linked::Tail>>,
+}
+
+impl Flows {
+    /// The flows `head`, every flow of the program.
+    pub(crate) fn made(head: Vec<Flow>) -> Flows {
+        Flows {
+            head,
+            #[cfg(not(target_arch = "wasm32"))]
+            tail: None,
+        }
+    }
+
+    /// The flows `head`, then those of `tail`, read when first needed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn linked(head: Vec<Flow>, tail: Option<Box<linked::Tail>>) -> Flows {
+        Flows { head, tail }
+    }
+
+    /// How many flows the program has, read or not.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = &self.tail {
+            return t.len();
+        }
+        self.head.len()
+    }
+
+    /// Flow `k`, its part read now if it was not; `None` past the last.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    #[inline]
+    pub(crate) fn get(&self, k: usize) -> Option<&Flow> {
+        match self.head.get(k) {
+            Some(f) => Some(f),
+            #[cfg(not(target_arch = "wasm32"))]
+            None => self.tail.as_ref()?.flow(k),
+            #[cfg(target_arch = "wasm32")]
+            None => None,
+        }
+    }
+
+    /// Every flow, in order: every part read.
+    pub(crate) fn iter(&self) -> FlowsIter<'_> {
+        FlowsIter {
+            flows: self,
+            next: 0,
+        }
+    }
+
+    /// The number of `fl`, a flow of these.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn index_of(&self, fl: &Flow) -> usize {
+        let at = (fl as *const Flow).addr();
+        let head = self.head.as_ptr_range();
+        if (head.start.addr()..head.end.addr()).contains(&at) {
+            return (at - head.start.addr()) / std::mem::size_of::<Flow>();
+        }
+        self.tail
+            .as_ref()
+            .and_then(|t| t.index_of(at))
+            .expect("a flow of the program")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn tail_flow(&self, k: usize) -> &Flow {
+        self.tail
+            .as_ref()
+            .and_then(|t| t.flow(k))
+            .unwrap_or_else(|| panic!("no flow {k} in a program of {}", self.len()))
+    }
+}
+
+impl std::ops::Index<usize> for Flows {
+    type Output = Flow;
+
+    #[inline]
+    fn index(&self, k: usize) -> &Flow {
+        #[cfg(not(target_arch = "wasm32"))]
+        return match self.head.get(k) {
+            Some(f) => f,
+            None => self.tail_flow(k),
+        };
+        #[cfg(target_arch = "wasm32")]
+        return &self.head[k];
+    }
+}
+
+/// Changed only in a program made in this process (tests), which has no
+/// part read later.
+impl std::ops::IndexMut<usize> for Flows {
+    fn index_mut(&mut self, k: usize) -> &mut Flow {
+        &mut self.head[k]
+    }
+}
+
+/// [`Flows::iter`].
+pub(crate) struct FlowsIter<'a> {
+    flows: &'a Flows,
+    next: usize,
+}
+
+impl<'a> Iterator for FlowsIter<'a> {
+    type Item = &'a Flow;
+
+    fn next(&mut self) -> Option<&'a Flow> {
+        let f = self.flows.get(self.next)?;
+        self.next += 1;
+        Some(f)
+    }
+}
+
+impl<'a> IntoIterator for &'a Flows {
+    type Item = &'a Flow;
+    type IntoIter = FlowsIter<'a>;
+
+    fn into_iter(self) -> FlowsIter<'a> {
+        self.iter()
+    }
+}
+
 /// The TIR of every flow of a project, made ready for this engine, with
 /// the layouts of its types. Made once per project ([`Runtime::typed_program`])
 /// and kept with it.
 pub(crate) struct Program {
     /// Shared with the project ([`Runtime::typed_layouts`]).
     pub layouts: Arc<Layouts>,
-    pub flows: Vec<Flow>,
+    pub flows: Flows,
     /// Each flow's number, by module and declaration (where a run starts).
-    by_decl: DeclMap,
+    by_decl: ByDecl,
     /// For each type that a value given to an input is checked against
     /// (`FromDyn` of an input), today's shape of it (by `TypeId`).
     schemas: Vec<Option<Schema>>,
@@ -1739,13 +1893,16 @@ impl<'p> Runtime<'p, '_> {
         unsafe { cx.keep_made(&prog.layouts, made) };
     }
 
-    /// The operations of every flow of `prog` and the bytes of its frames
-    /// to zero ([`Flow::code`], [`Flow::zero`]), made on threads, the
+    /// The operations of every flow of `prog` read with it and the bytes of
+    /// its frames to zero ([`Flow::code`], [`Flow::zero`]), made on threads, the
     /// longest flows first: `Runtime::prepare` makes them meanwhile for the
     /// virtual machine, whose runs would otherwise make each the first time
     /// it runs (a run that comes to one being made waits for it).
     pub(super) fn ops_ahead(prog: &Program) {
-        let mut order: Vec<usize> = (0..prog.flows.len()).collect();
+        // Of a program linked into prom in parts, the first part's: a
+        // later one is read, and its operations made, when it first runs
+        // (spec/typed.md §6.70).
+        let mut order: Vec<usize> = (0..prog.flows.head.len()).collect();
         order.sort_by_key(|&k| std::cmp::Reverse(prog.flows[k].tir.size()));
         let next = std::sync::atomic::AtomicUsize::new(0);
         let work = || {
@@ -1809,8 +1966,9 @@ impl<'p> Runtime<'p, '_> {
             prog.made_us = made_us;
             if std::env::var_os("PROM_TYPED_STATS").is_some() {
                 eprintln!(
-                    "typed: {} flows linked into prom, read in {} us",
+                    "typed: {} flows linked into prom ({} read now), read in {} us",
                     prog.flows.len(),
+                    prog.flows.head.len(),
                     prog.made_us
                 );
             }
@@ -2013,8 +2171,8 @@ impl<'p> Runtime<'p, '_> {
             .collect();
         Program {
             layouts,
-            flows,
-            by_decl,
+            flows: Flows::made(flows),
+            by_decl: ByDecl::Made(by_decl),
             schemas,
             made_us: 0,
             kept: false,
@@ -2054,7 +2212,7 @@ impl<'p> Runtime<'p, '_> {
         given: &mut HashMap<String, Value>,
     ) -> Option<Vec<Option<Value>>> {
         let prog = self.typed_program();
-        let fl = &prog.flows[*prog.by_decl.get(&(m, decl))? as usize];
+        let fl = &prog.flows[prog.by_decl.get(m, decl)? as usize];
         Some(
             fl.bridge_inputs()
                 .iter()
@@ -2078,7 +2236,7 @@ impl<'p> Runtime<'p, '_> {
             _ => (None, None),
         };
         let prog = self.typed_program();
-        let fl = &prog.flows[prog.by_decl[&(m, decl)] as usize];
+        let fl = &prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize];
         // What was given typed is written into the input made typed when
         // the flow runs typed with the layouts it was loaded with; else it
         // is given as `Value`s.
@@ -4513,8 +4671,7 @@ impl<'p> Runtime<'p, '_> {
             // SAFETY: live where `together` is (its branches read it).
             unsafe { l.share_value(fl.ty(r), fl.at(fr, r)) };
         }
-        let fi =
-            ((fl as *const Flow).addr() - prog.flows.as_ptr().addr()) / std::mem::size_of::<Flow>();
+        let fi = prog.flows.index_of(fl);
         let (p, ai, depth, record, engine) =
             (self.p, self.ai, self.depth, self.record, self.engine);
         let irs = &self.irs;

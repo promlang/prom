@@ -298,7 +298,7 @@ struct Image {
 }
 
 /// The version of [`IMAGE`]'s layout.
-const IMAGE_FORMAT: u64 = 5;
+const IMAGE_FORMAT: u64 = 6;
 
 /// [`IMAGE`] read, for the files of [`sources`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -2901,7 +2901,9 @@ pub mod linking {
         pub debug_assertions: bool,
         /// The flows the binary runs the selfhost programs from, by module
         /// and name ([`PLAYGROUND_ROOTS`]): only they and the flows they
-        /// run are linked (spec/typed.md §6.66). `None`: every flow.
+        /// run are linked (spec/typed.md §6.66). `None`: every flow, those
+        /// only the tools run ([`TOOLS`]) in parts read when first needed
+        /// (§6.70).
         pub roots: Option<&'a [(&'a str, &'a str)]>,
     }
 
@@ -2922,7 +2924,14 @@ pub mod linking {
     /// built). So their declarations, types and paths are not in its
     /// module either (spec/typed.md §6.68, §6.69); `Selfhost::fmt`,
     /// `Selfhost::lsp` and `Selfhost::estimate` are `None` there.
-    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
+    pub const PLAYGROUND_LEFT_OUT: &[&str] = TOOLS;
+
+    /// The selfhost files that are tools written in prom (`prom fmt`, `prom
+    /// lsp`'s answers, `--estimate`), not the front end: a native `prom`
+    /// links the flows only they run in parts of their own, read the first
+    /// time one of their flows is needed, so that a command pays nothing
+    /// at its start for a tool it does not run (spec/typed.md §6.70).
+    pub const TOOLS: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
 
     /// Each of `roots` (module and flow name) as its module's number and
     /// its declaration's in `p`; an error naming the first that is not a
@@ -3287,7 +3296,25 @@ pub mod linking {
             None => whole,
         };
         let roots = target.roots.map(|r| roots_in(&whole, r)).transpose()?;
-        let Some(built) = crate::runtime::build_linked(&whole, native, roots.as_deref()) else {
+        // A native `prom` links every flow, those of the tools written in
+        // prom in parts of their own, read when first needed (spec/typed.md
+        // §6.70).
+        let tools: Vec<usize> = whole
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                TOOLS
+                    .iter()
+                    .any(|t| m.rel.strip_prefix('/') == t.strip_suffix(".prom"))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let linking = match &roots {
+            Some(roots) => crate::runtime::Linking::Roots(roots),
+            None => crate::runtime::Linking::Tools(&tools),
+        };
+        let Some(built) = crate::runtime::build_linked(&whole, native, linking) else {
             notes.push("the selfhost programs' typed program is not one to link".into());
             return Ok(none(all_trees, next, notes));
         };
@@ -3297,10 +3324,12 @@ pub mod linking {
             native,
             no_code,
             flows: (kept, of),
+            parts,
         } = built;
         if std::env::var_os("PROM_SEED_STATS").is_some() {
             notes.push(format!(
-                "the typed program has {kept} of the {of} flows, {} bytes",
+                "the typed program has {kept} of the {of} flows, {} bytes, in parts of {parts:?} \
+                 flows",
                 program.len()
             ));
         }
