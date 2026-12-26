@@ -2218,8 +2218,10 @@ impl<'p> Runtime<'p, '_> {
         }
         let mark = self.tvm.mark();
         let fr = self.tvm.push(fl.words, fl.zero());
-        // The values given are found among the crossings, not kept there.
-        self.tvm.cx.set_found_only(true);
+        // The values given are found among the crossings, not kept there,
+        // unless the caller gives the same ones run after run
+        // ([`Runtime::keep_given`]).
+        self.tvm.cx.set_found_only(!self.keep_given);
         for (k, (name, ty, schema)) in bridge.iter().enumerate() {
             let Some(Some(v)) = inputs.get(k) else {
                 unreachable!("checked above")
@@ -4543,6 +4545,7 @@ impl<'p> Runtime<'p, '_> {
                             record,
                             engine,
                             trusted: false,
+                            keep_given: false,
                             irs: irs.clone(),
                             stack: vec![],
                             frames: vec![],

@@ -1,4 +1,4 @@
-use super::analysis::{Index, Target};
+use super::answers::{self, Target};
 use super::pos::LineIndex;
 use super::*;
 use crate::project;
@@ -35,17 +35,26 @@ fn corpora() -> Vec<Vec<(String, String)>> {
     out
 }
 
-/// Ask every question the server can be asked, at many places of module `m`.
-fn exercise(p: &Project, m: usize, step: usize) {
-    let ix = Index::new(p);
+/// A project held in memory, checked as `prom lsp` checks one.
+fn analyzed(files: &[(&str, &str)]) -> Analysis {
+    let (p, earlier) = project::from_memory(files);
+    analysis_of(p, &earlier, &mut Session::new()).unwrap()
+}
+
+/// Ask every question the server can be asked, at many places of module
+/// `m`: `selfhost/lsp.prom` answers each (nothing, at worst).
+fn exercise(a: &Analysis, m: usize, step: usize) {
+    let p = &a.project;
     let text = &p.sources.get(p.modules[m].file).text();
     let li = LineIndex::new(text);
-    let _ = ix.symbols(m, &li);
+    answers::symbols(a, m, &li).unwrap();
     let mut o = 0;
     while o <= text.len() {
-        let _ = ix.definition(m, o);
-        let _ = ix.hover(m, o);
-        let _ = ix.completion(m, o, li.line_before(o));
+        if text.is_char_boundary(o) {
+            answers::definition(a, m, o).unwrap();
+            answers::hover(a, m, o).unwrap();
+            answers::completion(a, m, o, li.line_before(o)).unwrap();
+        }
         o += step;
     }
 }
@@ -81,14 +90,14 @@ fn truncated_examples_never_panic() {
                     })
                     .collect();
                 let result = std::panic::catch_unwind(|| {
-                    let (p, _) = project::from_memory(&owned);
-                    let _ = crate::selfhost::problems_of(&p);
-                    let m = p
+                    let a = analyzed(&owned);
+                    let m = a
+                        .project
                         .modules
                         .iter()
                         .position(|m| m.path == Path::new(name))
                         .unwrap();
-                    exercise(&p, m, (c / 30).max(7));
+                    exercise(&a, m, (c / 30).max(7));
                 });
                 assert!(result.is_ok(), "panic on {name} cut at byte {c}");
                 cut += step + (cut % 7);
@@ -116,9 +125,8 @@ fn garbage_never_panics() {
         "flow f x as text:\n    ask q about x.y.z, answer is a.b.c, using, with a.b:\n",
     ];
     for t in inputs {
-        let (p, _) = project::from_memory(&[("a.prom", t)]);
-        let _ = crate::selfhost::problems_of(&p);
-        exercise(&p, 0, 1);
+        let a = analyzed(&[("a.prom", t)]);
+        exercise(&a, 0, 1);
     }
 }
 
@@ -156,13 +164,25 @@ flow handle ticket, gives reply:
     finish with assess
 ";
 
-fn support() -> Project {
-    project::from_memory(&[
+fn support() -> Analysis {
+    analyzed(&[
         ("support.prom", SUPPORT),
         ("billing.prom", BILLING),
         ("faq.md", "# FAQ"),
     ])
-    .0
+}
+
+/// What is defined at `offset` of module `m`.
+fn definition(a: &Analysis, m: usize, offset: usize) -> Option<Target> {
+    answers::definition(a, m, offset).unwrap()
+}
+
+/// The hover text at `offset` of module `m`, or nothing.
+fn hover(a: &Analysis, m: usize, offset: usize) -> String {
+    answers::hover(a, m, offset)
+        .unwrap()
+        .map(|(t, ..)| t)
+        .unwrap_or_default()
 }
 
 fn offset_of(text: &str, needle: &str, nth: usize) -> usize {
@@ -171,24 +191,21 @@ fn offset_of(text: &str, needle: &str, nth: usize) -> usize {
 
 #[test]
 fn definitions() {
-    let p = support();
-    let ix = Index::new(&p);
+    let a = support();
+    let p = &a.project;
     let m = p.modules.iter().position(|m| m.short == "support").unwrap();
     let billing = p.modules.iter().position(|m| m.short == "billing").unwrap();
     let span_text = |t: Target| match t {
-        Target::Span(s) => {
-            let f = p.sources.get(s.file);
-            (
-                f.path.clone(),
-                f.text()[s.start as usize..s.end as usize].to_string(),
-            )
+        Target::Place { module, start, end } => {
+            let f = p.sources.get(p.modules[module].file);
+            (f.path.clone(), f.text()[start..end].to_string())
         }
         Target::File(path) => (path, String::new()),
     };
 
     // `hand over to billing.handle` -> the flow in billing.prom.
     let at = offset_of(SUPPORT, "billing.handle", 0) + "billing.".len() + 1;
-    let (path, text) = span_text(ix.definition(m, at).unwrap());
+    let (path, text) = span_text(definition(&a, m, at).unwrap());
     assert_eq!(
         (path.to_str().unwrap(), text.as_str()),
         ("billing.prom", "handle")
@@ -197,47 +214,49 @@ fn definitions() {
 
     // `when topic` -> the question.
     let at = offset_of(SUPPORT, "when topic", 0) + 6;
-    let (_, text) = span_text(ix.definition(m, at).unwrap());
+    let (_, text) = span_text(definition(&a, m, at).unwrap());
     assert_eq!(text, "topic");
 
     // `when topic is billing` -> the answer in `one of`.
     let at = offset_of(SUPPORT, "is billing", 0) + 4;
-    match ix.definition(m, at).unwrap() {
-        Target::Span(s) => assert_eq!(s.start as usize, offset_of(SUPPORT, "billing,", 0)),
+    match definition(&a, m, at).unwrap() {
+        Target::Place { start, .. } => assert_eq!(start, offset_of(SUPPORT, "billing,", 0)),
         t => panic!("{t:?}"),
     }
 
     // `with faq` -> faq.md.
     let at = offset_of(SUPPORT, "with faq", 0) + 6;
     assert_eq!(
-        ix.definition(m, at),
+        definition(&a, m, at),
         Some(Target::File(PathBuf::from("faq.md")))
     );
 
     // `answer is reply` -> the record.
     let at = offset_of(SUPPORT, "answer is reply", 0) + 11;
-    let (_, text) = span_text(ix.definition(m, at).unwrap());
+    let (_, text) = span_text(definition(&a, m, at).unwrap());
     assert_eq!(text, "reply");
-    match ix.definition(m, at).unwrap() {
-        Target::Span(s) => assert_eq!(s.start as usize, offset_of(SUPPORT, "reply has", 0)),
+    match definition(&a, m, at).unwrap() {
+        Target::Place { start, .. } => assert_eq!(start, offset_of(SUPPORT, "reply has", 0)),
         t => panic!("{t:?}"),
     }
 
     // `faq_reply.message` -> the field.
     let at = offset_of(SUPPORT, ".message", 0) + 2;
-    match ix.definition(m, at).unwrap() {
-        Target::Span(s) => assert_eq!(s.start as usize, offset_of(SUPPORT, "message: text", 0)),
+    match definition(&a, m, at).unwrap() {
+        Target::Place { start, .. } => assert_eq!(start, offset_of(SUPPORT, "message: text", 0)),
         t => panic!("{t:?}"),
     }
 
     // A test's input -> the flow input; `expect steps: billing.assess` -> the question.
     let at = offset_of(SUPPORT, "    ticket:", 0) + 5;
-    match ix.definition(m, at).unwrap() {
-        Target::Span(s) => assert_eq!(s.start as usize, offset_of(SUPPORT, "handle ticket", 0) + 7),
+    match definition(&a, m, at).unwrap() {
+        Target::Place { start, .. } => {
+            assert_eq!(start, offset_of(SUPPORT, "handle ticket", 0) + 7)
+        }
         t => panic!("{t:?}"),
     }
     let at = offset_of(SUPPORT, "billing.assess", 0) + 10;
-    let (path, text) = span_text(ix.definition(m, at).unwrap());
+    let (path, text) = span_text(definition(&a, m, at).unwrap());
     assert_eq!(
         (path.to_str().unwrap(), text.as_str()),
         ("billing.prom", "assess")
@@ -246,13 +265,15 @@ fn definitions() {
 
 #[test]
 fn hovers() {
-    let p = support();
-    let ix = Index::new(&p);
-    let m = p.modules.iter().position(|m| m.short == "support").unwrap();
+    let a = support();
+    let m = a
+        .project
+        .modules
+        .iter()
+        .position(|m| m.short == "support")
+        .unwrap();
     let hover = |needle: &str, nth: usize, plus: usize| {
-        ix.hover(m, offset_of(SUPPORT, needle, nth) + plus)
-            .map(|(t, _)| t)
-            .unwrap_or_default()
+        hover(&a, m, offset_of(SUPPORT, needle, nth) + plus)
     };
     let h = hover("when topic", 0, 6);
     assert!(h.contains("one of billing, bug, other"), "{h}");
@@ -280,13 +301,8 @@ flow f given as table of number, gives text:
     set names to keys of given
     finish with \"ok\"
 ";
-    let (p, _) = project::from_memory(&[("tables.prom", SRC)]);
-    let ix = Index::new(&p);
-    let hover = |needle: &str| {
-        ix.hover(0, offset_of(SRC, needle, 0))
-            .map(|(t, _)| t)
-            .unwrap_or_default()
-    };
+    let a = analyzed(&[("tables.prom", SRC)]);
+    let hover = |needle: &str| hover(&a, 0, offset_of(SRC, needle, 0));
     let h = hover("given as");
     assert!(h.contains("given: table of number"), "{h}");
     let h = hover("prices to");
@@ -313,13 +329,8 @@ flow f, gives integer:
     set all to [3, 1] sorted
     finish with n
 ";
-    let (p, _) = project::from_memory(&[("steps.prom", SRC)]);
-    let ix = Index::new(&p);
-    let hover = |needle: &str| {
-        ix.hover(0, offset_of(SRC, needle, 0))
-            .map(|(t, _)| t)
-            .unwrap_or_default()
-    };
+    let a = analyzed(&[("steps.prom", SRC)]);
+    let hover = |needle: &str| hover(&a, 0, offset_of(SRC, needle, 0));
     let h = hover("s to");
     assert!(h.contains("s: step"), "{h}");
     assert!(h.contains("question has:\n        name: text"), "{h}");
@@ -333,12 +344,13 @@ flow f, gives integer:
 
 #[test]
 fn completions() {
-    let p = support();
-    let ix = Index::new(&p);
+    let a = support();
+    let p = &a.project;
     let m = p.modules.iter().position(|m| m.short == "support").unwrap();
     let labels = |before: &str| {
         let at = offset_of(SUPPORT, "otherwise", 0);
-        ix.completion(m, at, before)
+        answers::completion(&a, m, at, before)
+            .unwrap()
             .into_iter()
             .map(|i| i.label)
             .collect::<Vec<_>>()
@@ -362,11 +374,11 @@ fn completions() {
 
 #[test]
 fn symbols() {
-    let p = support();
-    let ix = Index::new(&p);
+    let a = support();
+    let p = &a.project;
     let m = p.modules.iter().position(|m| m.short == "support").unwrap();
     let li = LineIndex::new(SUPPORT);
-    let syms = ix.symbols(m, &li);
+    let syms = answers::symbols(&a, m, &li).unwrap();
     let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["ticket", "reply", "handle", "routes billing"]);
     let flow = &syms[2];
@@ -439,13 +451,14 @@ fn recheck_latency() {
         .position(|m| m.path == path)
         .unwrap();
     let li = LineIndex::new(a.project.sources.get(a.project.modules[m].file).text());
-    let t = std::time::Instant::now();
-    let ix = Index::new(&a.project);
     let at = text.len() / 2;
-    let _ = ix.hover(m, at);
-    let _ = ix.definition(m, at);
-    let _ = ix.completion(m, at, li.line_before(at));
-    let _ = ix.symbols(m, &li);
+    // The first request after a check makes the project typed.
+    let _ = answers::hover(&a, m, at);
+    let t = std::time::Instant::now();
+    let _ = answers::hover(&a, m, at);
+    let _ = answers::definition(&a, m, at);
+    let _ = answers::completion(&a, m, at, li.line_before(at));
+    let _ = answers::symbols(&a, m, &li);
     println!(
         "check selfhost (parser.prom: {} lines): {best:?}; hover + definition + completion + symbols: {:?}",
         text.lines().count(),
@@ -555,6 +568,20 @@ fn plural_files(n: usize) -> String {
     }
 }
 
+/// The prom parser's tree of each module read back into the Rust tree
+/// (`selfhost::tree_of`), as the server kept it until prom 0.18: an empty
+/// one when it does not read back.
+fn trees_of(a: &Analysis) -> Vec<crate::ast::File> {
+    a.project
+        .modules
+        .iter()
+        .zip(&a.reads)
+        .map(|(m, r)| {
+            crate::selfhost::tree_of(a.project.sources.get(m.file), m.file, r).unwrap_or_default()
+        })
+        .collect()
+}
+
 /// A tree as kept: a hash of its encoding (`crate::cache::same_tree`
 /// compares two the same way).
 fn tree_hash(file: FileId, tree: &crate::ast::File) -> String {
@@ -568,6 +595,7 @@ fn tree_hash(file: FileId, tree: &crate::ast::File) -> String {
 /// each problem with its place, the modules in focus, and the tree of every
 /// module of a file without syntax errors (as a hash of its encoding).
 fn shown(a: &Analysis) -> String {
+    let trees = trees_of(a);
     let mut problems: Vec<String> = a
         .diags
         .iter()
@@ -590,10 +618,10 @@ fn shown(a: &Analysis) -> String {
         f.sort();
     }
     let mut out = format!("{}\nfocus {focus:?}\n", problems.join("\n"));
-    for m in &a.project.modules {
+    for (m, read_back) in a.project.modules.iter().zip(&trees) {
         let tree = match syntax.contains(&m.file) {
             true => "syntax errors".to_string(),
-            false => tree_hash(m.file, &m.ast),
+            false => tree_hash(m.file, read_back),
         };
         out.push_str(&format!("{} {:?} {tree}\n", m.rel, m.file));
     }
@@ -696,7 +724,7 @@ fn published(dir: &Path, edits: &[(&str, &str)]) -> String {
             notes.extend(server.recheck());
             notes
         };
-        let mut params: Vec<Value> = notes.into_iter().map(|n| n.params).collect();
+        let mut params: Vec<serde_json::Value> = notes.into_iter().map(|n| n.params).collect();
         params.sort_by_key(|p| p["uri"].to_string());
         out.extend(params);
     }
@@ -759,10 +787,16 @@ fn half_typed_files_have_the_rust_parsers_trees() {
             let typed = format!("{}{ending}", &text[..cut]);
             let overlay = |p: &Path| (p == main).then(|| typed.clone());
             let got = analyze_selfhost(&main, &overlay, &mut session).unwrap();
-            let m = got.project.modules.iter().find(|m| m.path == main).unwrap();
+            let at = got
+                .project
+                .modules
+                .iter()
+                .position(|m| m.path == main)
+                .unwrap();
+            let m = &got.project.modules[at];
             cases.push((
                 format!("cut at {cut}, then {ending:?}"),
-                tree_hash(m.file, &m.ast),
+                tree_hash(m.file, &trees_of(&got)[at]),
             ));
         }
     }

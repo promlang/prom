@@ -14,6 +14,7 @@ selfhost/calls.prom	cade8419d141c75a6c4c475fac606154
 selfhost/checker.prom	eb6ad1b8ad18de6c5a88e5379a81bba6
 selfhost/fmt.prom	ae68712c3198cc90bca572e045963957
 selfhost/lexer.prom	db08a47b02f5f86f4e9458e2ed8c0792
+selfhost/lsp.prom	e5d612150de8bae998e57f4986518102
 selfhost/offline.prom	a00282759fc07520682c67c54cf1e733
 selfhost/parser.prom	fcd1536b871fa7a36ce32bc7420fad89
 selfhost/places.prom	18b52a2d0b62eb2c7dfeabb5bf2aab5b

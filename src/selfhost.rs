@@ -65,12 +65,13 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 10] = [
+pub(crate) const PATHS: [&str; 11] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
     "fmt.prom",
     "lexer.prom",
+    "lsp.prom",
     "offline.prom",
     "parser.prom",
     "places.prom",
@@ -91,6 +92,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("checker.prom", include_str!("../selfhost/checker.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
+    ("lsp.prom", include_str!("../selfhost/lsp.prom")),
     ("offline.prom", include_str!("../selfhost/offline.prom")),
     ("parser.prom", include_str!("../selfhost/parser.prom")),
     ("places.prom", include_str!("../selfhost/places.prom")),
@@ -195,6 +197,9 @@ pub struct Selfhost {
     /// `prom fmt` (`selfhost/fmt.prom`): `None` in the programs of a seed
     /// made before it was written, which only ever compile the sources.
     pub fmt: Option<usize>,
+    /// `prom lsp`'s answers (`selfhost/lsp.prom`): `None` in the programs
+    /// of a seed made before it was written.
+    pub lsp: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -541,6 +546,7 @@ fn load_selfhost() -> Selfhost {
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
     let fmt = Some(at("/fmt"));
+    let lsp = Some(at("/lsp"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -560,6 +566,7 @@ fn load_selfhost() -> Selfhost {
         parser,
         checker,
         fmt,
+        lsp,
         names,
         problems,
     }
@@ -642,7 +649,10 @@ fn load_selfhost() -> Selfhost {
             .unwrap_or_else(|| fail(format!("no module {rel}")))
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
-    let fmt = Some(at("/fmt"));
+    // The tools the playground never runs are not in its project
+    // (`linking::PLAYGROUND_LEFT_OUT`).
+    let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
+    let (fmt, lsp) = (found("/fmt"), found("/lsp"));
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -650,6 +660,7 @@ fn load_selfhost() -> Selfhost {
         parser,
         checker,
         fmt,
+        lsp,
         names: Some(i.names),
         problems,
     }
@@ -944,6 +955,9 @@ pub struct Session {
     /// What the last check gave of them, `checked.typing`: taken by
     /// [`Session::take_typing`].
     typed: Option<Value>,
+    /// Whether the lists a run is given are kept among the crossings of
+    /// the selfhost programs' runs ([`Session::keeping_given`]).
+    keep_given: bool,
 }
 
 /// What the thread that loads a project reads for its check while the
@@ -1222,6 +1236,7 @@ impl Default for Session {
             read_ahead: None,
             typing: false,
             typed: None,
+            keep_given: false,
         }
     }
 }
@@ -1266,6 +1281,17 @@ impl Session {
     /// (spec/typed.md §6.56), taken by [`Session::take_typing`].
     pub fn typing(self, typing: bool) -> Self {
         Session { typing, ..self }
+    }
+
+    /// The same session, its runs keeping the lists they are given among
+    /// the crossings of the selfhost programs' runs, so that a run given
+    /// them again finds them made ([`Runtime::keep_given`]): what
+    /// `prom lsp` gives each request (spec/typed.md §6.68).
+    pub fn keeping_given(self) -> Self {
+        Session {
+            keep_given: true,
+            ..self
+        }
     }
 
     /// What the last check gave of the types lowering needs
@@ -1323,6 +1349,7 @@ impl Session {
         let sh = selfhost();
         let mut rt = runtime(sh.project);
         rt.trusted = true;
+        rt.keep_given = self.keep_given;
         if let Some(g) = given {
             rt.give_typed(g);
         }
@@ -2054,6 +2081,22 @@ pub fn fmt_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> 
     on_large_stack(|| Session::once().run(m, flow, inputs))
 }
 
+/// Runs the flow `flow` of `selfhost/lsp.prom` (`prom lsp`, spec/typed.md
+/// §6.68), on this thread when it has a large stack. What it is given is
+/// kept among the crossings of the selfhost programs' runs: each request is
+/// given the project as it was last checked, which is then made typed once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn lsp_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .lsp
+        .ok_or("the selfhost programs have no lsp.prom")?;
+    let run = || Session::once().keeping_given().run(m, flow, inputs);
+    match on_large_stack_now() {
+        true => run(),
+        false => on_large_stack(run),
+    }
+}
+
 /// The prom checker's types could not be read (never, but for a bug): a
 /// debug build says so and stops; a release build runs the prom checker
 /// again ([`types_again`]).
@@ -2510,7 +2553,7 @@ pub fn diagnostics(p: &Project, doc: &Json) -> Vec<Diagnostic> {
     out
 }
 
-fn record(fields: Vec<(&str, Value)>) -> Value {
+pub(crate) fn record(fields: Vec<(&str, Value)>) -> Value {
     Value::record(
         fields
             .into_iter()
@@ -2624,7 +2667,7 @@ pub mod linking {
             w.str(text);
             let tree = match path.ends_with(".prom") {
                 true => {
-                    let m = module_of(p, at)?;
+                    let m = module_of(p, sources(), at)?;
                     cache::ast_codec::encode(m.file, &m.ast, &[])
                         .ok_or_else(|| format!("the tree of {path} cannot be encoded"))?
                 }
@@ -2644,12 +2687,16 @@ pub mod linking {
     /// The module of `p` whose file is the `at`th of [`sources`]: the
     /// selfhost project numbers its files so.
     #[cfg(not(target_arch = "wasm32"))]
-    fn module_of(p: &Project, at: usize) -> Result<&project::Module, String> {
+    fn module_of<'p>(
+        p: &'p Project,
+        files: &[(&str, &str)],
+        at: usize,
+    ) -> Result<&'p project::Module, String> {
         p.modules
             .iter()
             .find(|m| m.file.0 as usize == at)
-            .filter(|m| p.sources.get(m.file).text() == sources()[at].1)
-            .ok_or_else(|| format!("no module of the selfhost project is {}", sources()[at].0))
+            .filter(|m| p.sources.get(m.file).text() == files[at].1)
+            .ok_or_else(|| format!("no module of the selfhost project is {}", files[at].0))
     }
 
     impl Seed {
@@ -2747,6 +2794,7 @@ pub mod linking {
                 parser: at("/parser")?,
                 checker: at("/checker")?,
                 fmt: at("/fmt").ok(),
+                lsp: at("/lsp").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -2780,8 +2828,15 @@ pub mod linking {
     /// any.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_sources() -> Result<(Project, Value), String> {
+        read_sources_of(sources())
+    }
+
+    /// [`read_sources`] of the files `files` (paths and texts, in the order
+    /// of [`sources`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_sources_of(files: &[(&str, &str)]) -> Result<(Project, Value), String> {
         let (mut p, problems) =
-            project::from_memory_cached(sources(), &ParseCache::unread(), Path::new(""));
+            project::from_memory_cached(files, &ParseCache::unread(), Path::new(""));
         let (doc, reads, typing) = on_large_stack(|| -> Result<_, String> {
             let mut s = Session::once().typing(true);
             let (doc, reads) = s.check_reading(&p, &problems, "", true)?;
@@ -2833,6 +2888,15 @@ pub mod linking {
     /// flow there is an error ([`run_once`]).
     pub const PLAYGROUND_ROOTS: &[(&str, &str)] =
         &[("/lexer", "tokens_of"), ("/checker", "check_sources")];
+
+    /// The selfhost files the browser playground leaves out of the project
+    /// it runs in: the tools written in prom, `prom fmt` and `prom lsp`'s
+    /// answers, which it never runs, and which none of its flows uses (its
+    /// project is checked without them when prom is built). So their
+    /// declarations, types and paths are not in its module either
+    /// (spec/typed.md §6.68); `Selfhost::fmt` and `Selfhost::lsp` are
+    /// `None` there.
+    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["fmt.prom", "lsp.prom"];
 
     /// Each of `roots` (module and flow name) as its module's number and
     /// its declaration's in `p`; an error naming the first that is not a
@@ -2926,11 +2990,11 @@ pub mod linking {
     /// declarations, and the program the bodies of its flows, so the
     /// playground never reads it (§6.66).
     #[cfg(not(target_arch = "wasm32"))]
-    fn write_files() -> Vec<u8> {
+    fn write_files(files: &[(&str, &str)]) -> Vec<u8> {
         let mut w = cache::bytes::Writer::default();
         w.str(FILES_MAGIC);
-        w.len(sources().len());
-        for (path, text) in sources() {
+        w.len(files.len());
+        for (path, text) in files {
             w.str(path);
             w.str(if path.ends_with(".prom") { "" } else { text });
         }
@@ -3031,7 +3095,9 @@ pub mod linking {
             }
             // A file without a module (never) is left out, and read at run
             // time.
-            let Ok(m) = module_of(p, at) else { continue };
+            let Ok(m) = module_of(p, sources(), at) else {
+                continue;
+            };
             if let Some(parts) = cache::ast_codec::encode_parts(m.file, &m.ast, &[], 16 << 10) {
                 entries.push((*text, parts));
             }
@@ -3172,6 +3238,28 @@ pub mod linking {
             }
             true => Some((target.triple, target.features.as_slice())),
         };
+        // The browser playground's project leaves out the selfhost files
+        // whose flows it never runs ([`PLAYGROUND_LEFT_OUT`]): checked again
+        // without them, it must have no problems (none of its flows uses
+        // them), and they add nothing to its module.
+        let files: Vec<(&str, &str)> = match target.roots {
+            Some(_) => sources()
+                .iter()
+                .filter(|(path, _)| !PLAYGROUND_LEFT_OUT.contains(path))
+                .copied()
+                .collect(),
+            None => sources().to_vec(),
+        };
+        let whole = match target.roots {
+            Some(_) => {
+                let (p, typing) = read_sources_of(&files)?;
+                let types = crate::prom_types::types(&p, &typing)
+                    .map_err(|e| format!("the playground's selfhost programs' types: {e}"))?;
+                p.shapes.set_checked(types);
+                p
+            }
+            None => whole,
+        };
         let roots = target.roots.map(|r| roots_in(&whole, r)).transpose()?;
         let Some(built) = crate::runtime::build_linked(&whole, native, roots.as_deref()) else {
             notes.push("the selfhost programs' typed program is not one to link".into());
@@ -3202,12 +3290,13 @@ pub mod linking {
         w.uint(IMAGE_FORMAT);
         // The trees without the flows' bodies, when the program never
         // needs them.
-        for (at, (path, _)) in sources().iter().enumerate() {
-            let (tree, names) =
-                match (all_typed && path.ends_with(".prom")).then(|| module_of(&whole, at)) {
-                    Some(Ok(m)) => (declarations(m.file, &m.ast), names(&m.ast)),
-                    _ => (vec![], vec![]),
-                };
+        for (at, (path, _)) in files.iter().enumerate() {
+            let (tree, names) = match (all_typed && path.ends_with(".prom"))
+                .then(|| module_of(&whole, &files, at))
+            {
+                Some(Ok(m)) => (declarations(m.file, &m.ast), names(&m.ast)),
+                _ => (vec![], vec![]),
+            };
             for part in [tree, names] {
                 w.len(part.len());
                 w.buf.extend_from_slice(&part);
@@ -3231,7 +3320,11 @@ pub mod linking {
             image: w.buf,
             code,
             seed: next,
-            files: if all_typed { write_files() } else { vec![] },
+            files: if all_typed {
+                write_files(&files)
+            } else {
+                vec![]
+            },
             notes,
         })
     }

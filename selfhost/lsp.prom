@@ -1,0 +1,2882 @@
+# What `prom lsp` answers, written in prom: where a name is defined, what it
+# is (hover), the symbols of a file, and what can be typed at a place
+# (completion).
+#
+# It works on what the lexer and the parser written in prom read of each
+# file of the project (lexer.prom, parser.prom): its tree, and its tokens.
+# A node of the tree has where it starts and ends, but not where each name
+# inside it is: that is the token the reader of the tree counts there
+# (`real_after`), and where a token ends is measured in the text of the
+# file (`token_end`), the way src/ast_read.rs read the tree back into the
+# Rust tree the server's analysis worked on until prom 0.18
+# (src/lsp/analysis.rs). The answers are the same, place for place.
+#
+# Types are worked out as far as the tree tells, never by the checker, and
+# nothing here reports a problem: `prom check` stays the only source of
+# those. When a name does not resolve, the answer is "nothing here".
+#
+# A place is a line and a column (characters, from 1), as in the tree, kept
+# as one number (`place_of`), so that places compare as numbers. Of the
+# names at a place, the shortest is the one meant, counted in bytes of
+# UTF-8 as the Rust analysis counted it (`span_size`).
+#
+# src/lsp/mod.rs speaks the protocol: it reads the editor's messages, turns
+# its positions into places and these answers into its ranges, and gives
+# each request the project as it was last checked (`workspace`).
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what the server gives -----
+
+# The project as it was last checked.
+workspace has:
+    modules: list of module
+    readable: list of yes/no     "for each module, whether its tree reads (`prepared_of`): one with syntax errors may not, and then has no names to show"
+    signatures: list of list of text  "for each module, the signature of each of its declarations that is a flow (`flow_signature`), empty for the others (`prepared_of`)"
+    documents: list of document  "the project's documents, which `with` finds by name"
+    models: list of model        "the models of `prom.toml`, by name"
+
+# A file of the project, as the prom parser read it.
+module has:
+    rel: text    "its path in the project, as `use` writes it (`/support/billing`)"
+    short: text  "the name other files find it by"
+    source: text
+    lines: list of text  "its text split at each end of line, a `\r` before one kept"
+    read: parser.file_read
+
+document has:
+    key: text  "the name it is found by"
+    rel: text  "its path from the project's folder"
+
+model has:
+    name: text
+    model: text
+    provider: text
+
+
+# ----- what it gives back -----
+
+# Where "go to definition" leads: a place in a module (a module's start is
+# its first place), or a document of the project.
+target has:
+    kind: text       "`place`, `document`, or `none`"
+    module: integer  "the module of a place, from 1"
+    start: integer
+    end: integer
+    path: text       "a document's path from the project's folder"
+
+# What to show for a name, over its place.
+hover has:
+    found: yes/no
+    text: text   "markdown"
+    start: integer
+    end: integer
+
+# A symbol of a file: a declaration, or a field, an answer or a question
+# inside one. A declaration's range runs from the start of its line to the
+# start of the line of the next one.
+symbol has:
+    name: text
+    detail: text, optional
+    kind: integer        "the protocol's number for it (`SymbolKind`): 1 file, 2 module, 6 method, 8 field, 10 enum, 12 function, 22 enum member, 23 struct, 24 event"
+    start: integer
+    end: integer
+    name_start: integer  "where its name is"
+    name_end: integer
+    children: list of symbol, optional
+
+# The symbols of a file as src/lsp/mod.rs takes them: each symbol, then
+# its children, in order, its name and detail in `texts` and seven numbers
+# in `numbers`: its kind, 1 when it has a detail, its start and end, its
+# name's start and end, and how many children it has (-1 for none).
+outline has:
+    texts: list of text
+    numbers: list of integer
+
+# Something that can be typed at a place.
+item has:
+    label: text
+    kind: integer   "the protocol's number for it (`CompletionItemKind`): 3 function, 5 field, 6 variable, 9 module, 13 enum, 14 keyword, 17 file, 20 enum member, 21 constant, 22 struct, 25 type parameter"
+    detail: text, optional
+
+# What can be typed at a place as src/lsp/mod.rs takes it: for each item,
+# its label and detail in `texts`, and its kind and 1 when it has a detail
+# in `numbers`.
+offered has:
+    texts: list of text
+    numbers: list of integer
+
+
+# ----- what it works with -----
+
+# A module being looked into: its tokens, and its lines, to find where a
+# token ends.
+file has:
+    module: integer
+    tokens: list of lexer.token
+    pieces: list of text  "its lines, split at each end of line: a `\r` before one is kept"
+
+# Where something starts, and just after where it ends.
+span has:
+    start: integer
+    end: integer
+
+# A declaration found by name: its module, and its place among the
+# module's declarations (or a field's among its record's fields), from 1.
+# 0 for none.
+decl_ref has:
+    module: integer
+    decl: integer
+
+# The type of a value, as far as the tree tells.
+ty has:
+    kind: text       "`text`, `number`, `integer`, `yes/no`, `missing`, `nothing` (what a flow without `gives` gives), `list`, `table`, `optional`, `record`, `choice`, `one of` or `unknown`"
+    inner: list of ty  "of a list, a table or an optional value: the type inside"
+    module: integer  "of a record, a choice or `one of`: the module it is written in"
+    decl: integer    "of a record or a choice: its declaration"
+    start: integer   "of `one of`: where it starts"
+    options: list of text  "of `one of`: its answers"
+
+# An answer of a choice, or of `one of`: its name, and where it is.
+answer has:
+    name: text
+    description: text, optional
+    module: integer
+    start: integer  "where the node it is read from starts"
+    skip: integer   "how many of the reader's tokens come before its name from there"
+
+# Where a variable of a flow gets its value.
+binding has:
+    kind: text       "`input`, `ask`, `set`, `each`, `count`, or `none`"
+    input: integer   "the input, from 1"
+    statement: list of statements.statement  "the statement that gives it, for all but an input"
+
+# A question named in a test: its module, its flow and its `ask`.
+question has:
+    module: integer  "0: none"
+    decl: integer
+    asked: statements.statement
+
+# Something with a meaning at a place of a file.
+occurrence has:
+    start: integer
+    end: integer
+    kind: text      "flow, record, choice, field, option, knowledge, input, ask, variable, member, dotted, use, argument, test_flow, test_input, when_value or model; empty for none"
+    decl: integer   "the declaration it is in"
+    index: integer  "a field, an answer or an input of that declaration, from 1; the part of a dotted name"
+    name: text      "a variable, a field, an argument, ..."
+    parts: list of text  "a dotted name"
+    what: text      "what a dotted name names: `type`, `flow`, `document` or `question`"
+    target: text    "the flow a `run` runs"
+    base: values.expr, optional  "`base.field`; `when base is ...`"
+    asked: statements.statement, optional
+
+# What the walk of a declaration found so far.
+walk has:
+    f: file
+    at: integer   "the place asked about"
+    decl: integer
+    hits: list of occurrence
+
+
+# ----- the flows src/lsp/mod.rs runs -----
+
+# What is worked out once a check, for every request until the next.
+prepared has:
+    readable: list of yes/no
+    signatures: list of list of text
+
+# For each module of the project, whether its tree reads back, and the
+# signatures of its flows. A tree with syntax errors may not read back (an
+# unclosed text at the end of a flow, say); such a file had an empty tree
+# before prom 0.18, and so has no names to show (fmt.prom tells such a
+# tree, `unreadable`).
+flow prepared_of w as workspace, gives prepared:
+    set readable to an empty list
+    set signatures to an empty list
+    set nt to run no_type
+    for each m in modules of w:
+        set errors to no
+        for each p in problems of read of m:
+            if not (code of p starts with "W"):
+                set errors to yes
+        set reads to yes
+        if errors:
+            set page to run fmt.page_of with source: source of m, tokens: tokens of read of m
+            set unreadable to run fmt.unreadable with page: page, read: read of m
+            set reads to not unreadable
+        add reads to readable
+        set found to an empty list
+        if reads:
+            for each d in declarations of tree of read of m:
+                set signature to run flow_signature with d: d, nt: nt
+                add signature to found
+        add found to signatures
+    finish with prepared { readable: readable, signatures: signatures }
+
+# The signature of flow `d` of module `m`.
+flow signature_of w as workspace and m as integer and d as integer, gives text:
+    finish with item d of item m of signatures of w
+
+# Where what is at place `at` of module `m` is declared.
+flow definition_at w as workspace and m as integer and at as integer, gives target:
+    set f to run file_of with w: w, m: m
+    set o to run occurrence_at with w: w, f: f, at: at
+    if kind of o is "":
+        finish with run no_target
+    finish with run definition_of with w: w, f: f, o: o
+
+# What to show for what is at place `at` of module `m`.
+flow hover_at w as workspace and m as integer and at as integer, gives hover:
+    set f to run file_of with w: w, m: m
+    set o to run occurrence_at with w: w, f: f, at: at
+    set none to hover { found: no, text: "", start: 0, end: 0 }
+    if kind of o is "":
+        finish with none
+    set texts to run hover_text with w: w, f: f, o: o
+    if count of texts is 0:
+        finish with none
+    finish with hover { found: yes, text: first of texts, start: start of o, end: end of o }
+
+# The symbols of module `m`.
+flow symbols_of w as workspace and m as integer, gives outline:
+    set f to run file_of with w: w, m: m
+    set decls to run declarations_in with w: w, m: m
+    set names to an empty list
+    for each d in decls:
+        add run declaration_name_span with f: f, d: d to names
+    set last to run text_end with f: f
+    set out to an empty list
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        set s to item i of names
+        set start to (start of s div 4294967296) * 4294967296 + 1
+        set end to last
+        if i is less than total:
+            set next to item i + 1 of names
+            set end to (start of next div 4294967296) * 4294967296 + 1
+        when d is "use":
+            set path to run use_path with d: d
+            add symbol { name: path, detail: "use", kind: 2, start: start, end: end, name_start: start of s, name_end: end of s } to out
+        when d is record_type:
+            set children to an empty list
+            for each fd in fields of d:
+                set fs to run name_at_start with f: f, line: line of fd, col: col of fd
+                set written to run type_text with t: type of fd
+                set from to run line_start with at: start of fs
+                add run child_of with name: name of fd, detail: [written], kind: 8, low: from, high: end of fs, s: fs, start: start, end: end to children
+            add symbol { name: name of d, detail: "has", kind: 23, start: start, end: end, name_start: start of s, name_end: end of s, children: children } to out
+        when d is choice_type:
+            set children to an empty list
+            for each o in options of d:
+                set os to run name_at_start with f: f, line: line of o, col: col of o
+                set from to run line_start with at: start of os
+                add run child_of with name: name of o, detail: an empty list, kind: 22, low: from, high: end of os, s: os, start: start, end: end to children
+            add symbol { name: name of d, detail: "is one of", kind: 10, start: start, end: end, name_start: start of s, name_end: end of s, children: children } to out
+        when d is "knowledge":
+            add symbol { name: name of d, detail: path of d, kind: 1, start: start, end: end, name_start: start of s, name_end: end of s } to out
+        when d is "flow":
+            set children to an empty list
+            set asks to run asks_in with body: body of d
+            for each a in asks:
+                set qs to run ask_name with f: f, a: a
+                set prompt to run prompt_span with f: f, a: a
+                set full_end to end of prompt
+                if end of qs is more than full_end:
+                    set full_end to end of qs
+                set written to run answer_text with a: a
+                set from to run line_start with at: start of qs
+                set name to run statement_name with s: a
+                add run child_of with name: name, detail: ["answer is " + written], kind: 24, low: from, high: full_end, s: qs, start: start, end: end to children
+            set signature to run signature_of with w: w, m: m, d: i
+            add symbol { name: name of d, detail: signature, kind: 12, start: start, end: end, name_start: start of s, name_end: end of s, children: children } to out
+        when d is "test":
+            set detail to "test"
+            if flow_name of d is not missing:
+                set detail to "test for " + (flow_name of d otherwise "")
+            add symbol { name: name of d, detail: detail, kind: 6, start: start, end: end, name_start: start of s, name_end: end of s } to out
+        otherwise:
+            set skipped to yes
+    set texts to an empty list
+    set numbers to an empty list
+    for each x in out:
+        set texts to run outline_texts with x: x, texts: texts
+        set numbers to run outline_numbers with x: x, numbers: numbers
+    finish with outline { texts: texts, numbers: numbers }
+
+# `texts` with the name and detail of a symbol and of its children after it.
+flow outline_texts x as symbol and texts as list of text, gives list of text:
+    set out to texts
+    add name of x to out
+    add detail of x otherwise "" to out
+    for each c in children of x otherwise an empty list:
+        set out to run outline_texts with x: c, texts: out
+    finish with out
+
+# `numbers` with the seven numbers of a symbol and of its children after it.
+flow outline_numbers x as symbol and numbers as list of integer, gives list of integer:
+    set out to numbers
+    add kind of x to out
+    if detail of x is missing:
+        add 0 to out
+    else:
+        add 1 to out
+    add start of x to out
+    add end of x to out
+    add name_start of x to out
+    add name_end of x to out
+    if children of x is missing:
+        add -1 to out
+    else:
+        add count of (children of x otherwise an empty list) to out
+    for each c in children of x otherwise an empty list:
+        set out to run outline_numbers with x: c, numbers: out
+    finish with out
+
+# What can be written at place `at` of module `m`, after `before`, the text
+# of its line before it.
+flow completion_at w as workspace and m as integer and at as integer and before as text, gives offered:
+    set found to run completion_items with w: w, m: m, at: at, before: before
+    set seen to table of yes/no
+    set texts to an empty list
+    set numbers to an empty list
+    for each i in found:
+        if label of i is not "" and not (seen has label of i):
+            set seen[label of i] to yes
+            add label of i to texts
+            add detail of i otherwise "" to texts
+            add kind of i to numbers
+            if detail of i is missing:
+                add 0 to numbers
+            else:
+                add 1 to numbers
+    finish with offered { texts: texts, numbers: numbers }
+
+
+# ----- completion -----
+
+# What can be written at a place, an item named twice or with no name
+# included (`completion_at` leaves those out).
+flow completion_items w as workspace and m as integer and at as integer and before as text, gives list of item:
+    set f to run file_of with w: w, m: m
+    set chars to characters of before
+    set cut to count of chars
+    set going to yes
+    repeat while going and cut is more than 0:
+        set c to item cut of chars
+        if c is "_" or c is a letter or c is a digit:
+            set cut to cut - 1
+        else:
+            set going to no
+    set head to characters 1 to cut of before
+    set flow_decl to run declaration_around with w: w, f: f, at: at, kind: "flow"
+    set trimmed to run without_leading_space with t: head
+    set out to an empty list
+
+    # `x.` : the fields of a record, or the flows and types of a module.
+    if head ends with ".":
+        set base to characters 1 to cut - 1 of head
+        set base_chars to characters of base
+        set k to count of base_chars
+        set going to yes
+        repeat while going and k is more than 0:
+            set c to item k of base_chars
+            if c is "_" or c is "." or c is a letter or c is a digit:
+                set k to k - 1
+            else:
+                set going to no
+        set path to characters k + 1 to (count of base_chars) of base
+        if path is "":
+            finish with out
+        if flow_decl is not 0:
+            set t to run path_type with w: w, m: m, d: flow_decl, path: path
+            set u to run stripped with t: t
+            if kind of u is "record":
+                set r to run declaration with w: w, m: module of u, d: decl of u
+                when r is record_type:
+                    for each fd in fields of r:
+                        set ft to run type_of_node with w: w, m: module of u, t: type of fd
+                        set shown to run show with w: w, t: ft
+                        add item { label: name of fd, kind: 5, detail: shown } to out
+                otherwise:
+                    set skipped to yes
+                finish with out
+        if not (path contains "."):
+            set target_module to run module_named with w: w, m: m, name: path
+            if target_module is not 0:
+                set decls to run declarations_in with w: w, m: target_module
+                set total to count of decls
+                for each i from 1 to total:
+                    set d to item i of decls
+                    when d is "flow":
+                        set signature to run signature_of with w: w, m: target_module, d: i
+                        add item { label: name of d, kind: 3, detail: signature } to out
+                    otherwise:
+                        set skipped to yes
+                for each d in decls:
+                    when d is record_type:
+                        add item { label: name of d, kind: 22 } to out
+                    when d is choice_type:
+                        add item { label: name of d, kind: 13 } to out
+                    otherwise:
+                        set skipped to yes
+        finish with out
+
+    # `when x is ` : the answers of `x`.
+    if trimmed starts with "when ":
+        set rest to characters 6 to (length of trimmed) of trimmed
+        set halves to rest split by " is "
+        if count of halves is more than 1:
+            set subject to first of halves
+            set values to items 2 to (count of halves) of halves joined with " is "
+            if values trimmed is "" or values ends with " or ":
+                if flow_decl is not 0:
+                    set t to run path_type with w: w, m: m, d: flow_decl, path: subject trimmed
+                    set answers to run answers_of with w: w, t: t
+                    for each a in answers:
+                        set label to run label_text with label: name of a
+                        add item { label: label, kind: 20, detail: description of a } to out
+                finish with out
+
+    # `pretend q is ` : the answers of question `q`.
+    if trimmed starts with "pretend ":
+        set rest to characters 9 to (length of trimmed) of trimmed
+        set halves to rest split by " is "
+        if count of halves is more than 1:
+            set q to first of halves
+            set values to items 2 to (count of halves) of halves joined with " is "
+            if values trimmed is "" or values ends with " then ":
+                set parts to q trimmed split by "."
+                set test_decl to run declaration_around with w: w, f: f, at: at, kind: "test"
+                set found to run question_named with w: w, m: m, test_decl: test_decl, parts: parts
+                if module of found is not 0:
+                    set t to run answer_type with w: w, m: module of found, a: asked of found
+                    set u to run stripped with t: t
+                    if kind of u is "choice" or kind of u is "one of":
+                        set answers to run answers_of with w: w, t: t
+                        for each x in answers:
+                            set label to run label_text with label: name of x
+                            add item { label: label, kind: 20, detail: description of x } to out
+                    else if kind of u is "record":
+                        set name to run type_name with w: w, t: u
+                        add item { label: name, kind: 22 } to out
+                finish with out
+
+    # `run ` and `hand over to ` : flows.
+    if head ends with "run " or head ends with "hand over to ":
+        finish with run with_flows with w: w, m: m, out: out
+
+    # Types.
+    set ends_type to head ends with "answer is " or head ends with "gives " or head ends with "list of " or head ends with " as "
+    if ends_type or (flow_decl is 0 and head ends with ": "):
+        finish with run with_types with w: w, out: out
+
+    # Documents and models on an `ask` line.
+    if trimmed starts with "ask ":
+        if head ends with "using ":
+            for each md in models of w:
+                add item { label: name of md, kind: 21, detail: "model" } to out
+            finish with out
+        if head ends with "with " or (head contains " with " and head ends with " and "):
+            set decls to run declarations_in with w: w, m: m
+            for each d in decls:
+                when d is "knowledge":
+                    add item { label: name of d, kind: 17, detail: path of d } to out
+                otherwise:
+                    set skipped to yes
+            for each doc in documents of w:
+                add item { label: key of doc, kind: 17, detail: rel of doc } to out
+            finish with out
+
+    # Anywhere else: names in scope, then keywords.
+    if flow_decl is not 0:
+        set d to run declaration with w: w, m: m, d: flow_decl
+        when d is "flow":
+            for each i in inputs of d:
+                set t to run input_type with w: w, m: m, i: i
+                set shown to run show with w: w, t: t
+                add item { label: name of i, kind: 6, detail: shown } to out
+            set every to run all_statements with body: body of d
+            for each s in every:
+                set b to run binding_of_statement with s: s
+                if kind of b is not "none":
+                    set t to run binding_type with w: w, m: m, d: flow_decl, b: b, depth: 0
+                    set shown to run show with w: w, t: t
+                    set name to run statement_name with s: s
+                    add item { label: name, kind: 6, detail: shown } to out
+        otherwise:
+            set skipped to yes
+        set words to run phrase_words
+        set phrases to run phrases
+        set total to count of words
+        for each k from 1 to total:
+            add item { label: item k of words, kind: 3, detail: item k of phrases } to out
+        set out to run with_flows with w: w, m: m, out: out
+    set out to run with_types with w: w, out: out
+    set words to run keywords
+    for each k in words:
+        add item { label: k, kind: 14 } to out
+    finish with out
+
+# The words that start a built-in phrase (spec/core.md §5.8), offered where
+# a value starts, and the phrase each begins (`phrases`). Phrases that
+# follow a value (`as text`, `sorted`, `starts with`, ...) start with no
+# word of their own here.
+flow phrase_words, gives list of text:
+    finish with "count", "sum", "length", "characters", "items", "lines", "keys", "first", "last", "character", "read"
+
+flow phrases, gives list of text:
+    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n", "read file path"
+
+# Words offered anywhere (spec/core.md §9), reserved words left out.
+flow keywords, gives list of text:
+    finish with "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for each", "finish", "finish with", "stop with", "test", "pretend", "expect steps:", "expect stop:", "expect result:", "knowledge", "and", "or", "not", "is", "yes", "no", "missing", "together", "repeat while", "run", "hand over to", "about", "answer is", "one of", "using", "with", "gives", "has", "list of", "table of", "remove", "optional"
+
+flow builtin_types, gives list of text:
+    finish with "text", "number", "integer", "yes/no"
+
+# The flows of module `m`, then the other modules that have flows.
+flow with_flows w as workspace and m as integer and out as list of item, gives list of item:
+    set found to out
+    set decls to run declarations_in with w: w, m: m
+    set count_of_decls to count of decls
+    for each k from 1 to count_of_decls:
+        set d to item k of decls
+        when d is "flow":
+            set signature to run signature_of with w: w, m: m, d: k
+            add item { label: name of d, kind: 3, detail: signature } to found
+        otherwise:
+            set skipped to yes
+    set shorts to table of yes/no
+    set total to count of modules of w
+    for each i from 1 to total:
+        set x to item i of modules of w
+        if i is not m and not (shorts has short of x):
+            set shorts[short of x] to yes
+            if run has_flows with w: w, m: i:
+                add item { label: short of x, kind: 9, detail: rel of x } to found
+    finish with found
+
+flow has_flows w as workspace and m as integer, gives yes/no:
+    set decls to run declarations_in with w: w, m: m
+    for each d in decls:
+        if d is "flow":
+            finish with yes
+    finish with no
+
+# The built-in types, then the records and choices of every module.
+flow with_types w as workspace and out as list of item, gives list of item:
+    set found to out
+    set builtin to run builtin_types
+    for each t in builtin:
+        add item { label: t, kind: 25, detail: "built-in type" } to found
+    set total to count of modules of w
+    for each i from 1 to total:
+        set rel to rel of item i of modules of w
+        set decls to run declarations_in with w: w, m: i
+        for each d in decls:
+            when d is record_type:
+                add item { label: name of d, kind: 22, detail: rel } to found
+            when d is choice_type:
+                add item { label: name of d, kind: 13, detail: rel } to found
+            otherwise:
+                set skipped to yes
+    finish with found
+
+# The declaration of `kind` (`flow` or `test`) whose part of the file holds
+# place `at`: from its start to the start of the next one. 0 for none.
+flow declaration_around w as workspace and f as file and at as integer and kind as text, gives integer:
+    set decls to run declarations_in with w: w, m: module of f
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        set wanted to (kind is "flow" and d is "flow") or (kind is "test" and d is "test")
+        if wanted:
+            set start to run declaration_start with f: f, d: d
+            set inside to start is at most at
+            if inside and i is less than total:
+                set next_start to run declaration_start with f: f, d: item i + 1 of decls
+                set inside to at is less than next_start
+            if inside:
+                finish with i
+    finish with 0
+
+# The type of `a.b.c` written in flow `d` of module `m`.
+flow path_type w as workspace and m as integer and d as integer and path as text, gives ty:
+    set parts to path split by "."
+    set b to run binding_named with w: w, m: m, d: d, name: first of parts trimmed
+    set t to run binding_type with w: w, m: m, d: d, b: b, depth: 0
+    set total to count of parts
+    for each k from 2 to total:
+        set name to item k of parts trimmed
+        set at to run field_named with w: w, t: t, name: name
+        if module of at is 0:
+            finish with run plain with kind: "unknown"
+        set t to run field_type with w: w, t: t, name: name
+    finish with t
+
+
+# ----- go to definition -----
+
+flow no_target, gives target:
+    finish with target { kind: "none", module: 0, start: 0, end: 0, path: "" }
+
+flow place_target m as integer and s as span, gives target:
+    finish with target { kind: "place", module: m, start: start of s, end: end of s, path: "" }
+
+# The start of module `m`.
+flow module_target m as integer, gives target:
+    if m is 0:
+        finish with run no_target
+    set start to run place_of with line: 1, col: 1
+    finish with target { kind: "place", module: m, start: start, end: start, path: "" }
+
+flow document_target path as text, gives target:
+    finish with target { kind: "document", module: 0, start: 0, end: 0, path: path }
+
+flow definition_of w as workspace and f as file and o as occurrence, gives target:
+    set nv to run no_value
+    set ns to run no_statement
+    set m to module of f
+    set kind to kind of o
+    set d to run declaration with w: w, m: m, d: decl of o
+    if kind is "flow" or kind is "record" or kind is "choice":
+        set s to run declaration_name with w: w, m: m, d: decl of o
+        finish with run place_target with m: m, s: s
+    if kind is "field" or kind is "option" or kind is "input":
+        set s to run part_name with w: w, m: m, d: decl of o, index: index of o, kind: kind
+        finish with run place_target with m: m, s: s
+    if kind is "knowledge":
+        when d is "knowledge":
+            finish with run document_target with path: path of d
+        otherwise:
+            set skipped to yes
+        finish with run no_target
+    if kind is "ask":
+        set s to run ask_name with f: f, a: asked of o otherwise ns
+        finish with run place_target with m: m, s: s
+    if kind is "variable":
+        if d is not "flow":
+            finish with run no_target
+        set b to run binding_named with w: w, m: m, d: decl of o, name: name of o
+        finish with run binding_target with w: w, m: m, d: decl of o, b: b
+    if kind is "member":
+        if d is not "flow":
+            finish with run no_target
+        set t to run infer with w: w, m: m, d: decl of o, e: base of o otherwise nv, depth: 0
+        set at to run field_named with w: w, t: t, name: name of o
+        if module of at is 0:
+            finish with run no_target
+        set u to run stripped with t: t
+        set s to run part_name with w: w, m: module of u, d: decl of u, index: decl of at, kind: "field"
+        finish with run place_target with m: module of u, s: s
+    if kind is "dotted":
+        finish with run dotted_target with w: w, f: f, o: o
+    if kind is "use":
+        when d is "use":
+            set path to run use_path with d: d
+            set tm to run module_at with w: w, rel: path
+            finish with run module_target with m: tm
+        otherwise:
+            set skipped to yes
+        finish with run no_target
+    if kind is "argument":
+        set parts to target of o split by "."
+        set fr to run flow_named with w: w, m: m, parts: parts
+        if module of fr is 0:
+            finish with run no_target
+        set i to run input_named with w: w, m: module of fr, d: decl of fr, name: name of o
+        if i is 0:
+            finish with run no_target
+        set s to run part_name with w: w, m: module of fr, d: decl of fr, index: i, kind: "input"
+        finish with run place_target with m: module of fr, s: s
+    if kind is "test_flow":
+        set fd to run local_flow with w: w, m: m, name: name of o
+        if fd is 0:
+            finish with run no_target
+        set s to run declaration_name with w: w, m: m, d: fd
+        finish with run place_target with m: m, s: s
+    if kind is "test_input":
+        set fd to run test_flow with w: w, m: m, t: decl of o
+        if fd is 0:
+            finish with run no_target
+        set i to run input_named with w: w, m: m, d: fd, name: name of o
+        if i is 0:
+            finish with run no_target
+        set s to run part_name with w: w, m: m, d: fd, index: i, kind: "input"
+        finish with run place_target with m: m, s: s
+    if kind is "when_value":
+        if d is not "flow":
+            finish with run no_target
+        set t to run infer with w: w, m: m, d: decl of o, e: base of o otherwise nv, depth: 0
+        set u to run stripped with t: t
+        if kind of u is "choice" or kind of u is "one of":
+            set answers to run answers_of with w: w, t: t
+            for each a in answers:
+                if name of a is name of o:
+                    set s to run answer_name with w: w, a: a
+                    finish with run place_target with m: module of a, s: s
+            finish with run no_target
+        set b to run binding_named with w: w, m: m, d: decl of o, name: name of o
+        finish with run binding_target with w: w, m: m, d: decl of o, b: b
+    finish with run no_target
+
+# Where a variable gets its value: the name of its input, its question, its
+# `set`, or its loop.
+flow binding_target w as workspace and m as integer and d as integer and b as binding, gives target:
+    if kind of b is "none":
+        finish with run no_target
+    set s to run binding_name with w: w, m: m, d: d, b: b
+    finish with run place_target with m: m, s: s
+
+# Part `index` of a dotted name: a module before it, else what it names.
+flow dotted_target w as workspace and f as file and o as occurrence, gives target:
+    set m to module of f
+    set parts to parts of o
+    set what to what of o
+    set last to index of o is count of parts
+    if not last and index of o is 1 and what is not "question":
+        set t to run module_named with w: w, m: m, name: first of parts
+        finish with run module_target with m: t
+    if what is "type":
+        set at to run type_named with w: w, m: m, parts: parts
+        if module of at is 0:
+            finish with run no_target
+        set s to run declaration_name with w: w, m: module of at, d: decl of at
+        finish with run place_target with m: module of at, s: s
+    if what is "flow":
+        set at to run flow_named with w: w, m: m, parts: parts
+        if module of at is 0:
+            finish with run no_target
+        set s to run declaration_name with w: w, m: module of at, d: decl of at
+        finish with run place_target with m: module of at, s: s
+    if what is "document":
+        set paths to run document_named with w: w, m: m, parts: parts
+        if count of paths is 0:
+            finish with run no_target
+        finish with run document_target with path: first of paths
+    if last:
+        set q to run question_named with w: w, m: m, test_decl: decl of o, parts: parts
+        if module of q is 0:
+            finish with run no_target
+        set qf to run file_of with w: w, m: module of q
+        set s to run ask_name with f: qf, a: asked of q
+        finish with run place_target with m: module of q, s: s
+    # A flow or a module before the question.
+    set before to items 1 to (index of o) of parts
+    set at to run flow_named with w: w, m: m, parts: before
+    if module of at is not 0:
+        set s to run declaration_name with w: w, m: module of at, d: decl of at
+        finish with run place_target with m: module of at, s: s
+    set t to run module_named with w: w, m: m, name: first of parts
+    finish with run module_target with m: t
+
+
+# ----- hover -----
+
+# The text to show for an occurrence: one, or none.
+flow hover_text w as workspace and f as file and o as occurrence, gives list of text:
+    set nv to run no_value
+    set ns to run no_statement
+    set m to module of f
+    set kind to kind of o
+    set d to run declaration with w: w, m: m, d: decl of o
+    set none to an empty list
+    if kind is "flow":
+        set h to run flow_hover with w: w, m: m, d: decl of o
+        finish with [h]
+    if kind is "record":
+        set h to run record_hover with w: w, m: m, d: decl of o
+        finish with [h]
+    if kind is "choice":
+        set h to run choice_hover with w: w, m: m, d: decl of o
+        finish with [h]
+    if kind is "field":
+        when d is record_type:
+            set fd to item (index of o) of fields of d
+            set t to run plain with kind: "record"
+            set t to t with module: m, decl: decl of o
+            set at to run field_named with w: w, t: t, name: name of fd
+            if module of at is 0:
+                finish with none
+            set ft to run field_type with w: w, t: t, name: name of fd
+            set h to run field_hover with w: w, record: name of d, fd: fd, t: ft
+            finish with [h]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "option":
+        when d is choice_type:
+            set opt to item (index of o) of options of d
+            set described to an empty list
+            if description of opt is not missing:
+                add description of opt otherwise "" to described
+            set h to run option_hover with name: name of opt, owner: name of d, described: described
+            finish with [h]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "knowledge":
+        when d is "knowledge":
+            finish with ["document `" + name of d + "`: `" + path of d + "`"]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "input":
+        when d is "flow":
+            set inp to item (index of o) of inputs of d
+            set t to run input_type with w: w, m: m, i: inp
+            set shown to run show with w: w, t: t
+            set shape to run shape with w: w, t: t
+            set c to run code with s: name of inp + ": " + shown
+            finish with [c + "\n\ninput of flow `" + name of d + "`" + shape]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "ask":
+        set h to run ask_hover with w: w, m: m, a: asked of o otherwise ns
+        finish with [h]
+    if kind is "variable":
+        finish with run variable_hover with w: w, m: m, d: decl of o, name: name of o
+    if kind is "member":
+        if d is not "flow":
+            finish with none
+        set t to run infer with w: w, m: m, d: decl of o, e: base of o otherwise nv, depth: 0
+        set at to run field_named with w: w, t: t, name: name of o
+        if module of at is 0:
+            finish with none
+        set ft to run field_type with w: w, t: t, name: name of o
+        set u to run stripped with t: t
+        set r to run declaration with w: w, m: module of u, d: decl of u
+        when r is record_type:
+            set fd to item (decl of at) of fields of r
+            set h to run field_hover with w: w, record: name of r, fd: fd, t: ft
+            finish with [h]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "dotted":
+        finish with run dotted_hover with w: w, f: f, o: o
+    if kind is "use":
+        when d is "use":
+            set path to run use_path with d: d
+            finish with ["module `" + path + "`"]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "argument":
+        set parts to target of o split by "."
+        set fr to run flow_named with w: w, m: m, parts: parts
+        if module of fr is 0:
+            finish with none
+        set input_at to run input_named with w: w, m: module of fr, d: decl of fr, name: name of o
+        if input_at is 0:
+            finish with none
+        set flow_d to run declaration with w: w, m: module of fr, d: decl of fr
+        when flow_d is "flow":
+            set t to run input_type with w: w, m: module of fr, i: item input_at of inputs of flow_d
+            set shown to run show with w: w, t: t
+            set c to run code with s: name of o + ": " + shown
+            finish with [c + "\n\ninput of flow `" + target of o + "`"]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "test_flow":
+        set flow_at to run local_flow with w: w, m: m, name: name of o
+        if flow_at is 0:
+            finish with none
+        set h to run flow_hover with w: w, m: m, d: flow_at
+        finish with [h]
+    if kind is "test_input":
+        set flow_at to run test_flow with w: w, m: m, t: decl of o
+        if flow_at is 0:
+            finish with none
+        set input_at to run input_named with w: w, m: m, d: flow_at, name: name of o
+        if input_at is 0:
+            finish with none
+        set flow_decl to run declaration with w: w, m: m, d: flow_at
+        when flow_decl is "flow":
+            set t to run input_type with w: w, m: m, i: item input_at of inputs of flow_decl
+            set shown to run show with w: w, t: t
+            set shape to run shape with w: w, t: t
+            set c to run code with s: name of o + ": " + shown
+            finish with [c + "\n\ninput of flow `" + name of flow_decl + "`" + shape]
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "when_value":
+        if d is not "flow":
+            finish with none
+        set subject to base of o otherwise nv
+        set t to run infer with w: w, m: m, d: decl of o, e: subject, depth: 0
+        set u to run stripped with t: t
+        if kind of u is "choice" or kind of u is "one of":
+            set answers to run answers_of with w: w, t: t
+            for each a in answers:
+                if name of a is name of o:
+                    set owner to run path_text with e: subject
+                    set label to run label_text with label: name of o
+                    set described to an empty list
+                    if description of a is not missing:
+                        add description of a otherwise "" to described
+                    set h to run option_hover with name: label, owner: owner, described: described
+                    finish with [h]
+            finish with none
+        finish with run variable_hover with w: w, m: m, d: decl of o, name: name of o
+    if kind is "model":
+        for each md in models of w:
+            if name of md is name of o:
+                finish with ["model `" + name of o + "`: `" + model of md + "` (provider `" + provider of md + "`)"]
+        finish with ["model `" + name of o + "`"]
+    finish with none
+
+# A variable of flow `d`.
+flow variable_hover w as workspace and m as integer and d as integer and name as text, gives list of text:
+    set none to an empty list
+    set fd to run declaration with w: w, m: m, d: d
+    if fd is not "flow":
+        finish with none
+    set b to run binding_named with w: w, m: m, d: d, name: name
+    if kind of b is "none":
+        finish with none
+    if kind of b is "ask":
+        set h to run ask_hover with w: w, m: m, a: first of statement of b
+        finish with [h]
+    set t to run binding_type with w: w, m: m, d: d, b: b, depth: 0
+    set what to "variable"
+    if kind of b is "input":
+        set what to "input"
+    else if kind of b is "each" or kind of b is "count":
+        set what to "loop variable"
+    set shown to run show with w: w, t: t
+    set shape to run shape with w: w, t: t
+    set c to run code with s: name + ": " + shown
+    finish with [c + "\n\n" + what + shape]
+
+flow dotted_hover w as workspace and f as file and o as occurrence, gives list of text:
+    set none to an empty list
+    set m to module of f
+    set parts to parts of o
+    set what to what of o
+    set last to index of o is count of parts
+    if not last and index of o is 1 and what is not "question":
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with none
+        finish with ["module `" + rel of item t of modules of w + "`"]
+    if what is "type":
+        if count of parts is 1 and first of parts is one of "text", "number", "integer", "yes/no":
+            finish with ["built-in type `" + first of parts + "`"]
+        set at to run type_named with w: w, m: m, parts: parts
+        if module of at is 0:
+            finish with none
+        set d to run declaration with w: w, m: module of at, d: decl of at
+        if d is record_type:
+            set h to run record_hover with w: w, m: module of at, d: decl of at
+            finish with [h]
+        set h to run choice_hover with w: w, m: module of at, d: decl of at
+        finish with [h]
+    if what is "flow":
+        set at to run flow_named with w: w, m: m, parts: parts
+        if module of at is 0:
+            finish with none
+        set h to run flow_hover with w: w, m: module of at, d: decl of at
+        finish with [h]
+    if what is "document":
+        set paths to run document_named with w: w, m: m, parts: parts
+        if count of paths is 0:
+            finish with none
+        finish with ["document `" + (parts joined with ".") + "`: `" + first of paths + "`"]
+    if last:
+        set q to run question_named with w: w, m: m, test_decl: decl of o, parts: parts
+        if module of q is 0:
+            finish with none
+        set h to run ask_hover with w: w, m: module of q, a: asked of q
+        finish with [h]
+    set before to items 1 to (index of o) of parts
+    set at to run flow_named with w: w, m: m, parts: before
+    if module of at is not 0:
+        set h to run flow_hover with w: w, m: module of at, d: decl of at
+        finish with [h]
+    set t to run module_named with w: w, m: m, name: first of parts
+    if t is 0:
+        finish with none
+    finish with ["module `" + rel of item t of modules of w + "`"]
+
+flow code s as text, gives text:
+    finish with "```prom\n" + s + "\n```"
+
+# The fields of a record, or the answers of a choice, below a hover.
+flow shape w as workspace and t as ty, gives text:
+    set u to run stripped with t: t
+    if kind of u is "record":
+        set h to run record_hover with w: w, m: module of u, d: decl of u
+        finish with "\n\n" + h
+    if kind of u is "list":
+        finish with run shape with w: w, t: first of inner of u
+    if kind of u is "choice":
+        set h to run choice_hover with w: w, m: module of u, d: decl of u
+        finish with "\n\n" + h
+    finish with ""
+
+flow record_hover w as workspace and m as integer and d as integer, gives text:
+    set r to run declaration with w: w, m: m, d: d
+    when r is record_type:
+        set s to name of r + " has:\n"
+        for each fd in fields of r:
+            set written to run type_text with t: type of fd
+            set s to s + "    " + name of fd + ": " + written
+            if optional of fd:
+                set s to s + ", optional"
+            if description of fd is not missing:
+                set quoted to run json_quote with t: description of fd otherwise ""
+                set s to s + "  " + quoted
+            set s to s + "\n"
+        set s to run without_trailing_space with t: s
+        set c to run code with s: s
+        finish with c + "\n\ndeclared in `" + rel of item m of modules of w + "`"
+    otherwise:
+        finish with ""
+
+flow choice_hover w as workspace and m as integer and d as integer, gives text:
+    set c to run declaration with w: w, m: m, d: d
+    when c is choice_type:
+        set s to name of c + " is one of:\n"
+        for each o in options of c:
+            set label to run label_text with label: name of o
+            set s to s + "    " + label
+            if description of o is not missing:
+                set quoted to run json_quote with t: description of o otherwise ""
+                set s to s + "  " + quoted
+            if fields of o is not missing:
+                set s to s + " has:"
+                for each fd in fields of o otherwise an empty list:
+                    set written to run type_text with t: type of fd
+                    set s to s + "\n        " + name of fd + ": " + written
+                    if optional of fd:
+                        set s to s + ", optional"
+            set s to s + "\n"
+        set s to run without_trailing_space with t: s
+        finish with run code with s: s
+    otherwise:
+        finish with ""
+
+flow option_hover name as text and owner as text and described as list of text, gives text:
+    set s to "`" + name + "`: an answer of `" + owner + "`"
+    for each d in described:
+        set s to s + "\n\n" + d
+    finish with s
+
+flow field_hover w as workspace and record as text and fd as checker.field_decl and t as ty, gives text:
+    set shown to run show with w: w, t: t
+    set s to run code with s: name of fd + ": " + shown
+    set s to s + "\n\nfield of `" + record + "`"
+    if description of fd is not missing:
+        set s to s + "\n\n" + (description of fd otherwise "")
+    finish with s
+
+flow flow_hover w as workspace and m as integer and d as integer, gives text:
+    set fd to run declaration with w: w, m: m, d: d
+    when fd is "flow":
+        set signature to run signature_of with w: w, m: m, d: d
+        set s to run code with s: signature
+        set inputs to an empty list
+        for each i in inputs of fd:
+            set t to run input_type with w: w, m: m, i: i
+            set shown to run show with w: w, t: t
+            add "`" + name of i + "`: " + shown to inputs
+        if count of inputs is more than 0:
+            set s to s + "\n\ninputs: " + (inputs joined with ", ")
+        set gives to run flow_gives with w: w, m: m, d: fd
+        set shown to run show with w: w, t: gives
+        set s to s + "\n\ngives: " + shown
+        set questions to an empty list
+        set asks to run asks_in with body: body of fd
+        for each a in asks:
+            set name to run statement_name with s: a
+            add "`" + name + "`" to questions
+        if count of questions is more than 0:
+            set s to s + "\n\nasks: " + (questions joined with ", ")
+        finish with s + "\n\nin `" + rel of item m of modules of w + "`"
+    otherwise:
+        finish with ""
+
+flow ask_hover w as workspace and m as integer and a as statements.statement, gives text:
+    when a is "ask":
+        set t to run type_of_node with w: w, m: m, t: answer of a
+        set written to run type_text with t: answer of a
+        set s to run code with s: "ask " + name of a + ", answer is " + written
+        set shown to run show with w: w, t: t
+        set s to s + "\n\nquestion `" + name of a + "`: the answer is " + shown
+        if using of a is not missing:
+            set s to s + ", using `" + (using of a otherwise "") + "`"
+        if count of a.with is more than 0:
+            set documents to an empty list
+            for each q in a.with:
+                add "`" + q + "`" to documents
+            set s to s + ", with " + (documents joined with " and ")
+        set shape to run shape with w: w, t: t
+        finish with s + shape
+    otherwise:
+        finish with ""
+
+# `flow handle ticket and order as text, gives reply`
+flow flow_signature d as checker.declaration and nt as checker.type_node, gives text:
+    when d is "flow":
+        set s to "flow " + name of d
+        set inputs to an empty list
+        for each i in inputs of d:
+            if type of i is not missing:
+                set written to run type_text with t: type of i otherwise nt
+                add name of i + " as " + written to inputs
+            else:
+                add name of i to inputs
+        if count of inputs is more than 0:
+            set s to s + " " + (inputs joined with " and ")
+        if gives of d is not missing:
+            set written to run type_text with t: gives of d otherwise nt
+            set s to s + ", gives " + written
+            if gives_optional of d:
+                set s to s + ", optional"
+        finish with s
+    otherwise:
+        finish with ""
+
+# The answer of an `ask`, as written.
+flow answer_text a as statements.statement, gives text:
+    when a is "ask":
+        finish with run type_text with t: answer of a
+    otherwise:
+        finish with ""
+
+# A type as written in the source.
+flow type_text t as checker.type_node, gives text:
+    when t is named_type:
+        finish with name of t
+    when t is yes_no_type:
+        finish with "yes/no"
+    when t is list_type:
+        set inner to run type_text with t: item of t
+        finish with "list of " + inner
+    when t is table_type:
+        set inner to run type_text with t: item of t
+        finish with "table of " + inner
+    when t is one_of_type:
+        set names to run names_text with names: options of t
+        finish with "one of " + names
+    otherwise:
+        finish with ""
+
+flow names_text names as list of text, gives text:
+    set shown to an empty list
+    for each n in names:
+        add run label_text with label: n to shown
+    finish with shown joined with ", "
+
+
+# ----- names and the declarations they name (spec/core.md §2.3) -----
+
+# The declarations of module `m`: none when its tree does not read.
+flow declarations_in w as workspace and m as integer, gives list of checker.declaration:
+    if m is less than 1 or m is more than count of modules of w:
+        finish with an empty list
+    if m is at most count of readable of w:
+        if not item m of readable of w:
+            finish with an empty list
+    finish with declarations of tree of read of item m of modules of w
+
+flow declaration w as workspace and m as integer and d as integer, gives checker.declaration:
+    set decls to run declarations_in with w: w, m: m
+    if d is less than 1 or d is more than count of decls:
+        finish with run no_declaration
+    finish with item d of decls
+
+flow no_declaration, gives checker.declaration:
+    finish with checker.declaration.record_type { line: 0, col: 0, end_line: 0, end_col: 0, name: "", fields: an empty list }
+
+flow no_value, gives values.expr:
+    finish with values.expr.yes_no { line: 0, col: 0, end_line: 0, end_col: 0, value: no }
+
+flow no_statement, gives statements.statement:
+    set v to run no_value
+    finish with statements.statement.expression { line: 0, col: 0, end_line: 0, end_col: 0, value: v }
+
+flow no_type, gives checker.type_node:
+    finish with checker.type_node.yes_no_type { line: 0, col: 0, end_line: 0, end_col: 0 }
+
+# The path of a `use`, as `/support/billing`.
+flow use_path d as checker.declaration, gives text:
+    when d is "use":
+        set segments to path of d split by "/"
+        set out to ""
+        set total to count of segments
+        for each k from 2 to total:
+            set out to out + "/" + item k of segments
+        finish with out
+    otherwise:
+        finish with ""
+
+# The name a `use` makes its module known by in the file.
+flow use_name d as checker.declaration, gives text:
+    when d is "use":
+        if alias of d is not missing:
+            finish with alias of d otherwise ""
+        set segments to path of d split by "/"
+        if count of segments is less than 2:
+            stop with "a `use` with no module"
+        finish with last of segments
+    otherwise:
+        finish with ""
+
+# The module whose path is `rel`, or 0.
+flow module_at w as workspace and rel as text, gives integer:
+    set total to count of modules of w
+    for each i from 1 to total:
+        if rel of item i of modules of w is rel:
+            finish with i
+    finish with 0
+
+# The module `name` means in module `m`: the one a `use` names so, else
+# the only one with that name. 0 for none.
+flow module_named w as workspace and m as integer and name as text, gives integer:
+    set decls to run declarations_in with w: w, m: m
+    for each d in decls:
+        if d is "use":
+            set local to run use_name with d: d
+            if local is name:
+                set path to run use_path with d: d
+                finish with run module_at with w: w, rel: path
+    set key to name split by "-" joined with "_"
+    set hit to 0
+    set total to count of modules of w
+    for each i from 1 to total:
+        if short of item i of modules of w is key:
+            if hit is not 0:
+                finish with 0
+            set hit to i
+    finish with hit
+
+# The record or choice declared as `name` in module `m`, or 0.
+flow local_type w as workspace and m as integer and name as text, gives integer:
+    set decls to run declarations_in with w: w, m: m
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        when d is record_type:
+            if name of d is name:
+                finish with i
+        when d is choice_type:
+            if name of d is name:
+                finish with i
+        otherwise:
+            set skipped to yes
+    finish with 0
+
+flow no_ref, gives decl_ref:
+    finish with decl_ref { module: 0, decl: 0 }
+
+# The record or choice a dotted name names in module `m`.
+flow type_named w as workspace and m as integer and parts as list of text, gives decl_ref:
+    if count of parts is 1:
+        set d to run local_type with w: w, m: m, name: first of parts
+        if d is not 0:
+            finish with decl_ref { module: m, decl: d }
+        set hit to run no_ref
+        set total to count of modules of w
+        for each i from 1 to total:
+            set d to run local_type with w: w, m: i, name: first of parts
+            if d is not 0:
+                if module of hit is not 0:
+                    finish with run no_ref
+                set hit to decl_ref { module: i, decl: d }
+        finish with hit
+    if count of parts is 2:
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with run no_ref
+        set d to run local_type with w: w, m: t, name: last of parts
+        if d is 0:
+            finish with run no_ref
+        finish with decl_ref { module: t, decl: d }
+    finish with run no_ref
+
+# The flow declared as `name` in module `m`, or 0.
+flow local_flow w as workspace and m as integer and name as text, gives integer:
+    set decls to run declarations_in with w: w, m: m
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        when d is "flow":
+            if name of d is name:
+                finish with i
+        otherwise:
+            set skipped to yes
+    finish with 0
+
+# The flow a dotted name names in module `m`.
+flow flow_named w as workspace and m as integer and parts as list of text, gives decl_ref:
+    if count of parts is 1:
+        set d to run local_flow with w: w, m: m, name: first of parts
+        if d is 0:
+            finish with run no_ref
+        finish with decl_ref { module: m, decl: d }
+    if count of parts is 2:
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with run no_ref
+        set d to run local_flow with w: w, m: t, name: last of parts
+        if d is 0:
+            finish with run no_ref
+        finish with decl_ref { module: t, decl: d }
+    finish with run no_ref
+
+# The path of the document a dotted name names in module `m`: none or one.
+flow document_named w as workspace and m as integer and parts as list of text, gives list of text:
+    if count of parts is 1:
+        set local to run local_document with w: w, m: m, name: first of parts
+        if count of local is 1:
+            finish with local
+        set key to first of parts split by "-" joined with "_"
+        set hits to an empty list
+        for each doc in documents of w:
+            if key of doc is key:
+                add rel of doc to hits
+        if count of hits is 1:
+            finish with hits
+        finish with an empty list
+    if count of parts is 2:
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with an empty list
+        finish with run local_document with w: w, m: t, name: last of parts
+    finish with an empty list
+
+flow local_document w as workspace and m as integer and name as text, gives list of text:
+    set decls to run declarations_in with w: w, m: m
+    for each d in decls:
+        when d is "knowledge":
+            if name of d is name:
+                finish with [path of d]
+        otherwise:
+            set skipped to yes
+    finish with an empty list
+
+# The flow test `t` of module `m` is for: the one it names, or the only one
+# in the file. 0 for none.
+flow test_flow w as workspace and m as integer and t as integer, gives integer:
+    set d to run declaration with w: w, m: m, d: t
+    when d is "test":
+        if flow_name of d is not missing:
+            finish with run local_flow with w: w, m: m, name: flow_name of d otherwise ""
+        set decls to run declarations_in with w: w, m: m
+        set hit to 0
+        set total to count of decls
+        for each i from 1 to total:
+            if item i of decls is "flow":
+                if hit is not 0:
+                    finish with 0
+                set hit to i
+        finish with hit
+    otherwise:
+        finish with 0
+
+flow no_question, gives question:
+    set a to run no_statement
+    finish with question { module: 0, decl: 0, asked: a }
+
+# A question named in a test (`test` is the test's declaration, or 0):
+# `q`, `module.q`, `flow.q` or `module.flow.q`.
+flow question_named w as workspace and m as integer and test_decl as integer and parts as list of text, gives question:
+    if count of parts is 1:
+        set fd to 0
+        if test_decl is not 0:
+            set fd to run test_flow with w: w, m: m, t: test_decl
+        if fd is not 0:
+            finish with run question_in_flow with w: w, m: m, d: fd, name: first of parts
+        finish with run question_in_module with w: w, m: m, name: first of parts
+    if count of parts is 2:
+        set fd to run local_flow with w: w, m: m, name: first of parts
+        if fd is not 0:
+            finish with run question_in_flow with w: w, m: m, d: fd, name: last of parts
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with run no_question
+        finish with run question_in_module with w: w, m: t, name: last of parts
+    if count of parts is 3:
+        set t to run module_named with w: w, m: m, name: first of parts
+        if t is 0:
+            finish with run no_question
+        set fd to run local_flow with w: w, m: t, name: item 2 of parts
+        if fd is 0:
+            finish with run no_question
+        finish with run question_in_flow with w: w, m: t, d: fd, name: last of parts
+    finish with run no_question
+
+flow question_in_flow w as workspace and m as integer and d as integer and name as text, gives question:
+    set fd to run declaration with w: w, m: m, d: d
+    when fd is "flow":
+        set asks to run asks_in with body: body of fd
+        for each a in asks:
+            when a is "ask":
+                if name of a is name:
+                    finish with question { module: m, decl: d, asked: a }
+            otherwise:
+                set skipped to yes
+    otherwise:
+        set skipped to yes
+    finish with run no_question
+
+flow question_in_module w as workspace and m as integer and name as text, gives question:
+    set decls to run declarations_in with w: w, m: m
+    set total to count of decls
+    for each i from 1 to total:
+        if item i of decls is "flow":
+            set q to run question_in_flow with w: w, m: m, d: i, name: name
+            if module of q is not 0:
+                finish with q
+    finish with run no_question
+
+# The input named `name` of flow `d`, from 1, or 0.
+flow input_named w as workspace and m as integer and d as integer and name as text, gives integer:
+    set fd to run declaration with w: w, m: m, d: d
+    when fd is "flow":
+        set total to count of inputs of fd
+        for each i from 1 to total:
+            if name of item i of inputs of fd is name:
+                finish with i
+    otherwise:
+        set skipped to yes
+    finish with 0
+
+
+# ----- statements -----
+
+# The blocks of a statement, in order.
+flow blocks_of s as statements.statement, gives list of list of statements.statement:
+    when s is "if":
+        set found to [body of s]
+        if else_body of s is not missing:
+            add else_body of s otherwise an empty list to found
+        finish with found
+    when s is "when":
+        set found to an empty list
+        for each a in arms of s:
+            add body of a to found
+        if otherwise_body of s is not missing:
+            add otherwise_body of s otherwise an empty list to found
+        finish with found
+    when s is for_each:
+        finish with [body of s]
+    when s is for_range:
+        finish with [body of s]
+    when s is repeat_while:
+        finish with [body of s]
+    when s is "together":
+        finish with [branches of s]
+    otherwise:
+        finish with an empty list
+
+# Every statement of a body, nested ones included, in written order.
+flow all_statements body as list of statements.statement, gives list of statements.statement:
+    finish with run statements_into with body: body, found: an empty list, asks_only: no
+
+# Every question of a body, in written order.
+flow asks_in body as list of statements.statement, gives list of statements.statement:
+    finish with run statements_into with body: body, found: an empty list, asks_only: yes
+
+# `found` and the statements of a body after it (only its questions, with
+# `asks_only`), nested ones included, in written order.
+flow statements_into body as list of statements.statement and found as list of statements.statement and asks_only as yes/no, gives list of statements.statement:
+    set out to found
+    for each s in body:
+        if not asks_only or s is "ask":
+            add s to out
+        when s is "if":
+            set out to run statements_into with body: body of s, found: out, asks_only: asks_only
+            if else_body of s is not missing:
+                set out to run statements_into with body: else_body of s otherwise an empty list, found: out, asks_only: asks_only
+        when s is "when":
+            for each a in arms of s:
+                set out to run statements_into with body: body of a, found: out, asks_only: asks_only
+            if otherwise_body of s is not missing:
+                set out to run statements_into with body: otherwise_body of s otherwise an empty list, found: out, asks_only: asks_only
+        when s is for_each:
+            set out to run statements_into with body: body of s, found: out, asks_only: asks_only
+        when s is for_range:
+            set out to run statements_into with body: body of s, found: out, asks_only: asks_only
+        when s is repeat_while:
+            set out to run statements_into with body: body of s, found: out, asks_only: asks_only
+        when s is "together":
+            set out to run statements_into with body: branches of s, found: out, asks_only: asks_only
+        otherwise:
+            set skipped to yes
+    finish with out
+
+# The name a statement gives a value: of `ask`, `set`, `for each` and the
+# counting loop; empty for the others.
+flow statement_name s as statements.statement, gives text:
+    when s is "ask":
+        finish with name of s
+    when s is "set":
+        finish with name of s
+    when s is for_each:
+        finish with variable of s
+    when s is for_range:
+        finish with variable of s
+    otherwise:
+        finish with ""
+
+flow binding_of_statement s as statements.statement, gives binding:
+    set kind to "none"
+    if s is "ask":
+        set kind to "ask"
+    else if s is "set":
+        set kind to "set"
+    else if s is for_each:
+        set kind to "each"
+    else if s is for_range:
+        set kind to "count"
+    finish with binding { kind: kind, input: 0, statement: [s] }
+
+flow no_binding, gives binding:
+    finish with binding { kind: "none", input: 0, statement: an empty list }
+
+# Where variable `name` of flow `d` gets its value: an input, else the
+# first statement that names it.
+flow binding_named w as workspace and m as integer and d as integer and name as text, gives binding:
+    set fd to run declaration with w: w, m: m, d: d
+    when fd is "flow":
+        set total to count of inputs of fd
+        for each i from 1 to total:
+            if name of item i of inputs of fd is name:
+                finish with binding { kind: "input", input: i, statement: an empty list }
+        finish with run binding_in with body: body of fd, name: name
+    otherwise:
+        finish with run no_binding
+
+flow binding_in body as list of statements.statement and name as text, gives binding:
+    for each s in body:
+        set n to run statement_name with s: s
+        if n is name and n is not "":
+            finish with run binding_of_statement with s: s
+        if run has_blocks with s: s:
+            set blocks to run blocks_of with s: s
+            for each b in blocks:
+                set found to run binding_in with body: b, name: name
+                if kind of found is not "none":
+                    finish with found
+    finish with run no_binding
+
+# Whether a statement holds blocks of statements.
+flow has_blocks s as statements.statement, gives yes/no:
+    finish with s is "if" or s is "when" or s is for_each or s is for_range or s is repeat_while or s is "together"
+
+flow binding_type w as workspace and m as integer and d as integer and b as binding and depth as integer, gives ty:
+    set kind to kind of b
+    if kind is "input":
+        set fd to run declaration with w: w, m: m, d: d
+        when fd is "flow":
+            finish with run input_type with w: w, m: m, i: item (input of b) of inputs of fd
+        otherwise:
+            set skipped to yes
+        finish with run plain with kind: "unknown"
+    if kind is "count":
+        finish with run plain with kind: "integer"
+    if kind is "none":
+        finish with run plain with kind: "unknown"
+    set s to first of statement of b
+    when s is "ask":
+        finish with run type_of_node with w: w, m: m, t: answer of s
+    when s is "set":
+        finish with run infer with w: w, m: m, d: d, e: value of s, depth: depth + 1
+    when s is for_each:
+        set t to run infer with w: w, m: m, d: d, e: s.in, depth: depth + 1
+        finish with run element with t: t
+    otherwise:
+        finish with run plain with kind: "unknown"
+
+# Where the name of a binding is.
+flow binding_name w as workspace and m as integer and d as integer and b as binding, gives span:
+    if kind of b is "input":
+        finish with run part_name with w: w, m: m, d: d, index: input of b, kind: "input"
+    set f to run file_of with w: w, m: m
+    set s to first of statement of b
+    if kind of b is "ask" or kind of b is "set":
+        finish with run name_after_start with f: f, line: line of s, col: col of s, skip: 1
+    finish with run name_after_start with f: f, line: line of s, col: col of s, skip: 2
+
+
+# ----- types -----
+
+flow plain kind as text, gives ty:
+    finish with ty { kind: kind, inner: an empty list, module: 0, decl: 0, start: 0, options: an empty list }
+
+flow wrapped kind as text and t as ty, gives ty:
+    finish with ty { kind: kind, inner: [t], module: 0, decl: 0, start: 0, options: an empty list }
+
+# The type a declared record or choice is.
+flow declared_type w as workspace and at as decl_ref, gives ty:
+    if module of at is 0:
+        finish with run plain with kind: "unknown"
+    set d to run declaration with w: w, m: module of at, d: decl of at
+    set kind to "choice"
+    if d is record_type:
+        set kind to "record"
+    set t to run plain with kind: kind
+    finish with t with module: module of at, decl: decl of at
+
+# The type a type node of module `m` is.
+flow type_of_node w as workspace and m as integer and t as checker.type_node, gives ty:
+    when t is yes_no_type:
+        finish with run plain with kind: "yes/no"
+    when t is list_type:
+        set inner to run type_of_node with w: w, m: m, t: item of t
+        finish with run wrapped with kind: "list", t: inner
+    when t is table_type:
+        set inner to run type_of_node with w: w, m: m, t: item of t
+        finish with run wrapped with kind: "table", t: inner
+    when t is one_of_type:
+        set start to run place_of with line: line of t, col: col of t
+        set u to run plain with kind: "one of"
+        finish with u with module: m, start: start, options: options of t
+    when t is named_type:
+        set parts to name of t split by "."
+        if count of parts is 1 and name of t is one of "text", "number", "integer":
+            finish with run plain with kind: name of t
+        set at to run type_named with w: w, m: m, parts: parts
+        finish with run declared_type with w: w, at: at
+    otherwise:
+        finish with run plain with kind: "unknown"
+
+flow input_type w as workspace and m as integer and i as checker.input, gives ty:
+    if type of i is not missing:
+        set nt to run no_type
+        finish with run type_of_node with w: w, m: m, t: type of i otherwise nt
+    set at to run type_named with w: w, m: m, parts: [name of i]
+    finish with run declared_type with w: w, at: at
+
+flow answer_type w as workspace and m as integer and a as statements.statement, gives ty:
+    when a is "ask":
+        finish with run type_of_node with w: w, m: m, t: answer of a
+    otherwise:
+        finish with run plain with kind: "unknown"
+
+flow flow_gives w as workspace and m as integer and d as checker.declaration, gives ty:
+    when d is "flow":
+        if gives of d is missing:
+            finish with run plain with kind: "nothing"
+        set nt to run no_type
+        set t to run type_of_node with w: w, m: m, t: gives of d otherwise nt
+        if gives_optional of d:
+            finish with run wrapped with kind: "optional", t: t
+        finish with t
+    otherwise:
+        finish with run plain with kind: "unknown"
+
+# Without `optional`.
+flow stripped t as ty, gives ty:
+    set u to t
+    repeat while kind of u is "optional":
+        set u to first of inner of u
+    finish with u
+
+flow element t as ty, gives ty:
+    set u to run stripped with t: t
+    if kind of u is "list":
+        finish with first of inner of u
+    if kind of u is "text":
+        finish with run plain with kind: "text"
+    finish with run plain with kind: "unknown"
+
+# The name of a record's or a choice's declaration.
+flow type_name w as workspace and t as ty, gives text:
+    set d to run declaration with w: w, m: module of t, d: decl of t
+    when d is record_type:
+        finish with name of d
+    when d is choice_type:
+        finish with name of d
+    otherwise:
+        finish with ""
+
+flow show w as workspace and t as ty, gives text:
+    set kind to kind of t
+    if kind is "list":
+        set inner to run show with w: w, t: first of inner of t
+        finish with "list of " + inner
+    if kind is "table":
+        set inner to run show with w: w, t: first of inner of t
+        finish with "table of " + inner
+    if kind is "optional":
+        set inner to run show with w: w, t: first of inner of t
+        finish with inner + ", optional"
+    if kind is "record" or kind is "choice":
+        finish with run type_name with w: w, t: t
+    if kind is "one of":
+        set names to run names_text with names: options of t
+        finish with "one of " + names
+    finish with kind
+
+# The answers of a choice, or of `one of`: none for any other type.
+flow answers_of w as workspace and t as ty, gives list of answer:
+    set u to run stripped with t: t
+    set out to an empty list
+    if kind of u is "choice":
+        set c to run declaration with w: w, m: module of u, d: decl of u
+        when c is choice_type:
+            for each o in options of c:
+                set start to run place_of with line: line of o, col: col of o
+                add answer { name: name of o, description: description of o, module: module of u, start: start, skip: 0 } to out
+        otherwise:
+            set skipped to yes
+    if kind of u is "one of":
+        set k to 0
+        for each o in options of u:
+            add answer { name: o, module: module of u, start: start of u, skip: 2 + 2 * k } to out
+            set k to k + 1
+    finish with out
+
+flow answer_name w as workspace and a as answer, gives span:
+    set f to run file_of with w: w, m: module of a
+    set first to run token_at with f: f, at: start of a
+    set k to run real_after with f: f, k: first, n: skip of a
+    finish with run token_span with f: f, k: k
+
+# The field `name` of a record (a type that strips to one): the module of
+# the record, and the field's place among its fields (`decl`).
+flow field_named w as workspace and t as ty and name as text, gives decl_ref:
+    set u to run stripped with t: t
+    if kind of u is not "record":
+        finish with run no_ref
+    set r to run declaration with w: w, m: module of u, d: decl of u
+    when r is record_type:
+        set total to count of fields of r
+        for each i from 1 to total:
+            if name of item i of fields of r is name:
+                finish with decl_ref { module: module of u, decl: i }
+    otherwise:
+        set skipped to yes
+    finish with run no_ref
+
+# The type of the field `name` of a record, `optional` when it is
+# declared so.
+flow field_type w as workspace and t as ty and name as text, gives ty:
+    set u to run stripped with t: t
+    set at to run field_named with w: w, t: u, name: name
+    if module of at is 0:
+        finish with run plain with kind: "unknown"
+    set r to run declaration with w: w, m: module of u, d: decl of u
+    when r is record_type:
+        set fd to item (decl of at) of fields of r
+        set ft to run type_of_node with w: w, m: module of u, t: type of fd
+        if optional of fd:
+            finish with run wrapped with kind: "optional", t: ft
+        finish with ft
+    otherwise:
+        finish with run plain with kind: "unknown"
+
+# The type of a value of flow `d` of module `m`, as far as the tree tells.
+flow infer w as workspace and m as integer and d as integer and e as values.expr and depth as integer, gives ty:
+    set unknown to run plain with kind: "unknown"
+    if depth is more than 24:
+        finish with unknown
+    when e is "integer":
+        finish with run plain with kind: "integer"
+    when e is "number":
+        finish with run plain with kind: "number"
+    when e is "text":
+        finish with run plain with kind: "text"
+    when e is yes_no:
+        finish with run plain with kind: "yes/no"
+    when e is "missing":
+        finish with run plain with kind: "missing"
+    when e is name:
+        set b to run binding_named with w: w, m: m, d: d, name: name of e
+        if kind of b is "none":
+            finish with unknown
+        finish with run binding_type with w: w, m: m, d: d, b: b, depth: depth + 1
+    when e is "field":
+        set base to run infer with w: w, m: m, d: d, e: value of e, depth: depth + 1
+        set at to run field_named with w: w, t: base, name: name of e
+        if module of at is 0:
+            finish with unknown
+        finish with run field_type with w: w, t: base, name: name of e
+    when e is "index":
+        set base to run infer with w: w, m: m, d: d, e: value of e, depth: depth + 1
+        set u to run stripped with t: base
+        if kind of u is "table":
+            finish with run wrapped with kind: "optional", t: first of inner of u
+        finish with run element with t: u
+    when e is new_table:
+        set inner to run type_of_node with w: w, m: m, t: item of e
+        finish with run wrapped with kind: "table", t: inner
+    when e is "has":
+        finish with run plain with kind: "yes/no"
+    when e is "call":
+        finish with run call_type with w: w, m: m, d: d, e: e, depth: depth
+    when e is "run":
+        set parts to target of e split by "."
+        set at to run flow_named with w: w, m: m, parts: parts
+        if module of at is 0:
+            finish with unknown
+        set fd to run declaration with w: w, m: module of at, d: decl of at
+        finish with run flow_gives with w: w, m: module of at, d: fd
+    when e is unary:
+        if op of e is "not":
+            finish with run plain with kind: "yes/no"
+        finish with run infer with w: w, m: m, d: d, e: value of e, depth: depth + 1
+    when e is binary:
+        set op to op of e
+        if op is one of "or", "and", "==", "!=", "<", "<=", ">", ">=":
+            finish with run plain with kind: "yes/no"
+        if op is "/":
+            finish with run plain with kind: "number"
+        set left to run infer with w: w, m: m, d: d, e: left of e, depth: depth + 1
+        set u to run stripped with t: left
+        if op is "+" and kind of u is one of "text", "list":
+            finish with left
+        if kind of u is "integer":
+            set right to run infer with w: w, m: m, d: d, e: right of e, depth: depth + 1
+            set v to run stripped with t: right
+            if kind of v is "integer":
+                finish with run plain with kind: "integer"
+            finish with run plain with kind: "number"
+        if kind of u is "number":
+            finish with run plain with kind: "number"
+        finish with unknown
+    when e is one_of:
+        finish with run plain with kind: "yes/no"
+    when e is "list":
+        set inner to unknown
+        if count of items of e is more than 0:
+            set inner to run infer with w: w, m: m, d: d, e: first of items of e, depth: depth + 1
+        finish with run wrapped with kind: "list", t: inner
+    when e is "record":
+        if type of e is missing:
+            finish with unknown
+        set parts to (type of e otherwise "") split by "."
+        set at to run type_named with w: w, m: m, parts: parts
+        if module of at is not 0:
+            set r to run declaration with w: w, m: module of at, d: decl of at
+            if r is record_type:
+                finish with run declared_type with w: w, at: at
+        # `node.ask { ... }`: a value of the choice `node`.
+        if count of parts is more than 1:
+            set before to items 1 to (count of parts - 1) of parts
+            set at to run type_named with w: w, m: m, parts: before
+            if module of at is not 0:
+                set c to run declaration with w: w, m: module of at, d: decl of at
+                if c is choice_type:
+                    finish with run declared_type with w: w, at: at
+        finish with unknown
+    when e is update:
+        finish with run infer with w: w, m: m, d: d, e: value of e, depth: depth + 1
+    otherwise:
+        finish with unknown
+
+# The type of a call of a built-in, by its name.
+flow call_type w as workspace and m as integer and d as integer and e as values.expr and depth as integer, gives ty:
+    set unknown to run plain with kind: "unknown"
+    when e is "call":
+        set fn to function of e
+        set called to ""
+        when fn is name:
+            set called to name of fn
+        otherwise:
+            finish with unknown
+        if called is one of "count", "length", "div", "rem":
+            finish with run plain with kind: "integer"
+        if called is one of "sum", "number_of":
+            finish with run plain with kind: "number"
+        if called is "integer_of":
+            set inner to run plain with kind: "integer"
+            finish with run wrapped with kind: "optional", t: inner
+        if called is one of "keys", "characters", "split", "lines":
+            set inner to run plain with kind: "text"
+            finish with run wrapped with kind: "list", t: inner
+        if called is one of "starts_with", "ends_with", "contains", "is_letter", "is_numeric", "is_mark":
+            finish with run plain with kind: "yes/no"
+        if called is one of "join", "trim", "lower", "upper", "text_of", "read_file", "normalize", "decompose", "character_of":
+            finish with run plain with kind: "text"
+        if called is one of "part", "sort", "value_or", "item", "first", "last":
+            set first_type to unknown
+            if count of arguments of e is more than 0:
+                set first_type to run infer with w: w, m: m, d: d, e: first of arguments of e, depth: depth + 1
+            if called is one of "part", "sort":
+                finish with first_type
+            if called is "value_or":
+                finish with run stripped with t: first_type
+            finish with run element with t: first_type
+        finish with unknown
+    otherwise:
+        finish with unknown
+
+# `a.b.c` written as names and fields: the dotted name a value is; empty
+# for any other value.
+flow path_text e as values.expr, gives text:
+    set parts to run path_parts with e: e
+    finish with parts joined with "."
+
+flow path_parts e as values.expr, gives list of text:
+    when e is name:
+        finish with [name of e]
+    when e is "field":
+        set base to run path_parts with e: value of e
+        if count of base is 0:
+            finish with an empty list
+        finish with base + [name of e]
+    otherwise:
+        finish with an empty list
+
+
+# ----- what is at a place -----
+
+# What is at place `at` of a file: of everything with a meaning there,
+# the shortest in bytes (the first of those written).
+flow occurrence_at w as workspace and f as file and at as integer, gives occurrence:
+    set decls to run declarations_in with w: w, m: module of f
+    set wk to walk { f: f, at: at, decl: 0, hits: an empty list }
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        set start to run place_of with line: line of d, col: col of d
+        set end to run place_of with line: end_line of d, col: end_col of d
+        if start is at most at and at is at most end:
+            set wk to wk with decl: i
+            set wk to run walk_declaration with wk: wk, d: d
+    set best to run occurrence_of with kind: ""
+    set best_size to -1
+    for each o in hits of wk:
+        set s to span { start: start of o, end: end of o }
+        set size to run span_size with f: f, s: s
+        if best_size is -1 or size is less than best_size:
+            set best to o
+            set best_size to size
+    finish with best
+
+# An occurrence more, when it holds the place asked about.
+flow noted wk as walk and s as span and o as occurrence, gives walk:
+    if start of s is at most at of wk and at of wk is at most end of s:
+        set here to o with start: start of s, end: end of s, decl: decl of wk
+        finish with wk with hits: hits of wk + [here]
+    finish with wk
+
+flow occurrence_of kind as text, gives occurrence:
+    finish with occurrence { start: 0, end: 0, kind: kind, decl: 0, index: 0, name: "", parts: an empty list, what: "", target: "" }
+
+# Whether a node may hold the place asked about.
+flow holds wk as walk and line as integer and col as integer and end_line as integer and end_col as integer, gives yes/no:
+    set start to run place_of with line: line, col: col
+    set end to run place_of with line: end_line, col: end_col
+    finish with start is at most at of wk and at of wk is at most end
+
+# The span of the token `k` of the walk's file when it may hold the place
+# asked about; an empty span at 0 otherwise.
+flow name_span wk as walk and k as integer, gives span:
+    if k is 0:
+        finish with span { start: 0, end: 0 }
+    set t to item k of tokens of f of wk
+    set start to run place_of with line: line of t, col: col of t
+    if start is more than at of wk:
+        finish with span { start: 0, end: 0 }
+    set row to at of wk div 4294967296
+    if line of t is less than row and kind of t is not one of "text", "prompt":
+        finish with span { start: 0, end: 0 }
+    finish with run token_span with f: f of wk, k: k
+
+# Each part of a dotted name whose first part is token `k`.
+flow walk_dotted wk as walk and text as text and k as integer and what as text, gives walk:
+    set parts to text split by "."
+    set out to wk
+    set total to count of parts
+    for each n from 1 to total:
+        set at to run real_after with f: f of wk, k: k, n: 2 * (n - 1)
+        set s to run name_span with wk: wk, k: at
+        set o to run occurrence_of with kind: "dotted"
+        set o to o with index: n, parts: parts, what: what
+        set out to run noted with wk: out, s: s, o: o
+    finish with out
+
+flow walk_type wk as walk and t as checker.type_node, gives walk:
+    when t is named_type:
+        set k to run node_token with f: f of wk, line: line of t, col: col of t
+        finish with run walk_dotted with wk: wk, text: name of t, k: k, what: "type"
+    when t is list_type:
+        finish with run walk_type with wk: wk, t: item of t
+    when t is table_type:
+        finish with run walk_type with wk: wk, t: item of t
+    otherwise:
+        finish with wk
+
+# A name at token `k`, noted as `o`.
+flow walk_name wk as walk and k as integer and o as occurrence, gives walk:
+    set s to run name_span with wk: wk, k: k
+    finish with run noted with wk: wk, s: s, o: o
+
+flow walk_declaration wk as walk and d as checker.declaration, gives walk:
+    set f to f of wk
+    set out to wk
+    set first to run node_token with f: f, line: line of d, col: col of d
+    when d is "use":
+        set start to run place_of with line: line of d, col: col of d
+        set end to run place_of with line: end_line of d, col: end_col of d
+        set o to run occurrence_of with kind: "use"
+        finish with run noted with wk: out, s: span { start: start, end: end }, o: o
+    when d is record_type:
+        set o to run occurrence_of with kind: "record"
+        set out to run walk_name with wk: out, k: first, o: o
+        set n to 0
+        for each fd in fields of d:
+            set n to n + 1
+            set k to run node_token with f: f, line: line of fd, col: col of fd
+            set o to run occurrence_of with kind: "field"
+            set o to o with index: n
+            set out to run walk_name with wk: out, k: k, o: o
+            set out to run walk_type with wk: out, t: type of fd
+        finish with out
+    when d is choice_type:
+        set o to run occurrence_of with kind: "choice"
+        set out to run walk_name with wk: out, k: first, o: o
+        set n to 0
+        for each opt in options of d:
+            set n to n + 1
+            set k to run node_token with f: f, line: line of opt, col: col of opt
+            set o to run occurrence_of with kind: "option"
+            set o to o with index: n
+            set out to run walk_name with wk: out, k: k, o: o
+        finish with out
+    when d is "knowledge":
+        set k to run real_after with f: f, k: first, n: 1
+        set o to run occurrence_of with kind: "knowledge"
+        set out to run walk_name with wk: out, k: k, o: o
+        set end to run place_of with line: end_line of d, col: end_col of d
+        set s to run last_span with f: f, at: end
+        finish with run noted with wk: out, s: s, o: o
+    when d is "flow":
+        set k to run real_after with f: f, k: first, n: 1
+        set o to run occurrence_of with kind: "flow"
+        set out to run walk_name with wk: out, k: k, o: o
+        set n to 0
+        set nt to run no_type
+        for each i in inputs of d:
+            set n to n + 1
+            set k to run node_token with f: f, line: line of i, col: col of i
+            set o to run occurrence_of with kind: "input"
+            set o to o with index: n
+            set out to run walk_name with wk: out, k: k, o: o
+            if type of i is not missing:
+                set out to run walk_type with wk: out, t: type of i otherwise nt
+        if gives of d is not missing:
+            set out to run walk_type with wk: out, t: gives of d otherwise nt
+        finish with run walk_statements with wk: out, body: body of d
+    when d is "test":
+        set name_at to run real_after with f: f, k: first, n: 1
+        if flow_name of d is not missing:
+            set k to run real_after with f: f, k: name_at, n: 2
+            set o to run occurrence_of with kind: "test_flow"
+            set o to o with name: flow_name of d otherwise ""
+            set out to run walk_name with wk: out, k: k, o: o
+        for each i in inputs of d:
+            set k to run node_token with f: f, line: line of i, col: col of i
+            set o to run occurrence_of with kind: "test_input"
+            set o to o with name: name of i
+            set out to run walk_name with wk: out, k: k, o: o
+            set out to run walk_value with wk: out, e: value of i
+        for each p in pretends of d:
+            set k to run node_token with f: f, line: line of p, col: col of p
+            set k to run real_after with f: f, k: k, n: 1
+            set out to run walk_dotted with wk: out, text: target of p, k: k, what: "question"
+            for each v in values of p:
+                set out to run walk_value with wk: out, e: v
+        if expectation of d is not missing:
+            set no_x to run no_expectation
+            set x to expectation of d otherwise no_x
+            when x is expect_steps:
+                set at to run node_token with f: f, line: line of x, col: col of x
+                set i to run real_after with f: f, k: at, n: 3
+                set n to 0
+                for each step in steps of x:
+                    if n is more than 0:
+                        set i to run real_after with f: f, k: i, n: 1
+                    set out to run walk_dotted with wk: out, text: step, k: i, what: "question"
+                    set size to count of (step split by ".")
+                    set i to run real_after with f: f, k: i, n: 2 * size - 1
+                    set n to n + 1
+            when x is expect_stop:
+                set out to run walk_value with wk: out, e: message of x
+            otherwise:
+                set skipped to yes
+        if result of d is not missing:
+            set no_r to run no_result
+            set r to result of d otherwise no_r
+            set out to run walk_value with wk: out, e: value of r
+        finish with out
+    otherwise:
+        finish with out
+
+flow no_expectation, gives checker.expectation:
+    finish with checker.expectation.expect_steps { line: 0, col: 0, end_line: 0, end_col: 0, steps: an empty list }
+
+flow no_result, gives checker.expect_result:
+    set v to run no_value
+    finish with checker.expect_result { kind: "expect_result", line: 0, col: 0, end_line: 0, end_col: 0, value: v }
+
+flow walk_statements wk as walk and body as list of statements.statement, gives walk:
+    set out to wk
+    for each s in body:
+        set inside to run holds with wk: out, line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s
+        if inside:
+            set out to run walk_statement with wk: out, s: s
+    finish with out
+
+flow walk_statement wk as walk and s as statements.statement, gives walk:
+    set f to f of wk
+    set out to wk
+    set first to run node_token with f: f, line: line of s, col: col of s
+    set second to run real_after with f: f, k: first, n: 1
+    set third to run real_after with f: f, k: first, n: 2
+    when s is "ask":
+        set o to run occurrence_of with kind: "ask"
+        set o to o with asked: s
+        set out to run walk_name with wk: out, k: second, o: o
+        if about of s is not missing:
+            for each v in about of s otherwise an empty list:
+                set out to run walk_value with wk: out, e: v
+        set out to run walk_type with wk: out, t: answer of s
+        finish with run walk_ask_tail with wk: out, s: s
+    when s is "set":
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: name of s
+        set out to run walk_name with wk: out, k: second, o: o
+        finish with run walk_value with wk: out, e: value of s
+    when s is "add":
+        set v to value of s
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: list of s
+        set block to no
+        set at to 0
+        if v is "record":
+            set at to run node_token with f: f, line: line of v, col: col of v
+            set block to run is_block with f: f, k: at
+        if block:
+            # `add to found:` or `add token to found:` and a block: the
+            # record starts at `to`, its type is right after `add`.
+            set out to run walk_record with wk: out, e: v, type_at: second
+            set k to run real_after with f: f, k: at, n: 1
+            finish with run walk_name with wk: out, k: k, o: o
+        set out to run walk_value with wk: out, e: v
+        set end to run place_of with line: end_line of s, col: end_col of s
+        set ls to run last_span with f: f, at: end
+        finish with run noted with wk: out, s: ls, o: o
+    when s is set_entry:
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: s.table
+        set out to run walk_name with wk: out, k: second, o: o
+        set out to run walk_value with wk: out, e: key of s
+        finish with run walk_value with wk: out, e: value of s
+    when s is remove:
+        set out to run walk_value with wk: out, e: key of s
+        set end to run place_of with line: end_line of s, col: end_col of s
+        set ls to run last_span with f: f, at: end
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: s.table
+        finish with run noted with wk: out, s: ls, o: o
+    when s is "if":
+        set out to run walk_value with wk: out, e: condition of s
+        set out to run walk_statements with wk: out, body: body of s
+        if else_body of s is not missing:
+            set out to run walk_statements with wk: out, body: else_body of s otherwise an empty list
+        finish with out
+    when s is "when":
+        set subject to subject of s
+        set out to run walk_value with wk: out, e: subject
+        for each a in arms of s:
+            for each v in values of a:
+                set named to ""
+                set plain to no
+                when v is name:
+                    set named to name of v
+                    set plain to yes
+                when v is "text":
+                    set named to value of v
+                    set plain to yes
+                otherwise:
+                    set skipped to yes
+                if plain:
+                    set start to run place_of with line: line of v, col: col of v
+                    set end to run place_of with line: end_line of v, col: end_col of v
+                    set o to run occurrence_of with kind: "when_value"
+                    set o to o with name: named, base: subject
+                    set out to run noted with wk: out, s: span { start: start, end: end }, o: o
+                else:
+                    set out to run walk_value with wk: out, e: v
+            set out to run walk_statements with wk: out, body: body of a
+        if otherwise_body of s is not missing:
+            set out to run walk_statements with wk: out, body: otherwise_body of s otherwise an empty list
+        finish with out
+    when s is for_each:
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: variable of s
+        set out to run walk_name with wk: out, k: third, o: o
+        set out to run walk_value with wk: out, e: s.in
+        finish with run walk_statements with wk: out, body: body of s
+    when s is for_range:
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: variable of s
+        set out to run walk_name with wk: out, k: third, o: o
+        set out to run walk_value with wk: out, e: s.from
+        set out to run walk_value with wk: out, e: s.to
+        finish with run walk_statements with wk: out, body: body of s
+    when s is repeat_while:
+        set out to run walk_value with wk: out, e: condition of s
+        finish with run walk_statements with wk: out, body: body of s
+    when s is "finish":
+        if value of s is not missing:
+            set nv to run no_value
+            finish with run walk_value with wk: out, e: value of s otherwise nv
+        finish with out
+    when s is "stop":
+        finish with run walk_value with wk: out, e: message of s
+    when s is hand_over:
+        # `hand over to <target>`
+        set k to run real_after with f: f, k: first, n: 3
+        finish with run walk_run with wk: out, target: target of s, k: k, arguments: arguments of s
+    when s is "together":
+        finish with run walk_statements with wk: out, body: branches of s
+    when s is expression:
+        finish with run walk_value with wk: out, e: value of s
+    otherwise:
+        finish with out
+
+# `, using <model>` and `, with <document> and <document>`, in any order
+# and number, after the answer of an `ask`: the model first, then the
+# documents, as the Rust analysis walked them.
+flow walk_ask_tail wk as walk and s as statements.statement, gives walk:
+    set f to f of wk
+    set out to wk
+    when s is "ask":
+        set answer_type to answer of s
+        set answer_end to run place_of with line: end_line of answer_type, col: end_col of answer_type
+        set i to run real_from with f: f, at: answer_end
+        set model_at to 0
+        set document_at to an empty list
+        set documents to 0
+        set going to yes
+        repeat while going:
+            set going to run token_is with f: f, k: i, kind: "symbol", text: ","
+            if going:
+                set word to run real_after with f: f, k: i, n: 1
+                set word_text to ""
+                if word is not 0:
+                    set word_text to text of item word of tokens of f
+                if word_text is "using":
+                    set model_at to run real_after with f: f, k: i, n: 2
+                    set i to run real_after with f: f, k: i, n: 3
+                else:
+                    set i to run real_after with f: f, k: i, n: 2
+                    set more to yes
+                    repeat while more:
+                        set more to no
+                        if documents is less than count of s.with:
+                            set name to item documents + 1 of s.with
+                            add i to document_at
+                            set size to count of (name split by ".")
+                            set i to run real_after with f: f, k: i, n: 2 * size - 1
+                            set documents to documents + 1
+                            set more to run token_is with f: f, k: i, kind: "keyword", text: "and"
+                            if more:
+                                set i to run real_after with f: f, k: i, n: 1
+                        else:
+                            set going to no
+        if using of s is not missing and model_at is not 0:
+            set o to run occurrence_of with kind: "model"
+            set o to o with name: using of s otherwise ""
+            set out to run walk_name with wk: out, k: model_at, o: o
+        set n to 0
+        for each k in document_at:
+            set n to n + 1
+            set out to run walk_dotted with wk: out, text: item n of s.with, k: k, what: "document"
+        finish with out
+    otherwise:
+        finish with out
+
+# The `run` of a `run` value or of `hand over to`, whose target starts at
+# token `k`.
+flow walk_run wk as walk and target as text and k as integer and arguments as list of checker.argument, gives walk:
+    set f to f of wk
+    set out to run walk_dotted with wk: wk, text: target, k: k, what: "flow"
+    for each a in arguments:
+        set at to run node_token with f: f, line: line of a, col: col of a
+        set o to run occurrence_of with kind: "argument"
+        set o to o with name: name of a, target: target
+        set out to run walk_name with wk: out, k: at, o: o
+        set out to run walk_value with wk: out, e: value of a
+    finish with out
+
+# A record; its type starts at token `type_at` when that is not 0 (`add
+# <type> to <list>:`), else where the record starts.
+flow walk_record wk as walk and e as values.expr and type_at as integer, gives walk:
+    set out to wk
+    when e is "record":
+        if type of e is not missing:
+            set k to type_at
+            if k is 0:
+                set k to run node_token with f: f of wk, line: line of e, col: col of e
+            set out to run walk_dotted with wk: out, text: type of e otherwise "", k: k, what: "type"
+        for each fv in fields of e:
+            set out to run walk_value with wk: out, e: value of fv
+        finish with out
+    otherwise:
+        finish with out
+
+flow walk_value wk as walk and e as values.expr, gives walk:
+    set out to wk
+    when e is name:
+        set start to run place_of with line: line of e, col: col of e
+        set end to run place_of with line: end_line of e, col: end_col of e
+        set o to run occurrence_of with kind: "variable"
+        set o to o with name: name of e
+        finish with run noted with wk: out, s: span { start: start, end: end }, o: o
+    when e is "field":
+        set base to value of e
+        set out to run walk_value with wk: out, e: base
+        # `name of base` starts with the field's name, before its record;
+        # `base.name` ends with it.
+        set here to run place_of with line: line of e, col: col of e
+        set there to run place_of with line: line of base, col: col of base
+        set o to run occurrence_of with kind: "member"
+        set o to o with name: name of e, base: base
+        if here is less than there:
+            set k to run token_at with f: f of wk, at: here
+            finish with run walk_name with wk: out, k: k, o: o
+        set end to run place_of with line: end_line of e, col: end_col of e
+        set s to run last_span with f: f of wk, at: end
+        finish with run noted with wk: out, s: s, o: o
+    when e is "index":
+        set out to run walk_value with wk: out, e: value of e
+        finish with run walk_value with wk: out, e: index of e
+    when e is "has":
+        set out to run walk_value with wk: out, e: value of e
+        finish with run walk_value with wk: out, e: key of e
+    when e is binary:
+        set out to run walk_value with wk: out, e: left of e
+        finish with run walk_value with wk: out, e: right of e
+    when e is new_table:
+        finish with run walk_type with wk: out, t: item of e
+    when e is "call":
+        set fn to function of e
+        if fn is not name:
+            set out to run walk_value with wk: out, e: fn
+        for each a in arguments of e:
+            set out to run walk_value with wk: out, e: a
+        finish with out
+    when e is "run":
+        set at to run node_token with f: f of wk, line: line of e, col: col of e
+        set k to run real_after with f: f of wk, k: at, n: 1
+        finish with run walk_run with wk: out, target: target of e, k: k, arguments: arguments of e
+    when e is unary:
+        finish with run walk_value with wk: out, e: value of e
+    when e is one_of:
+        set out to run walk_value with wk: out, e: value of e
+        for each i in items of e:
+            set out to run walk_value with wk: out, e: i
+        finish with out
+    when e is "list":
+        for each i in items of e:
+            set out to run walk_value with wk: out, e: i
+        finish with out
+    when e is "record":
+        finish with run walk_record with wk: out, e: e, type_at: 0
+    when e is update:
+        set out to run walk_value with wk: out, e: value of e
+        for each fv in fields of e:
+            set out to run walk_value with wk: out, e: value of fv
+        finish with out
+    otherwise:
+        finish with out
+
+# Whether a record whose first token is `k` is written as a block of
+# fields: after its type, if any, comes `:`, not `{`.
+flow is_block f as file and k as integer, gives yes/no:
+    set i to k
+    repeat while i is not 0:
+        set t to item i of tokens of f
+        if kind of t is "name":
+            set i to run real_after with f: f, k: i, n: 1
+        else if kind of t is "symbol":
+            if text of t is not ".":
+                finish with text of t is ":"
+            set i to run real_after with f: f, k: i, n: 1
+        else:
+            finish with yes
+    finish with yes
+
+
+# ----- names in the text -----
+
+# Where the name of a declaration of module `m` is.
+flow declaration_name w as workspace and m as integer and d as integer, gives span:
+    set f to run file_of with w: w, m: m
+    set decl to run declaration with w: w, m: m, d: d
+    if decl is record_type or decl is choice_type:
+        finish with run name_at_start with f: f, line: line of decl, col: col of decl
+    finish with run name_after_start with f: f, line: line of decl, col: col of decl, skip: 1
+
+# Where the name of a field, an answer or an input (`kind`) of a
+# declaration is.
+flow part_name w as workspace and m as integer and d as integer and index as integer and kind as text, gives span:
+    set f to run file_of with w: w, m: m
+    set decl to run declaration with w: w, m: m, d: d
+    set none to span { start: 0, end: 0 }
+    if kind is "field":
+        when decl is record_type:
+            set fd to item index of fields of decl
+            finish with run name_at_start with f: f, line: line of fd, col: col of fd
+        otherwise:
+            set skipped to yes
+        finish with none
+    if kind is "option":
+        when decl is choice_type:
+            set o to item index of options of decl
+            finish with run name_at_start with f: f, line: line of o, col: col of o
+        otherwise:
+            set skipped to yes
+        finish with none
+    when decl is "flow":
+        set i to item index of inputs of decl
+        finish with run name_at_start with f: f, line: line of i, col: col of i
+    otherwise:
+        finish with none
+
+flow ask_name f as file and a as statements.statement, gives span:
+    finish with run name_after_start with f: f, line: line of a, col: col of a, skip: 1
+
+# Where the prompt of an `ask` is: its name when it has none.
+flow prompt_span f as file and a as statements.statement, gives span:
+    when a is "ask":
+        if prompt of a is "":
+            finish with run ask_name with f: f, a: a
+        set start to run place_of with line: line of a, col: col of a
+        set k to run tokens_before with f: f, at: start
+        set total to count of tokens of f
+        repeat while k is less than total:
+            set k to k + 1
+            if kind of item k of tokens of f is "prompt":
+                finish with run token_span with f: f, k: k
+        finish with span { start: 0, end: 0 }
+    otherwise:
+        finish with span { start: 0, end: 0 }
+
+# Where a declaration starts, for its part of the file: its name, or its
+# start for `use`.
+flow declaration_start f as file and d as checker.declaration, gives integer:
+    if d is "use" or d is record_type or d is choice_type:
+        finish with line of d * 4294967296 + col of d
+    set k to run name_after_start with f: f, line: line of d, col: col of d, skip: 1
+    finish with start of k
+
+# Where the name of a declaration is: the whole of a `use`.
+flow declaration_name_span f as file and d as checker.declaration, gives span:
+    if d is "use":
+        finish with span { start: line of d * 4294967296 + col of d, end: end_line of d * 4294967296 + end_col of d }
+    if d is record_type or d is choice_type:
+        finish with run name_at_start with f: f, line: line of d, col: col of d
+    finish with run name_after_start with f: f, line: line of d, col: col of d, skip: 1
+
+# A child symbol: its range from `from` to `to`, kept inside its parent's
+# (`start` to `end`).
+flow child_of name as text and detail as list of text and kind as integer and low as integer and high as integer and s as span and start as integer and end as integer, gives symbol:
+    set a to low
+    if start is more than a:
+        set a to start
+    set b to high
+    if end of s is more than b:
+        set b to end of s
+    if b is more than end:
+        set b to end
+    if count of detail is 0:
+        finish with symbol { name: name, kind: kind, start: a, end: b, name_start: start of s, name_end: end of s }
+    finish with symbol { name: name, detail: first of detail, kind: kind, start: a, end: b, name_start: start of s, name_end: end of s }
+
+flow name_at_start f as file and line as integer and col as integer, gives span:
+    set k to run token_at with f: f, at: line * 4294967296 + col
+    finish with run token_span with f: f, k: k
+
+flow name_after_start f as file and line as integer and col as integer and skip as integer, gives span:
+    set first to run token_at with f: f, at: line * 4294967296 + col
+    set k to run real_after with f: f, k: first, n: skip
+    finish with run token_span with f: f, k: k
+
+
+# ----- tokens -----
+
+flow file_of w as workspace and m as integer, gives file:
+    set module to item m of modules of w
+    finish with file:
+        module: m
+        tokens: tokens of read of module
+        pieces: module.lines
+
+# A line and a column as one number: places compare as numbers.
+flow place_of line as integer and col as integer, gives integer:
+    finish with line * 4294967296 + col
+
+# The start of the line of a place.
+flow line_start at as integer, gives integer:
+    finish with (at div 4294967296) * 4294967296 + 1
+
+# Whether the reader of a tree counts a token: one that holds text (not an
+# end of line, the start or end of a block, or the end of the file), but
+# the empty prompt of an `ask` with none.
+flow is_real t as lexer.token, gives yes/no:
+    set kind to kind of t
+    if kind is one of "newline", "indent", "dedent", "eof":
+        finish with no
+    if kind is "prompt":
+        finish with text of t is not ""
+    finish with yes
+
+flow token_is f as file and k as integer and kind as text and text as text, gives yes/no:
+    if k is 0:
+        finish with no
+    set t to item k of tokens of f
+    finish with kind of t is kind and text of t is text
+
+# How many tokens of a file start before a place.
+flow tokens_before f as file and at as integer, gives integer:
+    set low to 0
+    set high to count of tokens of f
+    repeat while low is less than high:
+        set middle to (low + high) div 2
+        set t to item middle + 1 of tokens of f
+        if line of t * 4294967296 + col of t is less than at:
+            set low to middle + 1
+        else:
+            set high to middle
+    finish with low
+
+# The token (from 1) the reader counts that starts at a place, or 0.
+flow token_at f as file and at as integer, gives integer:
+    set tokens to tokens of f
+    set total to count of tokens
+    set low to 0
+    set high to total
+    repeat while low is less than high:
+        set middle to (low + high) div 2
+        set t to item middle + 1 of tokens
+        if line of t * 4294967296 + col of t is less than at:
+            set low to middle + 1
+        else:
+            set high to middle
+    set k to low
+    repeat while k is less than total:
+        set k to k + 1
+        set t to item k of tokens
+        if line of t * 4294967296 + col of t is not at:
+            finish with 0
+        set kind to kind of t
+        set layout to kind is one of "newline", "indent", "dedent", "eof"
+        if not layout and (kind is not "prompt" or text of t is not ""):
+            finish with k
+    finish with 0
+
+flow node_token f as file and line as integer and col as integer, gives integer:
+    finish with run token_at with f: f, at: line * 4294967296 + col
+
+# The first token the reader counts that starts at a place or after it, or 0.
+flow real_from f as file and at as integer, gives integer:
+    set k to run tokens_before with f: f, at: at
+    set total to count of tokens of f
+    repeat while k is less than total:
+        set k to k + 1
+        if run is_real with t: item k of tokens of f:
+            finish with k
+    finish with 0
+
+# The token `n` tokens the reader counts after token `k`, or 0.
+flow real_after f as file and k as integer and n as integer, gives integer:
+    if k is 0:
+        finish with 0
+    set tokens to tokens of f
+    set left to n
+    set at to k
+    set total to count of tokens
+    repeat while left is more than 0:
+        set at to at + 1
+        if at is more than total:
+            finish with 0
+        set t to item at of tokens
+        set kind to kind of t
+        set layout to kind is one of "newline", "indent", "dedent", "eof"
+        if not layout and (kind is not "prompt" or text of t is not ""):
+            set left to left - 1
+    finish with at
+
+# The span of the token the reader counts that ends at a place: the last
+# token of a node.
+flow last_span f as file and at as integer, gives span:
+    set k to run tokens_before with f: f, at: at
+    repeat while k is more than 0:
+        if run is_real with t: item k of tokens of f:
+            finish with run token_span with f: f, k: k
+        set k to k - 1
+    finish with span { start: 0, end: 0 }
+
+flow token_span f as file and k as integer, gives span:
+    if k is 0:
+        finish with span { start: 0, end: 0 }
+    set t to item k of tokens of f
+    set end to run token_end with f: f, k: k
+    finish with span { start: line of t * 4294967296 + col of t, end: end }
+
+# Just after where token `k` ends, as the reader of a tree measured it in
+# the text: a name runs over letters, digits, `_` and marks; a number over
+# digits, `_` and one `.` followed by a digit; a text to its closing `"`,
+# or to the end of its line when it is left open (a `\` at the end of a
+# line goes on to the next one); a prompt to where the next token starts.
+flow token_end f as file and k as integer, gives integer:
+    set t to item k of tokens of f
+    set kind to kind of t
+    set row to line of t
+    set col to col of t
+    set width to length of text of t
+    if kind is "symbol":
+        finish with row * 4294967296 + col + width
+    if kind is "prompt":
+        if k is less than count of tokens of f:
+            set next to item k + 1 of tokens of f
+            finish with line of next * 4294967296 + col of next
+        finish with run text_end with f: f
+    if kind is not one of "keyword", "name", "text", "integer", "number":
+        finish with row * 4294967296 + col
+    if row is less than 1 or row is more than count of pieces of f:
+        finish with row * 4294967296 + col
+    set line to item row of pieces of f
+    if kind is "name" or kind is "keyword":
+        if characters col to col + width - 1 of line is text of t:
+            finish with row * 4294967296 + col + width
+        set going to yes
+        repeat while going and col is at most length of line:
+            set c to characters col to col of line
+            set going to c is "_" or c is a letter or c is a digit or c is a mark
+            if going:
+                set col to col + 1
+        finish with row * 4294967296 + col
+    if kind is "text":
+        if characters col to col + width + 1 of line is "\"" + text of t + "\"":
+            finish with row * 4294967296 + col + width + 2
+        set col to col + 1
+        set closed to no
+        repeat while not closed and col is at most length of line:
+            set c to characters col to col of line
+            if c is "\\" and col is length of line:
+                if row is less than count of pieces of f:
+                    set row to row + 1
+                    set line to item row of pieces of f
+                    set col to 1
+                else:
+                    set col to col + 1
+            else if c is "\\":
+                set col to col + 2
+            else:
+                set col to col + 1
+                set closed to c is "\""
+        finish with row * 4294967296 + col
+    set dotted to no
+    set going to yes
+    repeat while going and col is at most length of line:
+        set c to characters col to col of line
+        set next_c to characters col + 1 to col + 1 of line
+        set digit to c is one of "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+        set next_digit to next_c is one of "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+        if c is "_" or digit:
+            set col to col + 1
+        else if c is "." and not dotted and next_digit:
+            set dotted to yes
+            set col to col + 1
+        else:
+            set going to no
+    finish with row * 4294967296 + col
+
+# Just after the last character of a file.
+flow text_end f as file, gives integer:
+    set rows to count of pieces of f
+    set size to length of last of pieces of f
+    finish with run place_of with line: rows, col: size + 1
+
+# How many bytes of UTF-8 a span of a file takes: what the shortest of the
+# names at a place is told by.
+flow span_size f as file and s as span, gives integer:
+    set first_row to start of s div 4294967296
+    set last_row to end of s div 4294967296
+    set from_col to start of s mod 4294967296
+    set to_col to end of s mod 4294967296
+    set rows to count of pieces of f
+    if first_row is less than 1 or first_row is more than rows or last_row is more than rows:
+        finish with to_col - from_col
+    if first_row is last_row:
+        set part to characters from_col to to_col - 1 of item first_row of pieces of f
+        finish with run utf8_size with t: part
+    set line to item first_row of pieces of f
+    set part to characters from_col to (length of line) of line
+    set size to run utf8_size with t: part
+    set size to size + 1
+    for each r from first_row + 1 to last_row - 1:
+        set whole to run utf8_size with t: item r of pieces of f
+        set size to size + whole + 1
+    set part to characters 1 to to_col - 1 of item last_row of pieces of f
+    set rest to run utf8_size with t: part
+    finish with size + rest
+
+flow utf8_size t as text, gives integer:
+    set size to 0
+    set two to character of 128
+    set three to character of 2048
+    set four to character of 65536
+    for each c in characters of t:
+        set below to [c, two] sorted
+        if first of below is c and c is not two:
+            set size to size + 1
+        else:
+            set below to [c, three] sorted
+            if first of below is c and c is not three:
+                set size to size + 2
+            else:
+                set below to [c, four] sorted
+                if first of below is c and c is not four:
+                    set size to size + 3
+                else:
+                    set size to size + 4
+    finish with size
+
+
+# ----- text -----
+
+# A name as written: as it is when it is a plain name, else in quotes.
+flow label_text label as text, gives text:
+    if run is_plain_name with t: label:
+        finish with label
+    finish with run trace_quote with t: label
+
+# Whether `t` can be written as a bare name: a letter or `_`, then letters,
+# digits, `_` and marks, in the form prom compares names in, and not a
+# keyword.
+flow is_plain_name t as text, gives yes/no:
+    if t is "":
+        finish with no
+    set chars to characters of t
+    set c to first of chars
+    if not (c is "_" or c is a letter):
+        finish with no
+    set total to count of chars
+    for each k from 2 to total:
+        set c to item k of chars
+        if not (c is "_" or c is a letter or c is a digit or c is a mark):
+            finish with no
+    if t normalized is not t:
+        finish with no
+    if run lexer.is_keyword with word: t:
+        finish with no
+    finish with yes
+
+# The control characters: U+0000 to U+001F and U+007F to U+009F.
+flow controls, gives list of text:
+    set out to an empty list
+    for each k from 0 to 31:
+        add character of k to out
+    for each k from 127 to 159:
+        add character of k to out
+    finish with out
+
+flow code_of c as text, gives integer:
+    for each k from 0 to 159:
+        if character of k is c:
+            finish with k
+    finish with -1
+
+# `n` in hexadecimal, with at least `digits` digits.
+flow hex n as integer and lower as yes/no and digits as integer, gives text:
+    set symbols to characters of "0123456789ABCDEF"
+    if lower:
+        set symbols to characters of "0123456789abcdef"
+    set out to ""
+    set rest to n
+    repeat while rest is more than 0 or out is "":
+        set d to rest mod 16
+        set out to item d + 1 of symbols + out
+        set rest to rest div 16
+    repeat while length of out is less than digits:
+        set out to "0" + out
+    finish with out
+
+# A text in quotes, as `prom` writes a label: `\u{X}` for a control
+# character.
+flow trace_quote t as text, gives text:
+    set controls to run controls
+    set out to "\""
+    for each c in characters of t:
+        if c is "\"":
+            set out to out + "\\\""
+        else if c is "\\":
+            set out to out + "\\\\"
+        else if c is "\n":
+            set out to out + "\\n"
+        else if c is "\t":
+            set out to out + "\\t"
+        else if c is "\r":
+            set out to out + "\\r"
+        else if c is one of controls:
+            set code to run code_of with c: c
+            set digits to run hex with n: code, lower: no, digits: 1
+            set out to out + "\\u{" + digits + "}"
+        else:
+            set out to out + c
+    finish with out + "\""
+
+# A text in quotes, as JSON writes it.
+flow json_quote t as text, gives text:
+    set controls to run controls
+    set out to "\""
+    for each c in characters of t:
+        if c is "\"":
+            set out to out + "\\\""
+        else if c is "\\":
+            set out to out + "\\\\"
+        else if c is "\n":
+            set out to out + "\\n"
+        else if c is "\t":
+            set out to out + "\\t"
+        else if c is "\r":
+            set out to out + "\\r"
+        else if c is character of 8:
+            set out to out + "\\b"
+        else if c is character of 12:
+            set out to out + "\\f"
+        else if c is one of controls:
+            set code to run code_of with c: c
+            if code is less than 32:
+                set digits to run hex with n: code, lower: yes, digits: 4
+                set out to out + "\\u" + digits
+            else:
+                set out to out + c
+        else:
+            set out to out + c
+    finish with out + "\""
+
+# Without the spaces, tabs and ends of line at the start.
+flow without_leading_space t as text, gives text:
+    set chars to characters of t
+    set total to count of chars
+    set k to 1
+    repeat while k is at most total and item k of chars trimmed is "":
+        set k to k + 1
+    finish with characters k to total of t
+
+# Without the spaces, tabs and ends of line at the end.
+flow without_trailing_space t as text, gives text:
+    set chars to characters of t
+    set k to count of chars
+    repeat while k is more than 0 and item k of chars trimmed is "":
+        set k to k - 1
+    finish with characters 1 to k of t

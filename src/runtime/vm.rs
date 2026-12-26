@@ -2004,6 +2004,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             record,
                             engine,
                             trusted: false,
+                            keep_given: false,
                             irs: irs.clone(),
                             stack: frame.to_vec(),
                             frames: vec![],

@@ -8,12 +8,14 @@
 //! The front end written in prom does the reading and checking
 //! ([`analyze_selfhost`]): diagnostics come from the prom checker, the
 //! same as `prom check` prints, and trees from the prom parser. Go to
-//! definition, hover, document symbols and completion come from
-//! [`analysis`], which reads the syntax tree of the last check. The
-//! setting `"selfhost"` in the client's `initializationOptions`, which once
-//! chose the Rust front end with `false`, is ignored.
+//! definition, hover, document symbols and completion are worked out in
+//! prom too (`selfhost/lsp.prom`, run by [`answers`]), on the trees and
+//! tokens of the last check. This module keeps the protocol: the messages,
+//! the open files and their positions. The setting `"selfhost"` in the
+//! client's `initializationOptions`, which once chose the Rust front end
+//! with `false`, is ignored.
 
-pub mod analysis;
+pub mod answers;
 pub mod pos;
 
 use crate::cache::ParseCache;
@@ -21,7 +23,8 @@ use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
 use crate::selfhost::{self, Session};
 use crate::span::FileId;
-use analysis::{Index, Target};
+use crate::value::Value;
+use answers::Target;
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
@@ -35,7 +38,7 @@ use lsp_types::{
     HoverContents, Location, NumberOrString, Position, PublishDiagnosticsParams, Range, Uri,
 };
 use pos::LineIndex;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -53,14 +56,16 @@ const DEBOUNCE: Duration = Duration::from_millis(80);
 /// Run the server on stdin and stdout until the client says `exit`.
 pub fn run() -> Result<(), String> {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection).map_err(|e| e.to_string())?;
+    // The server runs on a thread with a large stack: the selfhost programs
+    // it runs for each check and each request run on it as they are.
+    selfhost::on_large_stack(|| serve(&connection).map_err(|e| e.to_string()))?;
     drop(connection);
     io_threads.join().map_err(|e| e.to_string())
 }
 
 /// What the server can do. Written as JSON rather than with `lsp_types`,
 /// which keeps the binary smaller.
-fn capabilities() -> Value {
+fn capabilities() -> serde_json::Value {
     json!({
         "textDocumentSync": {"openClose": true, "change": 1, "save": true},
         "definitionProvider": true,
@@ -143,11 +148,31 @@ pub struct Analysis {
     pub diags: Vec<diag::Diagnostic>,
     /// The modules reported on; `None`: all of them.
     pub focus: Option<HashSet<usize>>,
+    /// What the prom parser read of each module (`parser.file_read`), in
+    /// order.
+    pub reads: Vec<Value>,
+    /// The project as `selfhost/lsp.prom` takes it ([`answers::workspace`]).
+    workspace: Value,
+    /// Where the lines of each module start, worked out when first needed.
+    starts: Vec<std::sync::OnceLock<Vec<usize>>>,
+}
+
+impl Analysis {
+    /// The index of the lines of module `m`.
+    pub fn line_index(&self, m: usize) -> LineIndex<'_> {
+        let text = self
+            .project
+            .sources
+            .get(self.project.modules[m].file)
+            .text();
+        let starts = self.starts[m].get_or_init(|| pos::line_starts(text));
+        LineIndex::with_starts(text, starts)
+    }
 }
 
 /// The modules a project's checker reported on, from the summary of its
 /// document; `None`: all of them (a project with `prom.toml`, or a folder).
-fn focus_of(project: &Project, doc: &Value) -> Option<HashSet<usize>> {
+fn focus_of(project: &Project, doc: &serde_json::Value) -> Option<HashSet<usize>> {
     if project.has_config || project.entry.is_none() {
         return None;
     }
@@ -165,9 +190,8 @@ fn focus_of(project: &Project, doc: &Value) -> Option<HashSet<usize>> {
 }
 
 /// Load and check a project, reading `overlay` before the disk: the prom
-/// lexer and parser read every file, the prom checker checks the project,
-/// and the tree of every module is the prom parser's, read back into the
-/// Rust tree. `session` keeps what the prom parser gave for each text, so
+/// lexer and parser read every file and the prom checker checks the
+/// project. `session` keeps what the prom parser gave for each text, so
 /// only the files that changed are read again. The checker still runs on
 /// the whole project: a change to one file can change what every other
 /// file means (names are looked up across the project, spec §2.3). The
@@ -178,32 +202,38 @@ pub fn analyze_selfhost(
     session: &mut Session,
 ) -> Result<Analysis, String> {
     // The files are loaded, not read: no Rust lexer or parser runs.
-    let (mut project, earlier) = project::load_cached(target, overlay, &ParseCache::unread());
+    let (project, earlier) = project::load_cached(target, overlay, &ParseCache::unread());
+    analysis_of(project, &earlier, session)
+}
+
+/// Check a loaded project ([`analyze_selfhost`]); `earlier` are the
+/// problems found while loading it.
+pub fn analysis_of(
+    project: Project,
+    earlier: &[diag::Diagnostic],
+    session: &mut Session,
+) -> Result<Analysis, String> {
     let root = project.root.display().to_string();
-    let (doc, trees) = selfhost::on_large_stack(|| {
-        let (doc, reads) = session.check_reading(&project, &earlier, &root, true)?;
-        let trees: Vec<_> = project
-            .modules
-            .iter()
-            .zip(&reads)
-            .map(|(m, r)| selfhost::tree_of(project.sources.get(m.file), m.file, r))
-            .collect();
-        Ok::<_, String>((doc, trees))
-    })?;
-    for (m, tree) in project.modules.iter_mut().zip(trees) {
-        // A tree that cannot be read back (the file has syntax errors) is
-        // left empty: its problems are reported, it has no names to show.
-        if let Ok(tree) = tree {
-            m.ast = std::sync::Arc::new(tree).into();
-        }
-    }
+    let mut checked = || {
+        let (doc, reads) = session.check_reading(&project, earlier, &root, true)?;
+        let workspace = answers::workspace(&project, &reads)?;
+        Ok::<_, String>((doc, reads, workspace))
+    };
+    let (doc, reads, workspace) = match selfhost::on_large_stack_now() {
+        true => checked(),
+        false => selfhost::on_large_stack(checked),
+    }?;
     let mut diags = selfhost::diagnostics(&project, &doc);
     diags.sort_by_key(|d| (d.span.file, d.span.start));
     let focus = focus_of(&project, &doc);
+    let starts = project.modules.iter().map(|_| Default::default()).collect();
     Ok(Analysis {
         project,
         diags,
         focus,
+        reads,
+        workspace,
+        starts,
     })
 }
 
@@ -218,6 +248,8 @@ struct Server {
     dirty: bool,
     /// What the prom parser gave for the files read by the last check.
     session: Session,
+    /// The path of each open file, by its URI.
+    paths: HashMap<String, PathBuf>,
 }
 
 impl Server {
@@ -235,6 +267,7 @@ impl Server {
                     return vec![];
                 };
                 let text = text.to_string();
+                self.paths.insert(uri.as_str().to_string(), path.clone());
                 self.docs.insert(path, Doc { uri, text });
                 // A file just opened is checked at once, not after a pause.
                 return self.recheck();
@@ -253,6 +286,7 @@ impl Server {
             }
             DidSaveTextDocument::METHOD => self.dirty = true,
             DidCloseTextDocument::METHOD => {
+                self.paths.remove(uri.as_str());
                 self.docs.remove(&path);
                 self.dirty = true;
             }
@@ -432,13 +466,13 @@ impl Server {
         let resp = match result {
             Ok(Ok(v)) => Response::new_ok(id, v),
             Ok(Err(msg)) => Response::new_err(id, lsp_server::ErrorCode::InternalError as i32, msg),
-            Err(_) => Response::new_ok(id, Value::Null),
+            Err(_) => Response::new_ok(id, serde_json::Value::Null),
         };
         (resp, notes)
     }
 
-    fn answer(&self, req: Request) -> Result<Value, String> {
-        let null = Value::Null;
+    fn answer(&self, req: Request) -> Result<serde_json::Value, String> {
+        let null = serde_json::Value::Null;
         let p = &req.params;
         let (Some(uri), pos) = (doc_uri(p), position(p)) else {
             return Ok(null);
@@ -446,19 +480,26 @@ impl Server {
         let Some(at) = self.at(&uri, pos.unwrap_or_default()) else {
             return Ok(null);
         };
-        let ix = Index::new(at.project);
+        let a = at.analysis;
+        // What `selfhost/lsp.prom` could not answer (never, but for a bug)
+        // is answered with nothing.
+        let failed = |e: String| {
+            eprintln!("prom lsp: {} failed: {e}", req.method);
+            Ok(serde_json::Value::Null)
+        };
         match req.method.as_str() {
             GotoDefinition::METHOD => {
-                let Some(target) = ix.definition(at.module, at.offset) else {
-                    return Ok(null);
+                let target = match answers::definition(a, at.module, at.offset) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return Ok(null),
+                    Err(e) => return failed(e),
                 };
                 let loc = match target {
-                    Target::Span(s) => {
-                        let file = at.project.sources.get(s.file);
-                        let li = LineIndex::new(file.text());
-                        self.uri_for(&file.path).map(|uri| {
-                            Location::new(uri, li.range(s.start as usize, s.end as usize))
-                        })
+                    Target::Place { module, start, end } => {
+                        let file = a.project.sources.get(a.project.modules[module].file);
+                        let li = a.line_index(module);
+                        self.uri_for(&file.path)
+                            .map(|uri| Location::new(uri, li.range(start, end)))
                     }
                     Target::File(path) => self
                         .uri_for(&canonical(&path))
@@ -470,24 +511,26 @@ impl Server {
                 }
             }
             HoverRequest::METHOD => {
-                let Some((text, span)) = ix.hover(at.module, at.offset) else {
-                    return Ok(null);
+                let (text, start, end) = match answers::hover(a, at.module, at.offset) {
+                    Ok(Some(h)) => h,
+                    Ok(None) => return Ok(null),
+                    Err(e) => return failed(e),
                 };
                 to_json!(Hover {
-                    contents: HoverContents::Markup(analysis::markdown(text)),
-                    range: Some(at.ix.range(span.start as usize, span.end as usize)),
+                    contents: HoverContents::Markup(answers::markdown(text)),
+                    range: Some(at.ix.range(start, end)),
                 })
             }
-            DocumentSymbolRequest::METHOD => {
-                to_json!(DocumentSymbolResponse::Nested(
-                    ix.symbols(at.module, &at.ix)
-                ))
-            }
+            DocumentSymbolRequest::METHOD => match answers::symbols(a, at.module, &at.ix) {
+                Ok(symbols) => to_json!(DocumentSymbolResponse::Nested(symbols)),
+                Err(e) => failed(e),
+            },
             Completion::METHOD => {
                 let before = at.ix.line_before(at.offset);
-                to_json!(CompletionResponse::Array(
-                    ix.completion(at.module, at.offset, before)
-                ))
+                match answers::completion(a, at.module, at.offset, before) {
+                    Ok(items) => to_json!(CompletionResponse::Array(items)),
+                    Err(e) => failed(e),
+                }
             }
             _ => Ok(null),
         }
@@ -495,14 +538,18 @@ impl Server {
 
     /// The module and byte offset of a position in an open file.
     fn at(&self, uri: &Uri, pos: Position) -> Option<At<'_>> {
-        let path = canonical(&uri_to_path(uri)?);
+        // An open file's path is known; another's is found on the disk.
+        let path = match self.paths.get(uri.as_str()) {
+            Some(p) => p.clone(),
+            None => canonical(&uri_to_path(uri)?),
+        };
         let a = self.analyses.get(self.doc_key.get(&path)?)?;
         let file = a.project.sources.find(&path)?;
-        let module = Index::new(&a.project).module_of(file)?;
-        let ix = LineIndex::new(a.project.sources.get(file).text());
+        let module = a.project.modules.iter().position(|m| m.file == file)?;
+        let ix = a.line_index(module);
         let offset = ix.offset(pos);
         Some(At {
-            project: &a.project,
+            analysis: a,
             module,
             offset,
             ix,
@@ -511,7 +558,7 @@ impl Server {
 }
 
 struct At<'a> {
-    project: &'a Project,
+    analysis: &'a Analysis,
     module: usize,
     offset: usize,
     ix: LineIndex<'a>,
@@ -566,12 +613,12 @@ fn publish_note(uri: Uri, diagnostics: Vec<lsp_types::Diagnostic>) -> Notificati
 }
 
 /// `params.textDocument.uri`
-fn doc_uri(params: &Value) -> Option<Uri> {
+fn doc_uri(params: &serde_json::Value) -> Option<Uri> {
     params["textDocument"]["uri"].as_str()?.parse().ok()
 }
 
 /// `params.position`
-fn position(params: &Value) -> Option<Position> {
+fn position(params: &serde_json::Value) -> Option<Position> {
     let p = &params["position"];
     Some(Position::new(
         p["line"].as_u64()? as u32,

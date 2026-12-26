@@ -2,18 +2,35 @@
 //! column counted in UTF-16 code units.
 
 use lsp_types::{Position, Range};
+use std::borrow::Cow;
 
 /// Byte offsets where each line starts, to turn offsets into positions and back.
 pub struct LineIndex<'t> {
     text: &'t str,
-    starts: Vec<usize>,
+    starts: Cow<'t, [usize]>,
+}
+
+/// Where each line of `text` starts, in bytes.
+pub fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    starts
 }
 
 impl<'t> LineIndex<'t> {
     pub fn new(text: &'t str) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        LineIndex { text, starts }
+        LineIndex {
+            text,
+            starts: Cow::Owned(line_starts(text)),
+        }
+    }
+
+    /// The index of `text`, whose lines start at `starts` ([`line_starts`]).
+    pub fn with_starts(text: &'t str, starts: &'t [usize]) -> Self {
+        LineIndex {
+            text,
+            starts: Cow::Borrowed(starts),
+        }
     }
 
     /// The LSP position of a byte offset. Offsets past the end, or inside a
@@ -60,15 +77,6 @@ impl<'t> LineIndex<'t> {
             Err(i) => i - 1,
         };
         &self.text[self.starts[line]..offset]
-    }
-
-    /// Byte offset of the start of the line holding `offset`.
-    pub fn line_start(&self, offset: usize) -> usize {
-        let offset = offset.min(self.text.len());
-        match self.starts.binary_search(&offset) {
-            Ok(i) => self.starts[i],
-            Err(i) => self.starts[i - 1],
-        }
     }
 }
 

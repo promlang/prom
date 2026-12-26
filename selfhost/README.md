@@ -14,6 +14,7 @@ runtime kernel. This folder holds the parts written so far.
 | `offline.prom` | Which tests run offline: the questions a test may reach under its pretended answers |
 | `places.prom` | The range of a problem, from the ends of the nodes of the tree and, for one word of a line, from the tokens |
 | `fmt.prom` | `prom fmt`: the forms prom 0.16 retired rewritten into the ones that replace them, and symbols into words, from the parser's tokens and tree and the checker's types |
+| `lsp.prom` | `prom lsp`'s answers: go to definition, hover, the symbols of a file and completion, from the parser's tokens and trees of the project |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -879,3 +880,27 @@ always the one lowering would take.
 `tests/fmt.rs` compares what `prom fmt` gives, on stdin, file by file and
 folder by folder, with what the Rust version gave, on every `.prom` file of
 the repository and on programs in the retired forms.
+
+## `prom lsp`'s answers (M10)
+
+`lsp.prom` is what the language server answers, moved from Rust
+(`src/lsp/analysis.rs`, spec/typed.md §6.68), with the same answers place
+for place: `definition_at`, `hover_at`, `symbols_of` and `completion_at`.
+Each takes the project as it was last checked (`workspace`: every module
+with what `parser.read_of` read of it, the project's documents and
+models, and what `prepared_of` worked out once for the check), the module
+asked about and a place in it (a line and a column in characters, as one
+number). It works on the parser's trees and tokens as
+the parser made them: a node has where it starts and ends, and the name
+inside it is the token the reader of the tree counts there (`real_after`),
+which ends where `token_end` measures it in the text. Types are worked out
+as far as the tree tells (`infer`), never by the checker, and nothing is
+reported: `prom check` stays the only source of problems. A file with
+syntax errors whose tree the Rust side could not read back had no names to
+show, and still has none (`prepared_of`, with `fmt.unreadable`).
+
+What stays in Rust (`src/lsp/`) is the protocol: the messages over stdin
+and stdout, the open files and their unsaved text, when to check again,
+the diagnostics, and positions (a line and a column counted in UTF-16, as
+the editor counts them) turned into places and back. `src/lsp/answers.rs`
+runs the flows and builds the protocol's answers from what they give.

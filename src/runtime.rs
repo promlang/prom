@@ -515,6 +515,13 @@ pub struct Runtime<'p, 'a> {
     /// value of another type still fails the run, with another message,
     /// never undefined behaviour. The dynamic engines check as always.
     pub trusted: bool,
+    /// The lists and tables given to a run on the typed engines are kept
+    /// among the crossings of the project's runs, as those a run gives
+    /// back are, so that the next run given the same `Value` finds them
+    /// made (spec/typed.md §6.68): `prom lsp` gives every request the
+    /// project as it was last checked. Otherwise they are only found
+    /// there, not kept.
+    pub keep_given: bool,
     /// How deep flows may run each other before the run stops, in the
     /// browser playground: [`MAX_DEPTH`], but for the selfhost programs,
     /// which the playground lets go as deep as `prom` does (spec/typed.md
@@ -572,6 +579,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             record: false,
             engine: Engine::default_engine(),
             trusted: false,
+            keep_given: false,
             irs: vec![],
             stack: vec![],
             frames: vec![],
@@ -1538,6 +1546,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             record,
                             engine: Engine::Tree,
                             trusted: false,
+                            keep_given: false,
                             irs: vec![],
                             stack: vec![],
                             frames: vec![],

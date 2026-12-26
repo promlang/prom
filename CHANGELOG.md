@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom lsp`'s answers are written in prom (PROM-150, M10 T2; spec/typed.md
+  §6.68): go to definition, hover, the symbols of a file and completion,
+  1,715 lines of Rust, moved to `selfhost/lsp.prom`, which is compiled
+  into `prom` with the front end written in prom and works on that front
+  end's trees and tokens as it reads them, with nothing read back into
+  Rust. Every answer is the same: the LSP goldens pass as they were, and
+  against main, driving `prom lsp` over all 591 `.prom` files of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0 (4.5 million answers) and
+  over 1,200 broken copies of its files (400,000), it answers the same. Rust keeps
+  the protocol (the messages, the open files, the diagnostics) and the
+  editor's positions. It is also faster: on Apple M1 Max, the server's
+  time for a hover or a definition in `selfhost/parser.prom` is 19 to
+  27 µs instead of 180 to 190, a completion 301 instead of 425, the
+  symbols 654 instead of 775, and on a small file every answer takes as
+  long or less; a check after an edit in `selfhost/` takes 45 ms instead
+  of 59, as the trees are no longer read back into Rust. The binary is
+  0.6 MB larger (10.7 MB stripped) with the new module's code. The browser
+  playground leaves out the tools it never runs (`prom fmt` and these
+  answers), so its module is 0.8% smaller with brotli.
 - `prom` is 16% smaller: 10.0 MB instead of 12.0 for aarch64-apple-darwin,
   stripped as released (PROM-149; spec/typed.md §6.67). The parts of the
   front end written in prom that `prom` reads only off its usual paths

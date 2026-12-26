@@ -33,6 +33,7 @@ selfhost/calls.prom	6c62272e07bb014262b821756295c58d
 selfhost/checker.prom	63deb580bf2e362a8c709a21a519cd50
 selfhost/fmt.prom	6c62272e07bb014262b821756295c58d
 selfhost/lexer.prom	6c62272e07bb014262b821756295c58d
+selfhost/lsp.prom	6c62272e07bb014262b821756295c58d
 selfhost/offline.prom	6c62272e07bb014262b821756295c58d
 selfhost/parser.prom	6c62272e07bb014262b821756295c58d
 selfhost/places.prom	6c62272e07bb014262b821756295c58d

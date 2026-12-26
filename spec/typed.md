@@ -12709,6 +12709,184 @@ places of about 8 (about 65 KB), which a helper that keeps every register
 the kernel call larger for copies.
 
 
+### 6.68. `prom lsp`'s answers written in prom, as built (M10 T2, PROM-150)
+
+The second tool M10 moves: what the language server answers, go to
+definition, hover, the symbols of a file and completion, 1,715 lines of
+Rust in `src/lsp/analysis.rs`, is now `selfhost/lsp.prom`, a module of the
+selfhost project compiled into `prom` with the front end (§6.50, §6.57)
+and run on its machine code. Every answer is the same, place for place.
+
+**What moved.** All of the analysis. Where a name is declared (spec/core.md
+§2.3: `use ... as`, a module's short name, a type or flow of the file then
+of the only module that has it, a document of the file or of the project,
+the question a test names through its flow, a flow or a module), the type
+of a value as far as the tree tells (`infer`, with its depth of 24, the
+built-ins' types by name, `optional` and the element of a list), the names
+with a meaning in a declaration (`walk_declaration`, in the order the Rust
+walker took them), the one at a place (the shortest, counted in bytes of
+UTF-8 as the Rust spans were, `span_size`; the first written of those),
+the texts of hover (records, choices with their answers' fields, flows
+with their inputs, `gives` and questions, questions with their model and
+documents, fields, inputs, variables, answers, modules, documents and
+models), the symbols of a file with their ranges, and completion (fields
+after `x.`, the flows and types of a module, the answers after `when x
+is` and `pretend q is`, flows after `run` and `hand over to`, types,
+models and documents on an `ask` line, else the names in scope, the
+phrase words, flows, modules, types and keywords, each label once).
+Labels are written as `prom` writes them (`label_text`: a plain name as
+it is, else quoted, `\u{X}` for a control character), descriptions as
+JSON writes them (`json_quote`).
+
+**On the parser's trees and tokens.** The Rust analysis worked on the Rust
+tree that `src/ast_read.rs` read back from the prom parser's (§6.60),
+which has the place of every name. `lsp.prom` works on the prom parser's
+tree as the parser made it (`parser.file_read`). A node has where it starts
+and ends; the name inside it is a token the reader of the tree counted
+from the node's first token (`token_at`, `real_after`: only the tokens that
+hold text, an empty prompt left out), and it ends where `token_end`
+measures it in the line (a name over letters, digits, `_` and marks, a
+number, a text to its closing quote or to the end of its line, a prompt
+to the next token), as `ast_read` measured it. A place is a line and a
+column in characters, kept as one number (`line * 2^32 + col`), so places
+compare as the byte offsets did. A tree with syntax errors that `ast_read`
+could not read back was an empty tree for the server: `lsp.prepared_of`
+tells such a tree with `fmt.unreadable` (§6.65), and its module has no
+names. Only the declarations whose range holds the place, and in a flow
+only the statements whose range does, are walked: the Rust walker went
+over the whole file and kept what held the place, and every name of a
+declaration or statement is inside its range.
+
+**What stays in Rust, and why.** `src/lsp/mod.rs` keeps the protocol, for
+which prom has no words: JSON-RPC over stdin and stdout (`lsp_server` and
+its threads), the messages (`lsp_types`, `serde_json`), the open files and
+their unsaved text, the pause after an edit, the check of each project
+with an open file and the diagnostics it publishes (the prom checker's,
+as before), URIs and paths. `src/lsp/pos.rs` keeps positions: an editor
+counts columns in UTF-16 code units, and prom has no code of a character
+to count them with. A position becomes a byte offset there, then a place
+(`SourceFile::line_col`), and a place becomes a byte offset again
+(`SourceFile::offset`). `src/lsp/answers.rs` (334 lines) makes the project
+the flows take, runs them (`selfhost::lsp_run`) and turns what they give
+into the protocol's values; it decides nothing. What the flows give is
+flat where it is large: the symbols of a file (`lsp.outline`) and what
+completion offers (`lsp.offered`) as a list of texts and a list of
+numbers, which crosses into Rust faster than records. A flow that fails
+(never but for a bug, or a `use` with no module, where the Rust analysis
+panicked) is answered with nothing, as a panic was.
+
+**The project, made typed once a check.** Each request is given the
+project as it was last checked (`lsp.workspace`: each module's path,
+short name, text, lines and what `parser.read_of` gave for it, whether
+its tree reads, the signatures of its flows, the documents and the
+models). Made typed again for every request, that would be the selfhost
+project's trees on every hover. So the runs of `lsp.prom` keep what they
+are given among the crossings of the selfhost programs' runs
+(`Runtime::keep_given`, `Session::keeping_given`; as for what a run gives
+back, only lists and tables at the top or right inside are kept, §6.40):
+`prepared_of`, run once per check, makes the modules typed and works out
+what does not change until the next check (which trees read, and the
+signature of every flow, which symbols, hover and completion show), and
+every request after it finds all of it, given the same values. A request
+then converts only the record around them and its place. The server's
+loop runs on a thread with 512 MB of stack (`selfhost::on_large_stack`),
+as the check already did, so the selfhost programs run on it as they are,
+without a thread of their own for each check and request.
+
+**And the protocol, faster.** Two things every request paid for in Rust:
+the path of the file (`canonical`, calls to the file system) is now kept
+for each open file, and where the lines of each module start is worked out
+once per check (`Analysis::line_index`) rather than for each request.
+
+**The playground leaves the tools out.** The browser playground runs two
+flows (§6.66); `fmt.prom` and `lsp.prom` it never runs, yet their
+declarations and types were in its module (with `lsp.prom`, 15 KB more).
+`linking::PLAYGROUND_LEFT_OUT` names them: for WebAssembly, `linking::build`
+checks the selfhost project again without them (none of the playground's
+flows uses them; the build stops if that check has a problem), and makes
+the playground's program, declarations and list of files from that
+project. `Selfhost::fmt` and `Selfhost::lsp` are `None` there. A native
+build is unchanged.
+
+**Tested.** The goldens of `tests/fixtures/golden/` unchanged: `lsp.txt`,
+`lsp-analyses.txt`, `lsp-published.txt` and `lsp-trees.txt` give the same
+(the trees the last two hash are read back by the test, as the server
+did), and the unit tests of `src/lsp/` ask the prom flows what they asked
+the Rust analysis, and that none fails. The cases of the new file (its
+tokens, tree, check and formatting, in `index.txt`, `lexer.txt`,
+`parser.txt`, `trees.txt`, `fmt-*.txt`) and the checks of the 17 targets
+in `selfhost/` (whose report lists the project's modules), in
+`checker.txt`, were written by main's code with `selfhost/lsp.prom` added
+to its `selfhost/`. The browser playground's module
+(`playground/build.sh`'s, in Node 24) gives the same colors, Check, Test,
+list of flows and run of the first flow as main's on all 163 `.prom` files
+of the branch, each alone; `scripts/wasm-vm.sh`,
+`scripts/native-smoke.sh`, `scripts/refresh-seed.sh --check` and the whole
+test suite pass. Against main's binary, driving `prom lsp` over stdio,
+every `.prom` file of the repository and of v0.9.0, v0.12.0 and v0.15.0
+(591 files) opened alone: its symbols, and hover, definition and
+completion at every boundary of a word, inside each word, at the end of
+each line and past it, and past the end of the file: 4,505,814 answers,
+every one the same. Then 1,200 copies of the files of the repository
+changed at random (cut, fragments of prom and garbage put in, parts
+deleted), opened as unsaved text, with their symbols and 150 places each:
+399,306 answers, every one the same (with, in the same sessions, the files
+themselves again, `selfhost/lsp.prom` among them: 3,445,752 more).
+
+**Measured** on an Apple M1 Max shared with other work (load average 20
+to 180), release binaries of main and of this change, alternated.
+`prom lsp`'s own processor time for a request (over 3,000 requests on
+`examples/shop/shop.prom`, 1,000 on `selfhost/parser.prom`, less a
+session of one; the median of three alternations), µs:
+
+| | `shop.prom` main | PROM-150 | `parser.prom` main | PROM-150 |
+|---|---|---|---|---|
+| hover | 34.5 | 17.1 | 186.7 | 19.2 |
+| definition | 32.3 | 18.5 | 179.4 | 26.5 |
+| completion | 61.4 | 55.1 | 425.4 | 301.3 |
+| symbols | 52.5 | 39.4 | 775.4 | 653.9 |
+
+Hover and definition walk only the declaration at the place, where the
+Rust analysis walked the whole file. Opening each file of `examples/` and
+asking 40 hovers (4 rounds): the first answer, which waits for the check,
+0.61 / 0.56 ms against 0.46 / 0.45, the others 41 to 44 µs at the median
+against 27 (99th percentile 97 to 114 against 81 to 84). A scripted
+session over `selfhost/` and `examples/` (22 files, 6 rounds: open,
+symbols, hover, definition and completion at 60 places, then 5 keystrokes
+each followed by completion), wall time, median and total, ms:
+
+| | main | PROM-150 |
+|---|---|---|
+| hover, `selfhost/` | 0.134, 562 | 0.058, 255 |
+| definition, `selfhost/` | 0.133, 568 | 0.049, 217 |
+| completion, `selfhost/` | 0.310, 1,264 | 0.280, 1,083 |
+| completion, `examples/` | 0.086, 385 | 0.090, 414 |
+| symbols, `selfhost/` | 0.649, 48 | 0.674, 48 |
+| open and symbols, `selfhost/` | 58.7, 3,622 | 45.1, 2,795 |
+| keystroke and completion, `selfhost/` | 58.6, 17,668 | 45.1, 13,692 |
+
+A check after an edit no longer reads every tree back into Rust (it gives
+the reads to `prepared_of` instead): 23% less on the selfhost project.
+Other commands are unchanged (`ab5`, 20 rounds, best / median, ms):
+`check examples/shop` 5.1 / 5.9 and 5.1 / 5.9, `test examples/shop` 5.6 /
+6.5 and 5.8 / 6.5, `run examples/reply` 5.2 / 5.8 and 4.9 / 5.7, `fmt
+--check examples` 6.4 / 7.0 and 6.6 / 7.0, `fmt --check selfhost` 45.8 /
+47.3 and 45.8 / 47.6, `check selfhost` 24.9 / 25.9 and 24.7 / 26.4, with
+the same output.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 10,046,824 →
+10,674,168 bytes (+6.2%), the machine code and typed program of
+`lsp.prom`'s 146 flows, more than the Rust they replace. The seed: 1,998,587
+→ 2,454,786 bytes, and `scripts/refresh-seed.sh --check` reaches the fixed
+point. The playground's module (`wasm-opt -Oz`) is smaller, `fmt.prom`'s
+declarations gone with `lsp.prom`'s: 2,428,892 → 2,415,602 bytes, gzip -9
+959,794 → 953,207, brotli -q 11 737,162 → 731,522 (-0.8%).
+
+**Version.** The selfhost sources changed (a new module), so the key of
+what `.prom-cache/selfhost/` keeps changed with their hash; no format
+changed.
+
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -12908,3 +13086,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T61 | `prom fmt` on the front end written in prom | `parser.lenient_read_of` (a `lenient` field of `cursor`: the three places that report E0117 keep the value instead) reads a `run` inside a larger value as `parse_lenient` did; `selfhost::fmt_read` gives the prom front end's tokens (as `Token`s), tree and errors, read back in one pass (`ast_read::read_with_tokens`); `prom fmt` reads each file once, strictly, on up to 8 threads (leniently too only where E0117 was found; again if pass 1 changed it), lists the files without reading them (`ParseCache::unread`) and loads its project from those trees (`ParseCache::keep`); `fmt::Front` (`Prom`, `Rust` for `--rust-frontend`) replaces `TypesOf`. Pass 1 counts a statement's line only where it is said (it was quadratic), pass 2 finds modules by path once. `PROM_NO_RUST_FRONTEND` stops the Rust lexer, parser and checker. §6.61: the Rust front end is now used only by `--rust-frontend`, its tests and `prom-stage0`'s guard. The goldens' entries for `selfhost/parser.prom` (and the targets of its project, and the broken inputs made from them) written again, each first compared with the Rust front end's output. | T60 | `tests/fmt.rs` (tokens, trees and errors the same as the Rust front end's, strictly and leniently; fmt the same with each front end on every `.prom` file and six old programs, on stdin, by file and by folder); `tests/cli.rs` (`fmt_never_reaches_the_rust_front_end`); against main's binary on 590 files (the repository and the `.prom` files of v0.9.0, v0.12.0, v0.15.0): 1,924 runs, the same bytes, files written and exit codes, by default and with `--rust-frontend`; `scripts/refresh-seed.sh --check` | `fmt --check selfhost/` 114.4 → 53.5 ms, `examples/` 9.1 → 8.7 ms (medians of 40 rounds) |
 | T62 | The Rust front end deleted | `src/lexer.rs`, `src/parser.rs`, `src/check.rs` deleted with all that only they used: `cli::Front` and `PROM_FRONTEND`, `--selfhost=compare` (`compare_checkers`, `compare_fronts`, `prom_types::compare`, `ir_dump`, `tir_compare_dump`, `selfhost::differences`, `tree_differences`), `fmt::Front`, `check_json::Report` and its `run`s and `json`, `lsp::analyze` and `analyze_cached`, `cache::parse_rust` and `ParseCache::rust`, the Rust tokens' printing (`tokens::json_lines`), `Tok::describe`, and the guards (`not_while_building`, `not_in_the_browser`, `not_without_rust_front_end`, `PROM_NO_RUST_FRONTEND`, `PROM_NO_RUST_CHECKER`); 8,825 lines of `src/` fewer. `--rust-frontend` and `--selfhost=compare` are refused by every command (exit code 2, one line saying why, `cli::front_flag`); `--selfhost` is still taken and does nothing; `PROM_FRONTEND` and the editor's `"selfhost"` setting are ignored. Tests that compared with the Rust front end compare with what it gave, written by main on the same inputs: `tests/fixtures/golden/cli/` (23 runs of `check`, `run`, `test`, `--estimate`, `replay`, `build`, with no AI provider found), `fmt-*.txt`, `lsp*.txt`, `serve.txt`; no golden kept before changed. CI no longer runs the Rust front end; the native jobs check and test every example. | T61 | `scripts/temp-check.sh --workspace`; the new goldens, first passed against the binary and library of main with the Rust front end; `tests/cli.rs` (`the_flags_of_the_rust_front_end_are_refused`); clippy on the workspace, without `native`, for the playground (wasm32) and `prom-wasm-vm` (wasip1); `scripts/native-smoke.sh`; `scripts/wasm-vm.sh`; `scripts/refresh-seed.sh --check` | the same within the noise (`check selfhost` 21.4 → 21.1 ms median of 25, alternated); binary 12,817,776 → 12,219,360 bytes |
 | M10 T1 | `prom fmt` written in prom | `selfhost/fmt.prom` (both passes, the levels of the phrases, the notes, and a check of what `ast_read` could read back) replaces the rewriting of `src/fmt.rs` and `src/words.rs`; `src/fmt.rs` keeps the files, the threads and the types of the project, asking lowering's types (`Refine`) only where the checker said `unknown` (`phrased_with`); deep chains walked in loops (§6.65) | T61, T62 | `tests/fmt.rs` and the goldens, the new file's cases written by v0.17.0's code; 2,559 runs against v0.17.0 on the repository and three tags; 60,000 broken files and 4,800 projects at random | `prom fmt --check selfhost` and `examples` faster (measured, §6.65) |
+| M10 T2 | `prom lsp`'s answers written in prom | `selfhost/lsp.prom` (go to definition, hover, symbols, completion, the types as far as the tree tells, and the places of names from the parser's tokens as `ast_read` measured them) replaces `src/lsp/analysis.rs`; `src/lsp/` keeps the protocol and positions; the runs keep what they are given among the crossings (`Runtime::keep_given`), and what does not change between checks is worked out once a check (`prepared_of`); the playground leaves `fmt.prom` and `lsp.prom` out (§6.68) | M10 T1 | the LSP goldens unchanged, the new file's cases written by main's code; 4,505,814 answers against main on the repository and three tags, 399,306 on 1,200 broken files: the same | hover and definition 2 to 9 times faster, completion and symbols faster on large files and the same on small ones, a check after an edit 23% faster on `selfhost/` (measured, §6.68) |
