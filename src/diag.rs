@@ -1,7 +1,7 @@
-//! Diagnostics and their terminal rendering.
+//! Diagnostics. How `prom check` shows them, in the layout compilers use,
+//! is written in prom: `selfhost/output.prom` ([`crate::output`]).
 
-use crate::span::{SourceMap, Span};
-use std::fmt::Write;
+use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -68,96 +68,4 @@ pub fn static_code(c: &str) -> &'static str {
     let kept: &'static str = Box::leak(c.to_string().into_boxed_str());
     codes.insert(kept);
     kept
-}
-
-pub struct Style {
-    pub color: bool,
-    /// Paths are shown relative to this directory when possible.
-    pub root: std::path::PathBuf,
-}
-
-impl Style {
-    fn paint(&self, code: &str, s: &str) -> String {
-        if self.color {
-            format!("\x1b[{code}m{s}\x1b[0m")
-        } else {
-            s.to_string()
-        }
-    }
-}
-
-/// Render in the familiar compiler layout:
-///
-/// ```text
-/// error[E0301]: match on `Category` is missing variant `other`
-///   --> examples/support/support.prom:31:5
-///    |
-/// 31 |     match classify:
-///    |     ^^^^^ add an arm for `other` or `_`
-/// ```
-pub fn render(d: &Diagnostic, sources: &SourceMap, style: &Style) -> String {
-    let file = sources.get(d.span.file);
-    let (line, col) = file.line_col(d.span.start as usize);
-    let (end_line, end_col) = file.line_col(d.span.end as usize);
-
-    let (kind, color) = match d.severity {
-        Severity::Error => ("error", "1;31"),
-        Severity::Warning => ("warning", "1;33"),
-    };
-    let gutter = line.to_string().len();
-    let pad = " ".repeat(gutter);
-    let bar = style.paint("1;34", "|");
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{}: {}",
-        style.paint(color, &format!("{kind}[{}]", d.code)),
-        style.paint("1", &d.message)
-    );
-    let _ = writeln!(
-        out,
-        "{pad}{} {}:{line}:{col}",
-        style.paint("1;34", "-->"),
-        file.path
-            .strip_prefix(&style.root)
-            .unwrap_or(&file.path)
-            .display()
-    );
-    let _ = writeln!(out, "{pad} {bar}");
-
-    let text = file.line_text(line);
-    let _ = writeln!(
-        out,
-        "{} {bar} {text}",
-        style.paint("1;34", &line.to_string())
-    );
-
-    // Underline: up to the end of the span, or end of line for multi-line spans.
-    let width = if end_line == line {
-        end_col.saturating_sub(col).max(1)
-    } else {
-        text.chars().count().saturating_sub(col - 1).max(1)
-    };
-    let marker = format!("{}{}", " ".repeat(col - 1), "^".repeat(width));
-    let label = d
-        .label
-        .as_deref()
-        .map(|l| format!(" {l}"))
-        .unwrap_or_default();
-    let _ = writeln!(
-        out,
-        "{pad} {bar} {}",
-        style.paint(color, &format!("{marker}{label}"))
-    );
-
-    for note in &d.notes {
-        let _ = writeln!(
-            out,
-            "{pad} {} {}: {note}",
-            style.paint("1;34", "="),
-            style.paint("1", "note")
-        );
-    }
-    out
 }

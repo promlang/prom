@@ -74,6 +74,8 @@ selfhost/lsp.prom (typed)	54c8dd92d2117a090b046a5ef35f35a8
 selfhost/lsp.prom (without types)	75115d6859319bc7e6ef6b8b2e9a2c28
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20
 selfhost/offline.prom (without types)	520a80b0db1874b28bfa600e49bfed20
+selfhost/output.prom (typed)	21ff000ebb3fe22e56b7136ae25491ec
+selfhost/output.prom (without types)	21ff000ebb3fe22e56b7136ae25491ec
 selfhost/parser.prom (typed)	22309fdc5a1a0761bc9f29744cb9bad2
 selfhost/parser.prom (without types)	7aedebe27f41c8cc9aaee8a07a20ebd0
 selfhost/places.prom (typed)	bd9893d73e3ccc9477ab339ce8a2b698

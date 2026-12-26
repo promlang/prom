@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- What `prom check` prints is written in prom (PROM-153, M10 T4;
+  spec/typed.md §6.71): each problem in the layout compilers use (its file
+  and place, the line, `^` under the range, the label and notes, in terminal
+  colors), the summary of the modules and their flows, the counts, and the
+  document of `prom check --json`, moved from `src/diag.rs`,
+  `src/cli/mod.rs` and `src/check_json.rs` to `selfhost/output.prom`. `prom
+  check` prints in the same run that checks the project, so the report no
+  longer crosses into Rust; `prom run`, `test`, `build`, `serve` and
+  `replay` print a project's errors with it, `prom tokens` and `prom ast` a
+  file's, and the browser playground its Check, instead of a copy of its
+  own. The output is the same, byte for byte, with colors and without, for
+  people and as JSON: against main, 9,422 commands (`check`, `check --json`,
+  `tokens`, `ast`, `run`, `test`, `build`, colors on and off) over every
+  `.prom` file and folder of the repository and of v0.9.0, v0.12.0 and
+  v0.15.0, and 47,675 over 2,000 broken copies of its files, print the same,
+  and so do the playground's 880 answers on 176 files. Rust keeps whether
+  the terminal wants colors, how a path is shown, and writing the output.
+  The problems are written at once rather than two writes each: a check with
+  many errors is 13% faster (17% with `--json`); a clean one takes as long
+  as before. `prom` is 0.08 MB larger, the playground's module 0.8%
+  (brotli).
 - A command pays at its start only for the selfhost flows it may run
   (PROM-152; spec/typed.md §6.70): the flows of the tools written in prom
   (`prom fmt`, `prom lsp`'s answers, `--estimate`) are linked into `prom`

@@ -36,6 +36,7 @@ selfhost/fmt.prom	6c62272e07bb014262b821756295c58d
 selfhost/lexer.prom	6c62272e07bb014262b821756295c58d
 selfhost/lsp.prom	6c62272e07bb014262b821756295c58d
 selfhost/offline.prom	6c62272e07bb014262b821756295c58d
+selfhost/output.prom	6c62272e07bb014262b821756295c58d
 selfhost/parser.prom	6c62272e07bb014262b821756295c58d
 selfhost/places.prom	6c62272e07bb014262b821756295c58d
 selfhost/samples/layout.prom	335a05be03cc728ac35c58b3caf9ff6b

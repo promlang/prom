@@ -5,9 +5,9 @@
 use crate::ast_dump;
 use crate::cache::ParseCache;
 use crate::cache::answers::{self, AnswerCache};
-use crate::check_json;
-use crate::diag::{self, Diagnostic, Severity, Style};
+use crate::diag::{Diagnostic, Severity};
 use crate::estimate::{self, Estimate, Start};
+use crate::output;
 use crate::project::Project;
 use crate::provider::Providers;
 use crate::runtime::{Ai, Halt, Runtime};
@@ -320,116 +320,34 @@ fn print_document(doc: &str, errors: usize) -> ExitCode {
 }
 
 /// `prom check`: the problems and the summary the lexer, parser and
-/// checker written in prom find (spec/typed.md §6.55).
+/// checker written in prom find (spec/typed.md §6.55), as
+/// `selfhost/output.prom` prints them (§6.71), on the thread that checked
+/// the project.
 #[cfg(not(target_arch = "wasm32"))]
 fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path, use_cache: bool) -> ExitCode {
-    let (project, doc) = crate::selfhost::check_cached(path, |p| shown_root(p, cwd), use_cache);
-    let doc = match doc {
-        Ok(doc) => doc,
+    let shown = |p: &Project| shown_root(p, cwd);
+    let (_, printed) = crate::selfhost::check_printed(path, shown, use_cache, cwd, color, json);
+    let printed = match printed {
+        Ok(printed) => printed,
         Err(e) => {
             eprintln!("prom check: the checker written in prom failed: {e}");
             return ExitCode::from(2);
         }
     };
-    let errors = doc["errors"].as_u64().unwrap_or(0) as usize;
     if json {
-        return print_document(&check_json::write_document(&doc), errors);
+        return print_document(&printed.summary, printed.errors);
     }
-    let diagnostics = crate::selfhost::diagnostics(&project, &doc);
-    let modules: Vec<SummaryRow> = doc["modules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|m| SummaryRow {
-            module: m["name"].as_str().unwrap_or_default().to_string(),
-            flows: m["flows"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|f| FlowRow {
-                    name: f["name"].as_str().unwrap_or_default().to_string(),
-                    uses_ai: f["uses_ai"].as_bool().unwrap_or(false),
-                    steps: f["steps"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|s| s.as_str().map(String::from))
-                        .collect(),
-                    tests: f["tests"].as_u64().unwrap_or(0) as usize,
-                    offline_tests: f["offline_tests"].as_u64().unwrap_or(0) as usize,
-                })
-                .collect(),
-        })
-        .collect();
-    print_check(&project, &diagnostics, &modules, cwd, color)
+    // The problems first, then the summary, each written out at once.
+    eprint!("{}", printed.problems);
+    print!("{}", printed.summary);
+    match printed.errors {
+        0 => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
 }
 
 fn plural(n: usize, w: &str) -> String {
     format!("{n} {w}{}", if n == 1 { "" } else { "s" })
-}
-
-/// A module of the summary `prom check` prints, with its flows.
-struct SummaryRow {
-    module: String,
-    flows: Vec<FlowRow>,
-}
-
-struct FlowRow {
-    name: String,
-    uses_ai: bool,
-    steps: Vec<String>,
-    tests: usize,
-    offline_tests: usize,
-}
-
-/// What `prom check` prints: each problem, the summary of the modules, and
-/// the counts. The exit code says whether there are errors.
-fn print_check(
-    project: &Project,
-    diags: &[Diagnostic],
-    modules: &[SummaryRow],
-    cwd: &Path,
-    color: bool,
-) -> ExitCode {
-    let style = Style {
-        color,
-        root: cwd.to_path_buf(),
-    };
-    let (mut errors, mut warnings) = (0, 0);
-    for d in diags {
-        eprintln!("{}", render(d, &project.sources, &style));
-        match d.severity {
-            Severity::Error => errors += 1,
-            Severity::Warning => warnings += 1,
-        }
-    }
-    print_summary(project, modules, cwd, color);
-
-    let paint = |code: &str, s: &str| {
-        if color {
-            format!("\x1b[{code}m{s}\x1b[0m")
-        } else {
-            s.to_string()
-        }
-    };
-    let (label, code) = if errors == 0 {
-        (paint("1;32", "ok:"), ExitCode::SUCCESS)
-    } else {
-        (paint("1;31", "failed:"), ExitCode::FAILURE)
-    };
-    println!(
-        "{label} {}, {}",
-        plural(errors, "error"),
-        plural(warnings, "warning")
-    );
-    code
-}
-
-fn render(d: &Diagnostic, sources: &SourceMap, style: &Style) -> String {
-    if d.span.file.0 == u32::MAX {
-        return format!("error[{}]: {}\n", d.code, d.message);
-    }
-    diag::render(d, sources, style)
 }
 
 /// The project's folder as `prom check` shows it: relative to the current
@@ -445,42 +363,6 @@ fn shown_root(p: &Project, cwd: &Path) -> String {
     } else {
         root
     }
-}
-
-fn print_summary(p: &Project, modules: &[SummaryRow], cwd: &Path, color: bool) {
-    let dim = |s: &str| {
-        if color {
-            format!("\x1b[2m{s}\x1b[0m")
-        } else {
-            s.to_string()
-        }
-    };
-    let root = shown_root(p, cwd);
-    let config = if p.has_config {
-        "prom.toml"
-    } else {
-        "no prom.toml, built-in models"
-    };
-    // Written out once: standard output writes each line as it ends, and
-    // a large project has hundreds.
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    let _ = writeln!(out, "{}", dim(&format!("project {root} ({config})")));
-    for m in modules {
-        let _ = writeln!(out, "{}", m.module);
-        for f in &m.flows {
-            let kind = if f.uses_ai { "ai" } else { "fixed" };
-            let _ = write!(out, "  flow {:<12} {:<6}", f.name, kind);
-            if !f.steps.is_empty() {
-                let _ = write!(out, " asks: {}", f.steps.join(", "));
-            }
-            if f.tests > 0 {
-                let _ = write!(out, "  tests: {} ({} offline)", f.tests, f.offline_tests);
-            }
-            out.push('\n');
-        }
-    }
-    print!("{out}");
 }
 
 fn paint(color: bool, code: &str, s: &str) -> String {
@@ -562,20 +444,15 @@ pub(crate) fn load_checked_with(
         }
         lowers
     };
-    let (project, diagnostics, calls) = prom_front(path, use_cache, &cwd, want_calls, read_ahead)?;
+    let (project, printed, calls) =
+        prom_front(path, use_cache, &cwd, color, want_calls, read_ahead)?;
     front_end_done();
-    let style = Style { color, root: cwd };
-    let errors = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
-    if errors > 0 {
-        for d in &diagnostics {
-            eprintln!("{}", render(d, &project.sources, &style));
-        }
+    if let Some(printed) = printed.filter(|p| p.errors > 0) {
+        eprint!("{}", printed.problems);
         eprintln!(
-            "{} {errors} error(s); fix them first (`prom check` shows the same list)",
-            paint(color, "1;31", "cannot run:")
+            "{} {} error(s); fix them first (`prom check` shows the same list)",
+            paint(color, "1;31", "cannot run:"),
+            printed.errors
         );
         return None;
     }
@@ -669,27 +546,38 @@ fn prom_calls(project: &Project, use_cache: bool) -> Result<Calls, String> {
 }
 
 /// `prom run`, `test`, `replay`, `serve` and `build`: the project read by
-/// the lexer and parser written in prom, with their trees, and the problems the checker written in prom finds, in the order
-/// `prom check` shows them; with `want_calls`, the flows each flow runs,
-/// from that checker too.
+/// the lexer and parser written in prom, with their trees, and when the
+/// checker written in prom finds errors, what `prom check` prints of its
+/// problems (`selfhost/output.prom`, in colors with `color`); with
+/// `want_calls`, the flows each flow runs, from that checker too.
 fn prom_front(
     path: &Path,
     use_cache: bool,
     cwd: &Path,
+    color: bool,
     want_calls: bool,
     loaded: impl FnOnce(&Project) -> bool,
-) -> Option<(Project, Vec<Diagnostic>, Calls)> {
-    let (project, doc) =
-        crate::selfhost::load_typed_then(path, |p| shown_root(p, cwd), use_cache, loaded);
-    let out = doc.and_then(|doc| {
+) -> Option<(Project, Option<output::Printed>, Calls)> {
+    let shown = cwd.to_path_buf();
+    let printed =
+        move |p: &Project, report: Value| Some(output::check_text(p, report, &shown, color, ""));
+    let (project, doc) = crate::selfhost::load_typed_showing(
+        path,
+        |p| shown_root(p, cwd),
+        use_cache,
+        loaded,
+        printed,
+    );
+    let out = doc.and_then(|(doc, printed)| {
+        let printed = printed.transpose()?;
         let calls = match want_calls && doc["errors"] == 0 {
             true => prom_calls(&project, use_cache)?,
             false => Calls::new(),
         };
-        Ok((crate::selfhost::diagnostics(&project, &doc), calls))
+        Ok((printed, calls))
     });
     match out {
-        Ok((diagnostics, calls)) => Some((project, diagnostics, calls)),
+        Ok((printed, calls)) => Some((project, printed, calls)),
         Err(e) => {
             eprintln!("prom: the front end written in prom failed: {e}");
             None
@@ -983,12 +871,13 @@ fn print_with_problems(out: &str, diags: &[Diagnostic], sources: &SourceMap) -> 
         return ExitCode::FAILURE;
     }
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let style = Style {
-        color,
-        root: std::env::current_dir().unwrap_or_default(),
-    };
-    for d in diags {
-        eprintln!("{}", render(d, sources, &style));
+    let cwd = std::env::current_dir().unwrap_or_default();
+    match output::problems_text(sources, diags, &cwd, color) {
+        Ok(problems) => eprint!("{problems}"),
+        Err(e) => {
+            eprintln!("prom: the problems could not be shown: {e}");
+            return ExitCode::from(2);
+        }
     }
     if diags.iter().any(|d| d.severity == Severity::Error) {
         ExitCode::FAILURE

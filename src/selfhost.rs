@@ -65,7 +65,7 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 12] = [
+pub(crate) const PATHS: [&str; 13] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
@@ -74,6 +74,7 @@ pub(crate) const PATHS: [&str; 12] = [
     "lexer.prom",
     "lsp.prom",
     "offline.prom",
+    "output.prom",
     "parser.prom",
     "places.prom",
     "statements.prom",
@@ -96,6 +97,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
     ("lsp.prom", include_str!("../selfhost/lsp.prom")),
     ("offline.prom", include_str!("../selfhost/offline.prom")),
+    ("output.prom", include_str!("../selfhost/output.prom")),
     ("parser.prom", include_str!("../selfhost/parser.prom")),
     ("places.prom", include_str!("../selfhost/places.prom")),
     (
@@ -206,6 +208,9 @@ pub struct Selfhost {
     /// (`selfhost/estimate.prom`): `None` in the programs of a seed made
     /// before it was written.
     pub estimate: Option<usize>,
+    /// What `prom check` prints (`selfhost/output.prom`): `None` in the
+    /// programs of a seed made before it was written.
+    pub output: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -554,6 +559,7 @@ fn load_selfhost() -> Selfhost {
     let fmt = Some(at("/fmt"));
     let lsp = Some(at("/lsp"));
     let estimate = Some(at("/estimate"));
+    let output = Some(at("/output"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -575,6 +581,7 @@ fn load_selfhost() -> Selfhost {
         fmt,
         lsp,
         estimate,
+        output,
         names,
         problems,
     }
@@ -661,6 +668,7 @@ fn load_selfhost() -> Selfhost {
     // (`linking::PLAYGROUND_LEFT_OUT`).
     let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
     let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
+    let output = found("/output");
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -670,6 +678,7 @@ fn load_selfhost() -> Selfhost {
         fmt,
         lsp,
         estimate,
+        output,
         names: Some(i.names),
         problems,
     }
@@ -1496,7 +1505,7 @@ impl Session {
         shown_root: &str,
     ) -> Result<Json, String> {
         self.check_reading(p, earlier, shown_root, false)
-            .map(|(doc, _)| doc)
+            .map(|(report, _)| report.to_json())
     }
 
     /// Whether what the cache keeps of files is kept typed
@@ -1508,7 +1517,8 @@ impl Session {
         !reads && !self.keep && self.disk.is_some() && engine().takes_typed()
     }
 
-    /// [`Session::check`], and with `reads`, what `parser.read_of` gives
+    /// [`Session::check`], the report as the checker gives it (a `Value`
+    /// of `checker.report`), and with `reads`, what `parser.read_of` gives
     /// for each module of `p`, in order.
     ///
     /// One run of `checker.check_sources` reads the files and checks the
@@ -1525,7 +1535,22 @@ impl Session {
         earlier: &[Diagnostic],
         shown_root: &str,
         reads: bool,
-    ) -> Result<(Json, Vec<Value>), String> {
+    ) -> Result<(Value, Vec<Value>), String> {
+        self.check_showing(p, earlier, shown_root, reads, None)
+            .map(|(report, reads, _)| (report, reads))
+    }
+
+    /// [`Session::check_reading`]; with `show`, what `prom check` prints
+    /// of the report (`output.printed`), made in the same run
+    /// (`output.check_shown`), and no report (`Value::Missing`).
+    pub(crate) fn check_showing(
+        &mut self,
+        p: &Project,
+        earlier: &[Diagnostic],
+        shown_root: &str,
+        reads: bool,
+        show: Option<Show>,
+    ) -> Result<(Value, Vec<Value>, Option<Value>), String> {
         let texts: Vec<&str> = p
             .modules
             .iter()
@@ -1618,18 +1643,25 @@ impl Session {
             (false, true) => Some("held"),
             _ => None,
         };
-        let (out, taken) = self.run_typed(
-            selfhost().checker,
-            "check_sources",
-            vec![
-                ("project", input),
-                ("sources", Value::list(sources)),
-                ("give_reads", Value::Bool(give)),
-                ("hold", Value::Bool(hold)),
-            ],
-            given,
-            take,
-        )?;
+        let mut inputs = vec![
+            ("project", input),
+            ("sources", Value::list(sources)),
+            ("give_reads", Value::Bool(give)),
+            ("hold", Value::Bool(hold)),
+        ];
+        let (m, flow) = match show {
+            Some(show) => {
+                inputs.push(("files", show.files));
+                inputs.push(("colour", Value::Bool(show.colour)));
+                inputs.push(("json", Value::Bool(show.json)));
+                let m = selfhost()
+                    .output
+                    .ok_or("the selfhost programs have no output.prom")?;
+                (m, "check_shown")
+            }
+            None => (selfhost().checker, "check_sources"),
+        };
+        let (out, taken) = self.run_typed(m, flow, inputs, given, take)?;
         let taken = match hold {
             true => {
                 // Left to the end of the process: what freeing them would
@@ -1646,11 +1678,8 @@ impl Session {
             Some(Value::Missing) | None => None,
             Some(t) => Some(t.clone()),
         };
-        let report = out
-            .get("report")
-            .cloned()
-            .unwrap_or(Value::Missing)
-            .to_json();
+        let report = out.get("report").cloned().unwrap_or(Value::Missing);
+        let printed = out.get("printed").cloned();
         let mut given = match out.get("reads") {
             Some(Value::List(l)) => l.iter().cloned().collect(),
             _ => vec![],
@@ -1772,7 +1801,7 @@ impl Session {
             true => std::mem::forget(rest),
             false => drop_later(rest),
         }
-        Ok((report, all))
+        Ok((report, all, printed))
     }
 }
 
@@ -1899,8 +1928,31 @@ pub fn check_cached(
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
 ) -> (Project, Result<Json, String>) {
-    let (project, out) = front_end(target, shown_root, use_cache, false, |_| false);
-    (project, out.map(|(doc, _, _)| doc))
+    let then = |_: &Project, report: Value, _| Ok(((), report.to_json()));
+    let (project, out) = front_end(target, shown_root, use_cache, false, |_| false, None, then);
+    (project, out.map(|((_, doc), _, _)| doc))
+}
+
+/// [`check_cached`], and what `prom check` prints of the report
+/// (`output.printed`, spec/typed.md §6.71), made in the run that checks the
+/// project: its files' paths shown from `cwd`, in terminal colors with
+/// `colour`; with `json`, the document of `prom check --json`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_printed(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+    cwd: &Path,
+    colour: bool,
+    json: bool,
+) -> (Project, Result<crate::output::Printed, String>) {
+    let show = Some((cwd.to_path_buf(), colour, json));
+    let then = |_: &Project, _, printed: Option<Value>| {
+        let printed = printed.ok_or("output.check_shown gave nothing to print")?;
+        Ok((crate::output::printed_of(&printed), Json::Null))
+    };
+    let (project, out) = front_end(target, shown_root, use_cache, false, |_| false, show, then);
+    (project, out.map(|((printed, _), _, _)| printed))
 }
 
 /// Load the project of `target` with the front end written in prom, for
@@ -1949,8 +2001,32 @@ pub fn load_typed_then(
     use_cache: bool,
     loaded: impl FnOnce(&Project) -> bool,
 ) -> (Project, Result<Json, String>) {
-    let (mut project, out) = front_end(target, shown_root, use_cache, true, loaded);
-    let doc = out.and_then(|(doc, trees, typing)| {
+    let (project, out) =
+        load_typed_showing(target, shown_root, use_cache, loaded, |_, _| None::<()>);
+    (project, out.map(|(doc, _)| doc))
+}
+
+/// [`load_typed_then`], with what `shown` makes of the project and the
+/// checker's report when it has errors, on the thread that checked it:
+/// what `prom run` prints then ([`crate::output`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_typed_showing<T: Send + 'static>(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+    loaded: impl FnOnce(&Project) -> bool,
+    shown: impl FnOnce(&Project, Value) -> Option<T> + Send + 'static,
+) -> (Project, Result<(Json, Option<T>), String>) {
+    let then = |p: &Project, report: Value, _| {
+        let doc = report.to_json();
+        let made = match doc["errors"].as_u64().unwrap_or(0) {
+            0 => None,
+            _ => shown(p, report),
+        };
+        Ok((made, doc))
+    };
+    let (mut project, out) = front_end(target, shown_root, use_cache, true, loaded, None, then);
+    let doc = out.and_then(|((made, doc), trees, typing)| {
         let errors = doc["errors"].as_u64().unwrap_or(0);
         for (m, tree) in project.modules.iter_mut().zip(trees) {
             match tree {
@@ -1975,7 +2051,7 @@ pub fn load_typed_then(
             project.shapes.give_typing(typing);
         }
         project.lower_reported(&doc);
-        Ok(doc)
+        Ok((doc, made))
     });
     (project, doc)
 }
@@ -2122,6 +2198,26 @@ pub fn lsp_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> 
     }
 }
 
+/// Runs the flow `flow` of `selfhost/output.prom` (what `prom check`
+/// prints, spec/typed.md §6.71), keeping nothing: on this thread when it
+/// has a large stack (the check's own, `prom check`), else on one of its
+/// own where there are threads.
+pub fn output_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .output
+        .ok_or("the selfhost programs have no output.prom")?;
+    #[cfg(target_arch = "wasm32")]
+    return run_once(m, flow, inputs);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let run = || Session::once().run(m, flow, inputs);
+        match on_large_stack_now() {
+            true => run(),
+            false => on_large_stack(run),
+        }
+    }
+}
+
 /// The prom checker's types could not be read (never, but for a bug): a
 /// debug build says so and stops; a release build runs the prom checker
 /// again ([`types_again`]).
@@ -2135,11 +2231,27 @@ fn no_types(e: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 type Trees = Vec<Result<crate::ast::File, String>>;
 
-/// What [`front_end`] gives of a project: the document of `prom check
-/// --json`, the trees of its modules, and what the check gave of the types
-/// lowering takes, when it was asked for them.
+/// What a check is to print (`output.check_shown`, spec/typed.md §6.71):
+/// the files of the project (`output.shown_file`), in terminal colors or
+/// not, and whether the document of `prom check --json`.
 #[cfg(not(target_arch = "wasm32"))]
-type Checked = (Json, Trees, Option<Value>);
+pub(crate) struct Show {
+    pub files: Value,
+    pub colour: bool,
+    pub json: bool,
+}
+
+/// What `prom check` asks [`front_end`] to print: the folder paths are
+/// shown from, colors, and whether the `--json` document.
+#[cfg(not(target_arch = "wasm32"))]
+type Shown = (std::path::PathBuf, bool, bool);
+
+/// What [`front_end`] gives of a project: what its caller made of the
+/// checker's report and the document of `prom check --json` (`Json::Null`
+/// when it was not made), the trees of its modules, and what the check
+/// gave of the types lowering takes, when it was asked for them.
+#[cfg(not(target_arch = "wasm32"))]
+type Checked<T> = ((T, Json), Trees, Option<Value>);
 
 /// What the thread that loads the project hands to the one that checks
 /// it ([`front_end`]): the project, the problems found loading it, how its
@@ -2228,13 +2340,15 @@ impl KeptTrees {
 /// gives ([`tree_of`]), and then kept there. `loaded` is called with the
 /// project once it is loaded, on this thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn front_end(
+fn front_end<T: Send + 'static>(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
     trees: bool,
     loaded: impl FnOnce(&Project) -> bool,
-) -> (Project, Result<Checked, String>) {
+    show: Option<Shown>,
+    then: impl FnOnce(&Project, Value, Option<Value>) -> Result<(T, Json), String> + Send + 'static,
+) -> (Project, Result<Checked<T>, String>) {
     // The selfhost programs are read on threads of their own from now on
     // (spec/typed.md §6.51); they are loaded and made ready for the engine
     // (`Runtime::prepare`) on the thread with a large stack that then runs
@@ -2284,16 +2398,22 @@ fn front_end(
         .exiting()
         .with_read(read)
         .typing(typing);
+        let show = show.map(|(cwd, colour, json)| Show {
+            files: crate::output::shown_files(&project, &cwd),
+            colour,
+            json,
+        });
         let out = s
-            .check_reading(&project, &earlier, &root, reads)
-            .map(|(doc, reads)| {
+            .check_showing(&project, &earlier, &root, reads, show)
+            .and_then(|(report, reads, printed)| {
                 let read: Trees = project
                     .modules
                     .iter()
                     .zip(&reads)
                     .map(|(m, r)| tree_of(project.sources.get(m.file), m.file, r))
                     .collect();
-                (doc, read, s.take_typing())
+                let made = then(&project, report, printed)?;
+                Ok((made, read, s.take_typing()))
             });
         (project, out)
     })
@@ -2588,7 +2708,7 @@ pub(crate) fn record(fields: Vec<(&str, Value)>) -> Value {
 }
 
 /// A path relative to the project's root, with `/` between its parts.
-fn relative(root: &Path, path: &Path) -> String {
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     rel.components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -2821,6 +2941,7 @@ pub mod linking {
                 fmt: at("/fmt").ok(),
                 lsp: at("/lsp").ok(),
                 estimate: at("/estimate").ok(),
+                output: at("/output").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -2865,8 +2986,8 @@ pub mod linking {
             project::from_memory_cached(files, &ParseCache::unread(), Path::new(""));
         let (doc, reads, typing) = on_large_stack(|| -> Result<_, String> {
             let mut s = Session::once().typing(true);
-            let (doc, reads) = s.check_reading(&p, &problems, "", true)?;
-            Ok((doc, reads, s.take_typing()))
+            let (report, reads) = s.check_reading(&p, &problems, "", true)?;
+            Ok((report.to_json(), reads, s.take_typing()))
         })?;
         if doc["errors"].as_u64() != Some(0) {
             return Err(format!(
@@ -2909,13 +3030,17 @@ pub mod linking {
 
     /// The flows of the selfhost programs the browser playground runs, by
     /// module and name: `lexer.tokens_of`, which colors a file
-    /// ([`tokens`]), and `checker.check_sources`, which reads and checks
-    /// one ([`load_memory`]). Its image keeps these and the flows they
-    /// run, and no other (spec/typed.md §6.66), so a flow or a file of the
-    /// selfhost programs it never runs adds nothing to it; running another
-    /// flow there is an error ([`run_once`]).
-    pub const PLAYGROUND_ROOTS: &[(&str, &str)] =
-        &[("/lexer", "tokens_of"), ("/checker", "check_sources")];
+    /// ([`tokens`]), `checker.check_sources`, which reads and checks one
+    /// ([`load_memory`]), and `output.check_text`, which prints what the
+    /// check found ([`crate::output::check_text`]). Its image keeps these
+    /// and the flows they run, and no other (spec/typed.md §6.66), so a
+    /// flow or a file of the selfhost programs it never runs adds nothing
+    /// to it; running another flow there is an error ([`run_once`]).
+    pub const PLAYGROUND_ROOTS: &[(&str, &str)] = &[
+        ("/lexer", "tokens_of"),
+        ("/checker", "check_sources"),
+        ("/output", "check_text"),
+    ];
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
@@ -2924,14 +3049,16 @@ pub mod linking {
     /// built). So their declarations, types and paths are not in its
     /// module either (spec/typed.md §6.68, §6.69); `Selfhost::fmt`,
     /// `Selfhost::lsp` and `Selfhost::estimate` are `None` there.
-    pub const PLAYGROUND_LEFT_OUT: &[&str] = TOOLS;
+    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
-    /// lsp`'s answers, `--estimate`), not the front end: a native `prom`
-    /// links the flows only they run in parts of their own, read the first
-    /// time one of their flows is needed, so that a command pays nothing
-    /// at its start for a tool it does not run (spec/typed.md §6.70).
-    pub const TOOLS: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
+    /// lsp`'s answers, `--estimate`, what `prom check` prints), not the
+    /// front end: a native `prom` links the flows only they run in parts of
+    /// their own, read the first time one of their flows is needed, so that
+    /// a command pays nothing at its start for a tool it does not run
+    /// (spec/typed.md §6.70). `prom check` reads `output.prom`'s part each
+    /// time, `run` and `test` only to show a project's errors (§6.71).
+    pub const TOOLS: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom", "output.prom"];
 
     /// Each of `roots` (module and flow name) as its module's number and
     /// its declaration's in `p`; an error naming the first that is not a

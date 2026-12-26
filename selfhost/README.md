@@ -16,6 +16,7 @@ runtime kernel. This folder holds the parts written so far.
 | `fmt.prom` | `prom fmt`: the forms prom 0.16 retired rewritten into the ones that replace them, and symbols into words, from the parser's tokens and tree and the checker's types |
 | `lsp.prom` | `prom lsp`'s answers: go to definition, hover, the symbols of a file and completion, from the parser's tokens and trees of the project |
 | `estimate.prom` | `prom run --estimate` and `prom test --estimate`: the questions a run could ask, what each would send (its schema written as the runtime writes it), their tokens and the totals per model, from the parser's trees and the checker's calls |
+| `output.prom` | What `prom check` prints: each problem in the layout compilers use (its file and place, the line, `^` under the range, its label and notes, in terminal colors when asked), the summary of the modules and their flows, the counts, and the `--json` document; `prom run`, `test` and `build` show a project's errors with it, `prom tokens` and `ast` a file's, and so does the browser playground |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -934,3 +935,30 @@ characters, and the price tables the providers give (programs, answering
 in JSON). `src/cli/mod.rs` prints.
 `estimate::tests` checks that the schema written here is the one a run
 sends, on every question of the examples and the test fixtures.
+
+## What `prom check` prints (M10)
+
+`output.prom` is what `prom check` prints, moved from Rust (`src/diag.rs`,
+`src/cli/mod.rs` and `src/check_json.rs`, spec/typed.md §6.71), with the
+same output byte for byte. `check_shown` runs `checker.check_sources` and
+prints its report in the same run: with `json`, the document of `prom
+check --json` (`json_text`: the keys in the documented order, two spaces
+a level, texts escaped as `serde_json` escapes them); otherwise
+`check_text`, each problem the way compilers show one (`shown_of`: the
+file and place, the line, `^` under the range or to the end of the line,
+the label, the notes, in terminal colors when asked), then the summary of
+the modules and their flows and the counts (`summary_of`). The problems
+are put in the order the project loaded its files, by place, code, end and
+message, the same problem found twice shown once (`in_order`); a place is
+read the way the file's lines and columns stand for it (`placed_in`: a
+column past the end of its line goes on into the next ones, a place past
+the end of the text is its end). `prom run`, `test`, `build`, `serve` and
+`replay` print a project's errors with `check_text`, `prom tokens` and
+`prom ast` a file's with `problems_text`, and the browser playground its
+Check with `check_text`.
+
+What stays in Rust (`src/output.rs`) is what is not printing: whether the
+terminal wants colors (`stderr` is a terminal and `NO_COLOR` is not set),
+each file's path as a problem shows it (relative to the current folder
+when it is inside it, as the system writes paths), and writing the texts
+to standard error and output.

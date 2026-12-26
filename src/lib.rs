@@ -27,6 +27,7 @@ pub mod fmt;
 pub(crate) mod handoff;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lsp;
+pub mod output;
 pub mod project;
 pub(crate) mod prom_types;
 pub mod provider;

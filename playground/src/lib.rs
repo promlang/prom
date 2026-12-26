@@ -12,7 +12,8 @@
 //! (`selfhost/`), as `prom` reads them, never by the Rust lexer, parser or
 //! checker, which stop the module if they are reached (spec/typed.md §6.59).
 
-use prom::diag::{self, Diagnostic, Severity, Style};
+use prom::diag::{Diagnostic, Severity};
+use prom::output::{self, Printed};
 use prom::project::Project;
 use prom::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
 use prom::selfhost;
@@ -156,10 +157,6 @@ fn paint(code: &str, s: &str) -> String {
     format!("\x1b[{code}m{s}\x1b[0m")
 }
 
-fn plural(n: usize, w: &str) -> String {
-    format!("{n} {w}{}", if n == 1 { "" } else { "s" })
-}
-
 /// A file and its documents, read and checked by the front end written in
 /// prom (`selfhost/`, spec/typed.md §6.59), as `prom check` reads and
 /// checks a project: never by the Rust lexer, parser or checker.
@@ -216,30 +213,38 @@ impl Loaded {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn render(&self, d: &Diagnostic) -> String {
-        if d.span.file.0 == u32::MAX {
-            return format!("error[{}]: {}\n", d.code, d.message);
-        }
-        let style = Style {
-            color: true,
-            root: self.project.root.clone(),
+    /// What `prom check` prints of the file (`selfhost/output.prom`), in
+    /// colors: its problems, then the summary of the file, as `prom check
+    /// main.prom` shows it from the file's folder. When the checker failed,
+    /// that first, counted as an error.
+    fn printed(&self) -> Printed {
+        // The file's folder shown as `.`, and its modules, each with its
+        // flows as the check lists them (none when it failed).
+        let mut report = match &self.failed {
+            None => self.doc.clone(),
+            Some(_) => json!({
+                "has_config": false, "errors": 0, "warnings": 0,
+                "diagnostics": [], "errors_elsewhere": 0,
+            }),
         };
-        diag::render(d, &self.project.sources, &style)
-    }
-
-    fn rendered(&self) -> String {
-        let mut out = String::new();
-        if let Some(e) = &self.failed {
-            let _ = writeln!(
-                out,
-                "{} the checker written in prom failed: {e}\n",
-                paint("1;31", "error:")
-            );
-        }
-        for d in &self.diags {
-            let _ = writeln!(out, "{}", self.render(d));
-        }
-        out
+        report["root"] = json!(".");
+        report["has_config"] = json!(false);
+        report["modules"] = Json::Array(
+            self.project
+                .modules
+                .iter()
+                .map(|m| json!({"name": m.rel, "file": "", "flows": self.flows(&m.rel)}))
+                .collect(),
+        );
+        let failed = self.failed.as_deref().unwrap_or_default();
+        let report = prom::value::Value::from_json(&report);
+        output::check_text(&self.project, report, &self.project.root, true, failed).unwrap_or_else(
+            |e| Printed {
+                problems: format!("{} {e}\n", paint("1;31", "error:")),
+                errors: 1,
+                ..Printed::default()
+            },
+        )
     }
 
     fn diagnostics(&self) -> Vec<Json> {
@@ -266,63 +271,23 @@ impl Loaded {
 
 pub fn check_json(file: &str, source: &str, docs: &Docs) -> Json {
     let l = load(file, source, docs);
-    let errors = l.errors();
-    let warnings = l.diags.len() + usize::from(l.failed.is_some()) - errors;
-    let mut text = l.rendered();
-    let _ = writeln!(
-        text,
-        "{}",
-        paint("2", "project . (no prom.toml, built-in models)")
-    );
-    for m in &l.project.modules {
-        let _ = writeln!(text, "{}", m.rel);
-        for f in l.flows(&m.rel) {
-            let kind = if f["uses_ai"] == true { "ai" } else { "fixed" };
-            let name = f["name"].as_str().unwrap_or_default();
-            let mut line = format!("  flow {name:<12} {kind:<6}");
-            let steps: Vec<&str> = f["steps"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Json::as_str)
-                .collect();
-            if !steps.is_empty() {
-                let _ = write!(line, " asks: {}", steps.join(", "));
-            }
-            let tests = f["tests"].as_u64().unwrap_or(0);
-            if tests > 0 {
-                let offline = f["offline_tests"].as_u64().unwrap_or(0);
-                let _ = write!(line, "  tests: {tests} ({offline} offline)");
-            }
-            let _ = writeln!(text, "{line}");
-        }
-    }
-    let label = if errors == 0 {
-        paint("1;32", "ok:")
-    } else {
-        paint("1;31", "failed:")
-    };
-    let _ = writeln!(
-        text,
-        "{label} {}, {}",
-        plural(errors, "error"),
-        plural(warnings, "warning")
-    );
+    let printed = l.printed();
     json!({
-        "text": text,
-        "errors": errors,
-        "warnings": warnings,
+        "text": printed.problems + &printed.summary,
+        "errors": printed.errors,
+        "warnings": printed.warnings,
         "diagnostics": l.diagnostics(),
     })
 }
 
 /// The text shown when a file with errors is tested or run.
 fn cannot_run(l: &Loaded) -> String {
+    let printed = l.printed();
     format!(
         "{}{} {} error(s); fix them first (Check shows the same list)\n",
-        l.rendered(),
+        printed.problems,
         paint("1;31", "cannot run:"),
-        l.errors()
+        printed.errors
     )
 }
 

@@ -74,6 +74,8 @@ selfhost/lsp.prom (lenient: false)	5d0de458c773b078dcb198cd4eadf03a
 selfhost/lsp.prom (lenient: true)	5d0de458c773b078dcb198cd4eadf03a
 selfhost/offline.prom (lenient: false)	3f1812fc8945c8d372287d07a596114e
 selfhost/offline.prom (lenient: true)	3f1812fc8945c8d372287d07a596114e
+selfhost/output.prom (lenient: false)	c453757e0924ec8cd8d1ed0d971750a6
+selfhost/output.prom (lenient: true)	c453757e0924ec8cd8d1ed0d971750a6
 selfhost/parser.prom (lenient: false)	b31640ced4663122fcaf4669c30956ff
 selfhost/parser.prom (lenient: true)	b31640ced4663122fcaf4669c30956ff
 selfhost/places.prom (lenient: false)	d7de74cd154aa1acfcea41af361c2902

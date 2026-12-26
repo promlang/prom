@@ -13215,6 +13215,178 @@ seed is unchanged),
 CI pass.
 
 
+### 6.71. What `prom check` prints, written in prom, as built (M10 T4, PROM-153)
+
+The fourth tool M10 moves: what `prom check` prints. The layout of a
+problem (`src/diag.rs`, `render`: the code and message, the file and place,
+the line, `^` under the range, the label, the notes, in terminal colors),
+the summary of the modules and their flows and the counts
+(`src/cli/mod.rs`, `print_check` and `print_summary`), the document of
+`prom check --json` (`src/check_json.rs`, `write_document`: the keys in the
+documented order, two spaces a level, texts escaped as `serde_json` escapes
+them) and the browser playground's own copy of the first two are now
+`selfhost/output.prom`, a module of the selfhost project compiled into
+`prom` with the front end (§6.50, §6.57). The output is the same, byte for
+byte, with colors and without, for people and as JSON.
+
+**What moved.** All of the printing. `check_text` takes the checker's
+report and the project's files (as the report names each, as a problem
+shows it, and its text when a problem is in it) and gives the problems
+for standard error, each followed by an empty line, the summary and
+counts for standard output, and the counts of errors and warnings.
+`in_order` puts the problems in the order `prom check` always printed
+them: by file in the order the project loaded them (`prom.toml` first,
+then the modules by path), a problem in no file (or in a file the project
+does not have) last, then by place, code, where it ends and message, the
+same problem found twice once (as `check_json::sort` and `dedup_by` did:
+the first of them, its keys texts of numbers in 9 digits, which a table
+sorts as the numbers). `placed_in` reads a place the way the Rust spans
+did, through a byte offset (`SourceFile::offset`, then `line_col`): a
+line or a column below 1 is 1, a column past the end of its line goes on
+into the lines after it (the end of a line is one character), a place past
+the end of the text is its end, and a range that would end before it
+starts ends where it starts; the line shown loses the carriage returns at
+its end. `shown_of` writes a problem as `render` did, columns and the
+width of the `^` counted in characters (Unicode scalar values, which
+`length of` counts, as `chars()` did), and a problem in no file as one
+line, `error[code]: message`. `summary_of` writes the project, each module
+and its flows (names padded to 12 characters, the kind to 6), and the
+counts; `json_text` the document, all its texts written as they are when
+none has a character JSON escapes (most reports: one look over all of
+them), else each through `quoted` (`\"`, `\\`, `\n`, `\t`, `\r`, `\b`,
+`\f`, `\u00xx` for the other characters below U+0020). `problems_text`
+writes the problems of one file in the order they were found (`prom
+tokens`, `prom ast`).
+
+**In the check's own run.** `prom check` runs `output.check_shown`
+instead of `checker.check_sources`: it runs the checker with the same
+inputs and prints its report in the same run, giving back what the
+checker gave but the report. So the report never crosses into Rust:
+`prom check` no longer turns it into a `Value`, then into JSON, then
+reads that back (the files it reads or keeps typed are given and taken as
+before, `GivenTyped`, `TakenTyped`). `prom run`, `test`, `build`,
+`serve` and `replay` load the project as before and, only when it has
+errors, print them with `check_text`, on the thread that checked it
+(`selfhost::load_typed_showing`), then `cannot run: N error(s)`. Each
+command now writes its problems to standard error at once, rather than
+two writes for each problem.
+
+**What stays in Rust, and why.** `src/output.rs` (`check_text`,
+`json_text`, `problems_text`) and `selfhost::check_printed` make what the
+flows take and read what they give, and decide nothing. Rust keeps:
+whether the terminal wants colors (standard error a terminal, `NO_COLOR`
+not set: the system's to say; `colour` is a flag); each file's path as a
+problem shows it (`Path::strip_prefix` of the current folder, else the
+whole path, written as the system writes paths, from the project's
+canonical paths) and as the report names it (`selfhost::relative`);
+writing to standard output and error, and the exit codes. Not printing,
+and so not moved: `check_json::sort` and `selfhost::diagnostics` (the
+problems as `Diagnostic`s for `prom lsp`, the playground's markers and the
+library), `check_json::diagnostic_json` (the problems found loading a
+project, given to the checker), and the places of the problems of `prom
+tokens` and `prom ast`, which are `Diagnostic`s with spans, turned into
+lines and columns with `SourceFile::line_col` for `problems_text`. `cannot
+run: N error(s); fix them first` stays a message of the command beside its
+others (`stopped:`, `error:`), its count the one `check_text` gives. Nothing
+needs UTF-16 or the width of a character on a screen: the layout counts
+characters, as it did. `check_json::write_document` is kept for the tests
+and the library, and writes with `json_text`.
+
+**Its own part.** `output.prom` is one of `linking::TOOLS` (§6.70): its 10
+flows are linked in a part of their own, which `prom check` reads each
+time and `run` and `test` only to print errors. Measured both ways: in the
+first part, `test examples/shop` ran 0.10 M more instructions at its start
+(the part's flows made ready with the program), while `check` cost the
+same either way. `linking::PLAYGROUND_LEFT_OUT` no longer is `TOOLS`: the
+playground keeps `output.prom`.
+
+**The playground prints with it.** The browser playground printed the
+problems with `diag::render` and wrote its own summary; its Check, and
+what Test and a run show of a file with errors, are now `check_text`'s
+(`output.check_text` is among `linking::PLAYGROUND_ROOTS`), the file's
+folder shown as `.`, so there is one source of what `prom check` prints.
+Its module carries the typed program of the 6 flows that needs (23 KB
+before compression).
+
+**Tested.** The goldens of `tests/fixtures/golden/` unchanged (the
+`check`, `run`, `test` and `build` runs of `cli/`, the checker's
+documents); the cases of the new file (its tokens, tree, check and
+formatting, in `index.txt`, `lexer.txt`, `parser.txt`, `trees.txt`,
+`fmt-*.txt`) and the checks of the targets in `selfhost/` (whose report
+lists the project's modules), in `checker.txt`, were written by main's
+code with `selfhost/output.prom` added to its `selfhost/`. Against main's
+binary, byte for byte and with the same exit code (paths made the same):
+every `.prom` file and every folder holding one of the examples, the test
+fixtures (`errors/` included) and `selfhost/` (`samples/` included), of
+v0.9.0, v0.12.0 and v0.15.0, and of twelve made for the corners (a file
+that cannot be read, `prom.toml` that is not TOML or not right, a file
+name that is not a module path, `\r\n` and lone `\r`, tabs, control
+characters, quotes and backslashes in messages, a file ending inside a
+text): `check` and `check --json` with colors and without (standard error
+a terminal or not), from the folder above and from another one (paths
+shown whole), `tokens`, `ast`, `run --offline` and `test --offline` with
+colors and without, and `build` of each that has errors: 9,422 commands
+over 563 files and 137 folders, every one the same. Then 2,000 copies of
+the files of the examples, fixtures, `selfhost/` and v0.15.0's examples
+broken at random (cut, fragments of prom put in, characters such as tabs,
+`\r\n`, control characters, quotes and letters beyond ASCII), each in its
+folder: 47,675 commands, the same. The browser playground's module of
+main and of this change in Node 24 (the colors, Check, Test, the flows and
+a run of the first flow of 176 files): 880 answers, the same.
+`scripts/refresh-seed.sh --check`, `scripts/wasm-vm.sh`,
+`scripts/native-smoke.sh`, `scripts/temp-check.sh --workspace`, clippy in
+the four settings of the CI, `prom fmt --check selfhost/output.prom` and
+`prom check selfhost` pass.
+
+**Measured** on an Apple M1 Max shared with other work (load 7 to 11),
+release binaries of main and of this change, alternated at random, 40
+rounds (`ab.py`, outputs compared with paths made the same: the same
+everywhere): the time of the process, best / 10th percentile / median in
+ms, and its processor time (10th percentile / median, ms); and the
+instructions it retired, the fewest / 25th percentile / median of 30
+(millions, `/usr/bin/time -l`). `some` is a file of 20 flows with 40
+errors, `many` one of 500 flows with 1,000:
+
+| | main | PROM-153 |
+|---|---|---|
+| `--version` | 3.64 / 3.79 / 4.08, 2.39 / 2.53; 20.11 / 20.19 / 20.22 | 3.71 / 3.81 / 4.15, 2.40 / 2.56; 20.11 / 20.19 / 20.21 |
+| `check` of a two-line file with errors | 4.04 / 4.53 / 4.86, 3.67 / 3.83; 25.71 / 25.91 / 25.98 | 4.24 / 4.48 / 4.85, 3.52 / 3.84; 25.73 / 25.92 / 26.00 |
+| `check examples/shop` | 4.38 / 4.60 / 4.94, 3.62 / 3.96; 26.39 / 26.76 / 26.81 | 4.41 / 4.47 / 4.86, 3.51 / 3.94; 26.41 / 26.64 / 26.76 |
+| `check examples/support` | 4.59 / 4.76 / 5.12, 3.91 / 4.26; 28.20 / 28.45 / 28.57 | 4.30 / 4.63 / 5.06, 3.69 / 4.13; 28.22 / 28.37 / 28.55 |
+| `check --json examples/shop` | 4.51 / 4.61 / 5.05, 3.76 / 4.06; 26.56 / 26.80 / 26.91 | 4.26 / 4.61 / 5.04, 3.62 / 4.04; 26.60 / 26.81 / 26.85 |
+| `test examples/shop --offline` | 4.96 / 5.08 / 5.55, 4.60 / 4.81; 30.49 / 30.68 / 30.78 | 4.93 / 5.10 / 5.44, 4.38 / 4.75; 30.26 / 30.42 / 30.48 |
+| `run examples/reply --offline` | 4.45 / 4.63 / 5.01, 3.86 / 4.21; 27.12 / 27.36 / 27.51 | 4.39 / 4.52 / 5.05, 3.71 / 4.16; 27.02 / 27.32 / 27.43 |
+| `check selfhost` | 29.47 / 29.69 / 30.12, 34.79 / 35.15 | 28.85 / 29.35 / 29.86, 34.46 / 34.85 |
+| `check some` | 4.24 / 4.69 / 5.13, 3.90 / 4.18; 28.02 / 28.32 / 28.51 | 4.55 / 4.73 / 5.05, 3.70 / 4.09; 27.56 / 27.78 / 27.85 |
+| `check many` | 12.47 / 12.63 / 13.12, 11.69 / 11.92; 137.82 / 138.46 / 138.57 | 10.89 / 10.98 / 11.41, 9.98 / 10.26; 117.58 / 117.78 / 117.85 |
+| `check --json many` | 12.85 / 13.06 / 13.37, 11.82 / 12.13; 149.77 / 150.23 / 150.33 | 10.73 / 10.81 / 11.15, 9.55 / 10.02; 112.83 / 113.21 / 113.33 |
+| `run many.prom --offline` | 12.82 / 13.23 / 13.63, 12.43 / 12.92; 148.85 / 149.49 / 149.66 | 12.51 / 12.66 / 13.09, 12.04 / 12.42; 147.45 / 147.78 / 147.92 |
+
+A clean check is where it was, within the noise of the time and of the
+instructions (0.1 M, 0.4%): the part of `output.prom` read and its flows
+entered cost about what turning the report into JSON and printing it in
+Rust did. A check with many errors is 13% faster, its `--json` 17%, and a
+run that stops on them 4%: the problems are written at once, the report
+never crosses into Rust, and it is never turned into JSON values.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 11,004,664 →
+11,087,224 bytes (+0.75%): the machine code and typed program of
+`output.prom`'s 10 flows (the image 795,904 → 821,400 bytes, the text
+7,853,684 → 7,889,012), less the Rust they replace. The seed: 2,604,760 →
+2,679,817 bytes, and `scripts/refresh-seed.sh --check` reaches the fixed
+point. The browser playground's module (`wasm-opt -Oz`): 2,416,781 →
+2,440,386 bytes, gzip -9 953,782 → 961,761, brotli -q 11 732,024 →
+737,891 (+0.80%): the typed program of the 6 flows its Check runs (23 KB
+before compression); its Rust is 950 bytes smaller (its code section
+1,297,717 → 1,296,770). That is more than the noise of a change that adds
+nothing (a few hundred bytes): the price of one source of what `prom
+check` prints. Keeping a copy of the Rust layout in the playground instead
+would keep its size where it was.
+
+**Version.** The selfhost sources changed (a new module), so the key of
+what `.prom-cache/selfhost/` keeps changed with their hash; no format
+changed.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -13416,3 +13588,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | M10 T1 | `prom fmt` written in prom | `selfhost/fmt.prom` (both passes, the levels of the phrases, the notes, and a check of what `ast_read` could read back) replaces the rewriting of `src/fmt.rs` and `src/words.rs`; `src/fmt.rs` keeps the files, the threads and the types of the project, asking lowering's types (`Refine`) only where the checker said `unknown` (`phrased_with`); deep chains walked in loops (§6.65) | T61, T62 | `tests/fmt.rs` and the goldens, the new file's cases written by v0.17.0's code; 2,559 runs against v0.17.0 on the repository and three tags; 60,000 broken files and 4,800 projects at random | `prom fmt --check selfhost` and `examples` faster (measured, §6.65) |
 | M10 T2 | `prom lsp`'s answers written in prom | `selfhost/lsp.prom` (go to definition, hover, symbols, completion, the types as far as the tree tells, and the places of names from the parser's tokens as `ast_read` measured them) replaces `src/lsp/analysis.rs`; `src/lsp/` keeps the protocol and positions; the runs keep what they are given among the crossings (`Runtime::keep_given`), and what does not change between checks is worked out once a check (`prepared_of`); the playground leaves `fmt.prom` and `lsp.prom` out (§6.68) | M10 T1 | the LSP goldens unchanged, the new file's cases written by main's code; 4,505,814 answers against main on the repository and three tags, 399,306 on 1,200 broken files: the same | hover and definition 2 to 9 times faster, completion and symbols faster on large files and the same on small ones, a check after an edit 23% faster on `selfhost/` (measured, §6.68) |
 | M10 T3 | `--estimate` written in prom | `selfhost/estimate.prom` (the questions reachable from a flow by the checker's calls, their models, documents and values, the schema of their answers written as a run sends it, the smallest answers, the tokens and the totals per model with the providers' prices) replaces `src/estimate.rs`; Rust keeps the documents, the values given (JSON) written as a run sends them, the price tables and the printing; the playground leaves `estimate.prom` out (§6.69) | M10 T2 | the `--estimate` goldens unchanged, the new file's cases written by main's code; the schema of 96 questions the one a run sends; 56,855 runs against main on the repository and three tags, 78,012 on 2,144 broken files: the same | the same within the noise; `test --estimate` with no test that asks 2.6 times faster (measured, §6.69) |
+| M10 T4 | What `prom check` prints written in prom | `selfhost/output.prom` (the order of the problems, their places read as the Rust spans did, the layout of each with its colors, the summary and counts, the `--json` document) replaces `diag::render`, the printing of `src/cli/mod.rs`, `check_json::write_document` and the playground's copy; `prom check` prints in the run that checks (`output.check_shown`); Rust keeps the colors asked for, the paths shown and the writing; `output.prom` is linked in a part of its own (§6.71) | M10 T3 | the goldens unchanged, the new file's cases written by main's code; 9,422 commands against main on the repository, three tags and twelve corner cases, 47,675 on 2,000 broken files, 880 answers of the playground: the same | a clean check the same within the noise, one with many errors 13% faster (17% with `--json`); the playground's module +0.80% brotli (measured, §6.71) |

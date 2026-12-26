@@ -215,7 +215,8 @@ pub fn analysis_of(
 ) -> Result<Analysis, String> {
     let root = project.root.display().to_string();
     let mut checked = || {
-        let (doc, reads) = session.check_reading(&project, earlier, &root, true)?;
+        let (report, reads) = session.check_reading(&project, earlier, &root, true)?;
+        let doc = report.to_json();
         let workspace = answers::workspace(&project, &reads)?;
         Ok::<_, String>((doc, reads, workspace))
     };

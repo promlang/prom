@@ -1,0 +1,564 @@
+# What `prom check` prints, written in prom: each problem the checker
+# found, in the layout compilers use (the file and place, the line, a row
+# of `^` under the range, its label and notes), the summary of the modules
+# and their flows, and the counts; or, with `--json`, the checker's report
+# as one JSON document (spec/diagnostics.md).
+#
+#     error[E0301]: match on `Category` is missing variant `other`
+#       --> examples/support/support.prom:31:5
+#        |
+#     31 |     match classify:
+#        |     ^^^^^ add an arm for `other` or `_`
+#
+# The problems are shown in the order of the files as the project loaded
+# them (prom.toml first, then the modules by path), each by place, code,
+# where it ends and message, a problem in no file last, and the same
+# problem found twice once. `prom run`, `test`, `build`, `serve` and
+# `replay` show a project's problems the same way when it has errors, and
+# `prom tokens` and `prom ast` the problems of one file, in the order they
+# were found.
+#
+# Colors are terminal escapes, asked for with `colour`. Rust says whether
+# the terminal wants them (src/cli/mod.rs), gives each file's path as it is
+# shown, relative to the folder prom runs in, as the system writes paths
+# (src/output.rs), and writes the texts out; the browser playground shows
+# the same texts.
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what it is given -----
+
+# A file of the project, as the problems in it are shown.
+shown_file has:
+    file: text     "the file as the report names it: from the project's folder, with `/`"
+    path: text     "the file as a problem shows it: from the folder prom runs in, when it is inside it"
+    source: text   "the file's text; empty when no problem is in it"
+
+# What `prom check` prints of a report.
+printed has:
+    problems: text   "each problem, then an empty line: what goes to standard error"
+    summary: text    "the project, its modules and their flows, then the counts: what goes to standard output"
+    errors: integer
+    warnings: integer
+
+# A problem, its place in its file worked out: the place where it starts
+# and the one just after where it ends, each one the file has, as lines and
+# columns from 1 (columns in characters), and the text of the line it
+# starts on. `at` is the file's place among the files, from 1; 0 for a
+# problem in no file.
+placed has:
+    problem: checker.diagnostic
+    at: integer
+    line: integer
+    col: integer
+    end_line: integer
+    end_col: integer
+    text: text   "without the line's end"
+
+# A line and a column in a file.
+spot has:
+    line: integer
+    col: integer
+
+
+# What `check_shown` gives: what `prom check` prints, and what
+# `checker.check_sources` gave but its report.
+shown_check has:
+    printed: printed
+    reads: list of parser.file_read
+    typing: checker.typing, optional
+    held: list of checker.source_module
+
+
+# ----- prom check -----
+
+# `prom check`: the project checked (`checker.check_sources`, given the
+# same), and what it prints of the report, in one run: with `json`, the
+# document of `prom check --json` as `summary`. The text of each file of
+# `files` that is a module of the project is its text among `sources`.
+flow check_shown project as checker.project and sources as list of checker.source_file and give_reads as yes/no and hold as yes/no and files as list of shown_file and colour as yes/no and json as yes/no, gives shown_check:
+    set checked to run checker.check_sources with project: project, sources: sources, give_reads: give_reads, hold: hold
+    set report to report of checked
+    set printed to printed { problems: "", summary: "", errors: errors of report, warnings: warnings of report }
+    if json:
+        set text to run json_text with report: report
+        set printed to printed with summary: text
+    else:
+        set all to files
+        if count of diagnostics of report is more than 0:
+            set text_of to table of text
+            for each f in sources:
+                set text_of[file of f] to source of f
+            set all to an empty list
+            for each f in files:
+                add f with source: text_of[file of f] otherwise source of f to all
+        set printed to run check_text with report: report, files: all, colour: colour, failed: ""
+    finish with shown_check:
+        printed: printed
+        reads: reads of checked
+        typing: typing of checked
+        held: held of checked
+
+
+# What `prom check` prints of `report`, the checker's report on a project
+# whose files are `files`, in the order the project loaded them. `failed`
+# is why the checker gave no report, when it gave none (the browser
+# playground shows it first and counts it as an error); otherwise empty.
+flow check_text report as checker.report and files as list of shown_file and colour as yes/no and failed as text, gives printed:
+    set placed to an empty list
+    if count of diagnostics of report is more than 0:
+        set placed to run in_order with diagnostics: diagnostics of report, files: files
+    set parts to an empty list
+    set errors to 0
+    set warnings to 0
+    if failed is not "":
+        set error to "error:"
+        if colour:
+            set error to "\u{1b}[1;31merror:\u{1b}[0m"
+        add error + " the checker written in prom failed: " + failed + "\n\n" to parts
+        set errors to 1
+    for each p in placed:
+        set shown to run shown_of with p: p, files: files, colour: colour
+        add shown + "\n" to parts
+        if severity of problem of p is "warning":
+            set warnings to warnings + 1
+        else:
+            set errors to errors + 1
+    set summary to run summary_of with report: report, errors: errors, warnings: warnings, colour: colour
+    finish with printed:
+        problems: parts joined with ""
+        summary: summary
+        errors: errors
+        warnings: warnings
+
+# The project, each module it reports on and their flows, then the counts.
+flow summary_of report as checker.report and errors as integer and warnings as integer and colour as yes/no, gives text:
+    set config to "no prom.toml, built-in models"
+    if has_config of report:
+        set config to "prom.toml"
+    set project to "project " + root of report + " (" + config + ")"
+    if colour:
+        set project to "\u{1b}[2m" + project + "\u{1b}[0m"
+    set lines to [project]
+    # A flow's name takes 12 characters at least, its kind 6.
+    set spaces to "            "
+    for each m in modules of report:
+        add name of m to lines
+        for each f in flows of m:
+            set kind to "fixed "
+            if uses_ai of f:
+                set kind to "ai    "
+            set name to name of f
+            set size to length of name
+            if size is less than 12:
+                set name to name + characters 1 to 12 - size of spaces
+            set line to "  flow " + name + " " + kind
+            if count of steps of f is more than 0:
+                set line to line + " asks: " + (steps of f joined with ", ")
+            if tests of f is more than 0:
+                set line to line + "  tests: " + tests of f as text + " (" + offline_tests of f as text + " offline)"
+            add line to lines
+    set label to "ok:"
+    if errors is more than 0:
+        set label to "failed:"
+    if colour and errors is more than 0:
+        set label to "\u{1b}[1;31mfailed:\u{1b}[0m"
+    else if colour:
+        set label to "\u{1b}[1;32mok:\u{1b}[0m"
+    set error_count to errors as text + " errors"
+    if errors is 1:
+        set error_count to "1 error"
+    set warning_count to warnings as text + " warnings"
+    if warnings is 1:
+        set warning_count to "1 warning"
+    add label + " " + error_count + ", " + warning_count to lines
+    add "" to lines
+    finish with lines joined with "\n"
+
+
+# ----- the problems -----
+
+# The problems of a report, each placed in its file, in the order `prom
+# check` shows them: by file (in the order of `files`, a problem in no
+# file, or in a file `files` does not have, last), place, code, where it
+# ends and message; of two with the same file, place, code, end and
+# message, the first one.
+flow in_order diagnostics as list of checker.diagnostic and files as list of shown_file, gives list of placed:
+    set at_of to table of integer
+    set k to 0
+    for each f in files:
+        set k to k + 1
+        set at_of[file of f] to k
+    set lines_of to table of list of text
+    set kept to table of placed
+    set zeros to "000000000"
+    for each d in diagnostics:
+        set at to 0
+        if file of d is not missing:
+            set at to at_of[file of d otherwise ""] otherwise 0
+        set p to placed { problem: d, at: 0, line: 0, col: 0, end_line: 0, end_col: 0, text: "" }
+        set key to ""
+        if at is 0:
+            set key to "999999999000000000000000000" + code of d + "\u{1}000000000000000000" + message of d
+        else:
+            set name to file of d otherwise ""
+            if not (lines_of has name):
+                set source to source of item at of files
+                set lines_of[name] to source split by "\n"
+            set lines to lines_of[name] otherwise an empty list
+            set p to run placed_in with lines: lines, d: d, at: at
+            # Each number in 9 digits, so that the keys sort like them;
+            # the code between where it starts and where it ends (-1).
+            set key to ""
+            for each n in at, line of p, col of p, -1, end_line of p and end_col of p:
+                if n is -1:
+                    set key to key + code of d + "\u{1}"
+                else:
+                    set t to zeros + n as text
+                    set key to key + characters (length of t - 8) to (length of t) of t
+            set key to key + message of d
+        if not (kept has key):
+            set kept[key] to p
+    set out to an empty list
+    for each key in keys of kept:
+        set found to kept[key]
+        if found is not missing:
+            add found to out
+    finish with out
+
+# Problem `d` placed in its file, whose text is `lines`, the file `at` of
+# the files. Its places are the ones the file has that its lines and
+# columns stand for: a column past the end of its line goes on into the
+# lines after it (the end of a line is one character), a line or a column
+# below 1 is 1, and a place past the end of the text is the end of the
+# text. A range that would end before it starts ends where it starts.
+flow placed_in lines as list of text and d as checker.diagnostic and at as integer, gives placed:
+    set total to count of lines
+    set start to spot { line: 0, col: 0 }
+    set end to start
+    for each which from 1 to 2:
+        set row to line of d otherwise 1
+        set skip to (col of d otherwise 1) - 1
+        if which is 2:
+            set row to end_line of d otherwise 1
+            set skip to (end_col of d otherwise 1) - 1
+        if row is less than 1:
+            set row to 1
+        if skip is less than 0:
+            set skip to 0
+        set found to spot { line: 0, col: 0 }
+        if row is more than total:
+            set found to spot { line: total, col: length of item total of lines + 1 }
+        repeat while line of found is 0:
+            set size to length of item row of lines
+            if skip is at most size:
+                set found to spot { line: row, col: skip + 1 }
+            else if row is total:
+                set found to spot { line: row, col: size + 1 }
+            else:
+                set skip to skip - size - 1
+                set row to row + 1
+        if which is 1:
+            set start to found
+        else:
+            set end to found
+    if line of end is less than line of start or (line of end is line of start and col of end is less than col of start):
+        set end to start
+    # The line's text, without the carriage returns at its end.
+    set start_line to line of start
+    set text to item start_line of lines
+    repeat while text ends with "\r":
+        set text to characters 1 to (length of text - 1) of text
+    finish with placed { problem: d, at: at, line: line of start, col: col of start, end_line: line of end, end_col: col of end, text: text }
+
+# The problems of one file, `files` holding it alone, in the order given
+# (`prom tokens`, `prom ast`), each then an empty line.
+flow problems_text diagnostics as list of checker.diagnostic and files as list of shown_file and colour as yes/no, gives text:
+    set parts to an empty list
+    set lines to an empty list
+    if count of files is more than 0:
+        set lines to source of first of files split by "\n"
+    for each d in diagnostics:
+        set p to placed { problem: d, at: 0, line: 0, col: 0, end_line: 0, end_col: 0, text: "" }
+        if file of d is not missing and count of files is more than 0:
+            set p to run placed_in with lines: lines, d: d, at: 1
+        set shown to run shown_of with p: p, files: files, colour: colour
+        add shown + "\n" to parts
+    finish with parts joined with ""
+
+# One problem as `prom check` shows it.
+flow shown_of p as placed and files as list of shown_file and colour as yes/no, gives text:
+    set d to problem of p
+    if at of p is 0:
+        finish with "error[" + code of d + "]: " + message of d + "\n"
+    set at to at of p
+    set f to item at of files
+    set kind to "error"
+    if severity of d is "warning":
+        set kind to "warning"
+    # The terminal's colors (ANSI escapes): none without `colour`.
+    set hue to ""
+    set blue to ""
+    set bold to ""
+    set reset to ""
+    if colour:
+        set hue to "\u{1b}[1;31m"
+        if kind is "warning":
+            set hue to "\u{1b}[1;33m"
+        set blue to "\u{1b}[1;34m"
+        set bold to "\u{1b}[1m"
+        set reset to "\u{1b}[0m"
+    set line to line of p
+    set col to col of p
+    set number to line as text
+    set text to text of p
+    # The range is underlined to where it ends, or to the end of the line
+    # when it ends on another one.
+    set width to 0
+    if end_line of p is line:
+        set width to end_col of p - col
+    else:
+        set width to length of text - (col - 1)
+    if width is less than 1:
+        set width to 1
+    set spaces to "                                        "
+    set pad to characters 1 to (length of number) of spaces
+    set before to characters 1 to col - 1 of spaces
+    if col - 1 is more than 40:
+        set before to run repeated with t: " ", n: col - 1
+    set marks to characters 1 to width of "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+    if width is more than 40:
+        set marks to run repeated with t: "^", n: width
+    set under to before + marks
+    if label of d is not missing:
+        set under to under + " " + (label of d otherwise "")
+    set bar to " " + blue + "|" + reset
+    set margin to pad + bar
+    set out to hue + kind + "[" + code of d + "]" + reset + ": " + bold + message of d + reset, pad + blue + "-->" + reset + " " + path of f + ":" + number + ":" + col as text, margin, blue + number + reset + bar + " " + text and margin + " " + hue + under + reset
+    set note to pad + " " + blue + "=" + reset + " " + bold + "note" + reset + ": "
+    for each n in notes of d:
+        add note + n to out
+    add "" to out
+    finish with out joined with "\n"
+
+# `t` repeated `n` times; nothing when `n` is less than 1.
+flow repeated t as text and n as integer, gives text:
+    if n is less than 1:
+        finish with ""
+    set out to t
+    repeat while length of out * 2 is at most n * length of t:
+        set out to out + out
+    set rest to n * length of t - length of out
+    if rest is more than 0:
+        set out to out + characters 1 to rest of out
+    finish with out
+
+
+# ----- prom check --json -----
+
+# The report as `prom check --json` prints it (spec/diagnostics.md): the
+# keys of each object in the documented order, two spaces of indentation a
+# level, texts escaped as JSON escapes them, and a newline at the end.
+# `errors_elsewhere` is not printed.
+flow json_text report as checker.report, gives text:
+    # Whether a text of the report has a character JSON escapes: most
+    # reports have none, and their texts are written as they are.
+    set texts to [root of report]
+    for each d in diagnostics of report:
+        add code of d to texts
+        add message of d to texts
+        add file of d otherwise "" to texts
+        add label of d otherwise "" to texts
+        add severity of d to texts
+        for each n in notes of d:
+            add n to texts
+    for each m in modules of report:
+        add name of m to texts
+        add file of m to texts
+        for each f in flows of m:
+            add name of f to texts
+            for each s in steps of f:
+                add s to texts
+    set all to texts joined with ""
+    set plain to not (all contains "\"" or all contains "\\")
+    if plain:
+        for each k from 0 to 31:
+            if all contains character of k:
+                set plain to no
+    set q to "\""
+    set root to q + root of report + q
+    if not plain:
+        set root to run quoted with t: root of report
+    set has_config to "false"
+    if has_config of report:
+        set has_config to "true"
+    set out to "{", "  \"root\": " + root + ",", "  \"has_config\": " + has_config + ",", "  \"errors\": " + errors of report as text + "," and "  \"warnings\": " + warnings of report as text + ","
+    set total to count of diagnostics of report
+    if total is 0:
+        add "  \"diagnostics\": []," to out
+    else:
+        add "  \"diagnostics\": [" to out
+        set k to 0
+        for each d in diagnostics of report:
+            set k to k + 1
+            set severity to q + severity of d + q
+            set code to q + code of d + q
+            set message to q + message of d + q
+            set file to "null"
+            if file of d is not missing:
+                set file to q + (file of d otherwise "") + q
+            set label to "null"
+            if label of d is not missing:
+                set label to q + (label of d otherwise "") + q
+            if not plain:
+                set severity to run quoted with t: severity of d
+                set code to run quoted with t: code of d
+                set message to run quoted with t: message of d
+                if file of d is not missing:
+                    set file to run quoted with t: file of d otherwise ""
+                if label of d is not missing:
+                    set label to run quoted with t: label of d otherwise ""
+            set line to "null"
+            set col to "null"
+            set end_line to "null"
+            set end_col to "null"
+            if line of d is not missing:
+                set line to (line of d otherwise 0) as text
+            if col of d is not missing:
+                set col to (col of d otherwise 0) as text
+            if end_line of d is not missing:
+                set end_line to (end_line of d otherwise 0) as text
+            if end_col of d is not missing:
+                set end_col to (end_col of d otherwise 0) as text
+            add "    {" to out
+            add "      \"severity\": " + severity + "," to out
+            add "      \"code\": " + code + "," to out
+            add "      \"message\": " + message + "," to out
+            add "      \"file\": " + file + "," to out
+            add "      \"line\": " + line + "," to out
+            add "      \"col\": " + col + "," to out
+            add "      \"end_line\": " + end_line + "," to out
+            add "      \"end_col\": " + end_col + "," to out
+            add "      \"label\": " + label + "," to out
+            if count of notes of d is 0:
+                add "      \"notes\": []" to out
+            else:
+                add "      \"notes\": [" to out
+                set left to count of notes of d
+                for each n in notes of d:
+                    set left to left - 1
+                    set note to q + n + q
+                    if not plain:
+                        set note to run quoted with t: n
+                    if left is more than 0:
+                        add "        " + note + "," to out
+                    else:
+                        add "        " + note to out
+                add "      ]" to out
+            if k is less than total:
+                add "    }," to out
+            else:
+                add "    }" to out
+        add "  ]," to out
+    set total to count of modules of report
+    if total is 0:
+        add "  \"modules\": []" to out
+    else:
+        add "  \"modules\": [" to out
+        set k to 0
+        for each m in modules of report:
+            set k to k + 1
+            set name to q + name of m + q
+            set file to q + file of m + q
+            if not plain:
+                set name to run quoted with t: name of m
+                set file to run quoted with t: file of m
+            add "    {" to out
+            add "      \"name\": " + name + "," to out
+            add "      \"file\": " + file + "," to out
+            if count of flows of m is 0:
+                add "      \"flows\": []" to out
+            else:
+                add "      \"flows\": [" to out
+                set left to count of flows of m
+                for each f in flows of m:
+                    set left to left - 1
+                    set flow_name to q + name of f + q
+                    if not plain:
+                        set flow_name to run quoted with t: name of f
+                    set uses_ai to "false"
+                    if uses_ai of f:
+                        set uses_ai to "true"
+                    add "        {" to out
+                    add "          \"name\": " + flow_name + "," to out
+                    add "          \"uses_ai\": " + uses_ai + "," to out
+                    if count of steps of f is 0:
+                        add "          \"steps\": []," to out
+                    else:
+                        add "          \"steps\": [" to out
+                        set steps_left to count of steps of f
+                        for each step in steps of f:
+                            set steps_left to steps_left - 1
+                            set written to q + step + q
+                            if not plain:
+                                set written to run quoted with t: step
+                            if steps_left is more than 0:
+                                add "            " + written + "," to out
+                            else:
+                                add "            " + written to out
+                        add "          ]," to out
+                    add "          \"tests\": " + tests of f as text + "," to out
+                    add "          \"offline_tests\": " + offline_tests of f as text to out
+                    if left is more than 0:
+                        add "        }," to out
+                    else:
+                        add "        }" to out
+                add "      ]" to out
+            if k is less than total:
+                add "    }," to out
+            else:
+                add "    }" to out
+        add "  ]" to out
+    add "}" to out
+    add "" to out
+    finish with out joined with "\n"
+
+# A text in quotes, as JSON writes it (`serde_json`): `\"`, `\\`, `\n`,
+# `\t`, `\r`, `\b`, `\f`, and `\u00XX` for the other control characters.
+flow quoted t as text, gives text:
+    set escaped to t contains "\"" or t contains "\\"
+    if not escaped:
+        for each k from 0 to 31:
+            if t contains character of k:
+                set escaped to yes
+    if not escaped:
+        finish with "\"" + t + "\""
+    set hex to characters of "0123456789abcdef"
+    set parts to ["\""]
+    for each c in characters of t:
+        if c is "\"":
+            add "\\\"" to parts
+        else if c is "\\":
+            add "\\\\" to parts
+        else if c is "\n":
+            add "\\n" to parts
+        else if c is "\t":
+            add "\\t" to parts
+        else if c is "\r":
+            add "\\r" to parts
+        else if c is character of 8:
+            add "\\b" to parts
+        else if c is character of 12:
+            add "\\f" to parts
+        else:
+            set code to -1
+            for each k from 0 to 31:
+                if c is character of k:
+                    set code to k
+            if code is -1:
+                add c to parts
+            else:
+                add "\\u00" + item code div 16 + 1 of hex + item code mod 16 + 1 of hex to parts
+    add "\"" to parts
+    finish with parts joined with ""

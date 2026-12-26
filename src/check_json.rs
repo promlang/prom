@@ -1,11 +1,12 @@
 //! `prom check --json`: what the checker reports, as one JSON document.
 //!
 //! The checker written in prom (`selfhost/checker.prom`) makes the
-//! document; this writes it out in the documented order
-//! ([`write_document`]), sorts diagnostics as `prom check` prints them
-//! ([`sort`]), and gives a diagnostic found in Rust (loading the project) as
-//! the document shows it ([`diagnostic_json`]). The format is documented in
-//! `spec/diagnostics.md`; keep the two in sync.
+//! document, and `selfhost/output.prom` writes it out in the documented
+//! order ([`write_document`]); this sorts diagnostics as `prom check`
+//! prints them ([`sort`]), for `prom lsp` and the library's callers, and
+//! gives a diagnostic found in Rust (loading the project) as the document
+//! shows it ([`diagnostic_json`]). The format is documented in
+//! `spec/diagnostics.md`; keep the three in sync.
 //!
 //! The document has the diagnostics `prom check` prints, sorted by file,
 //! position and code, and the project summary: modules, their flows, the
@@ -105,89 +106,13 @@ pub fn diagnostic_json(p: &Project, d: &Diagnostic) -> serde_json::Value {
     serde_json::from_str(&out).expect("a diagnostic is valid JSON")
 }
 
-/// The keys of the objects of the document, in the order the
-/// document has them for each kind of object (`spec/diagnostics.md`):
-/// the document, a diagnostic, a module (`name`, `file`, `flows`) and a flow.
-const KEY_ORDER: &[&str] = &[
-    "root",
-    "has_config",
-    "errors",
-    "warnings",
-    "diagnostics",
-    "modules",
-    "severity",
-    "code",
-    "message",
-    "name",
-    "file",
-    "line",
-    "col",
-    "end_line",
-    "end_col",
-    "label",
-    "notes",
-    "flows",
-    "uses_ai",
-    "steps",
-    "tests",
-    "offline_tests",
-];
-
 /// A document given as a JSON value (the one the checker written in prom
-/// gives), written as `prom check --json` writes one: the keys of each object
-/// in the documented order, pretty-printed with an indent of two spaces, and
-/// a final newline. A key the format does not have comes last, but for
-/// `errors_elsewhere`, which is not printed: how many errors the modules
-/// not reported on have, for `prom run` (spec/typed.md §6.64).
+/// gives), written as `prom check --json` writes one, by
+/// `selfhost/output.prom` ([`crate::output::json_text`]): the keys of each
+/// object in the documented order, pretty-printed with an indent of two
+/// spaces, and a final newline; `errors_elsewhere` is not printed.
 pub fn write_document(doc: &serde_json::Value) -> String {
-    let mut out = String::new();
-    let mut doc = doc.clone();
-    if let Some(fields) = doc.as_object_mut() {
-        fields.remove("errors_elsewhere");
-    }
-    write_value(&doc, &mut out, 0);
-    out.push('\n');
-    out
-}
-
-fn write_value(v: &serde_json::Value, out: &mut String, depth: usize) {
-    use serde_json::Value as V;
-    let newline = |out: &mut String, depth: usize| {
-        out.push('\n');
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-    };
-    match v {
-        V::Array(items) if !items.is_empty() => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                newline(out, depth + 1);
-                write_value(item, out, depth + 1);
-            }
-            newline(out, depth);
-            out.push(']');
-        }
-        V::Object(fields) if !fields.is_empty() => {
-            let rank = |k: &str| KEY_ORDER.iter().position(|o| *o == k).unwrap_or(usize::MAX);
-            let mut keys: Vec<&String> = fields.keys().collect();
-            keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
-            out.push('{');
-            for (i, k) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                newline(out, depth + 1);
-                out.push_str(&V::String(k.clone()).to_string());
-                out.push_str(": ");
-                write_value(&fields[k], out, depth + 1);
-            }
-            newline(out, depth);
-            out.push('}');
-        }
-        other => out.push_str(&other.to_string()),
-    }
+    let report = crate::value::Value::from_json(doc);
+    crate::output::json_text(report)
+        .unwrap_or_else(|e| panic!("output.json_text failed on a document of the checker: {e}"))
 }

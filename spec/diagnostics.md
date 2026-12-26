@@ -15,8 +15,8 @@ Editors and other tools can read it too.
 This document describes what the checker does today: the checker written
 in prom (`selfhost/checker.prom`), as the Rust checker (`src/check.rs`,
 removed after prom 0.16, spec/typed.md §6.62) did before it; the loading of
-a project in `src/project.rs`, printing in `src/check_json.rs`. When it
-changes, this file changes with it.
+a project in `src/project.rs`, printing in `selfhost/output.prom`
+(spec/typed.md §6.71). When it changes, this file changes with it.
 
 ## 1. Output
 
