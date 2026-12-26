@@ -65,10 +65,11 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 13] = [
+pub(crate) const PATHS: [&str; 14] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
+    "dump.prom",
     "estimate.prom",
     "fmt.prom",
     "lexer.prom",
@@ -92,6 +93,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("prom.toml", CONFIG_TEXT),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
     ("checker.prom", include_str!("../selfhost/checker.prom")),
+    ("dump.prom", include_str!("../selfhost/dump.prom")),
     ("estimate.prom", include_str!("../selfhost/estimate.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
@@ -211,6 +213,9 @@ pub struct Selfhost {
     /// What `prom check` prints (`selfhost/output.prom`): `None` in the
     /// programs of a seed made before it was written.
     pub output: Option<usize>,
+    /// What `prom tokens` and `prom ast` print (`selfhost/dump.prom`):
+    /// `None` in the programs of a seed made before it was written.
+    pub dump: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -560,6 +565,7 @@ fn load_selfhost() -> Selfhost {
     let lsp = Some(at("/lsp"));
     let estimate = Some(at("/estimate"));
     let output = Some(at("/output"));
+    let dump = Some(at("/dump"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -582,6 +588,7 @@ fn load_selfhost() -> Selfhost {
         lsp,
         estimate,
         output,
+        dump,
         names,
         problems,
     }
@@ -668,7 +675,7 @@ fn load_selfhost() -> Selfhost {
     // (`linking::PLAYGROUND_LEFT_OUT`).
     let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
     let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
-    let output = found("/output");
+    let (output, dump) = (found("/output"), found("/dump"));
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -679,6 +686,7 @@ fn load_selfhost() -> Selfhost {
         lsp,
         estimate,
         output,
+        dump,
         names: Some(i.names),
         problems,
     }
@@ -2218,6 +2226,17 @@ pub fn output_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, Strin
     }
 }
 
+/// Runs the flow `flow` of `selfhost/dump.prom` (what `prom tokens` and
+/// `prom ast` print, spec/typed.md §6.73) once, keeping nothing, on a
+/// thread with a large stack.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn dump_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .dump
+        .ok_or("the selfhost programs have no dump.prom")?;
+    on_large_stack(|| Session::once().run(m, flow, inputs))
+}
+
 /// The prom checker's types could not be read (never, but for a bug): a
 /// debug build says so and stops; a release build runs the prom checker
 /// again ([`types_again`]).
@@ -2493,7 +2512,8 @@ fn read_trees(p: &Project) -> Result<Trees, String> {
 }
 
 /// What the lexer written in prom gives for `source` (`lexer.lexed_of`):
-/// its `tokens` and its errors (`problems`). `prom tokens` prints it.
+/// its `tokens` and its errors (`problems`), run alone when `prom tokens`
+/// cannot run `dump.tokens_shown` (spec/typed.md §6.73).
 pub fn lexed(source: &str) -> Result<Value, String> {
     let inputs = vec![("source", Value::text(source))];
     #[cfg(target_arch = "wasm32")]
@@ -2504,7 +2524,8 @@ pub fn lexed(source: &str) -> Result<Value, String> {
 
 /// What the parser written in prom gives for `source` (`parser.read_of`),
 /// read once, kept nowhere: its `tokens`, its `tree` and its syntax errors
-/// (`problems`). `prom ast` prints it.
+/// (`problems`), run alone when `prom ast` cannot run `dump.ast_shown`
+/// (spec/typed.md §6.73).
 pub fn read_once(source: &str) -> Result<Value, String> {
     #[cfg(target_arch = "wasm32")]
     return run_once(
@@ -2942,6 +2963,7 @@ pub mod linking {
                 lsp: at("/lsp").ok(),
                 estimate: at("/estimate").ok(),
                 output: at("/output").ok(),
+                dump: at("/dump").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -3044,21 +3066,29 @@ pub mod linking {
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
-    /// answers and `--estimate`, which it never runs, and which none of
-    /// its flows uses (its project is checked without them when prom is
-    /// built). So their declarations, types and paths are not in its
-    /// module either (spec/typed.md §6.68, §6.69); `Selfhost::fmt`,
-    /// `Selfhost::lsp` and `Selfhost::estimate` are `None` there.
-    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
+    /// answers, `--estimate` and what `prom tokens` and `prom ast` print,
+    /// which it never runs, and which none of its flows uses (its project
+    /// is checked without them when prom is built). So their declarations,
+    /// types and paths are not in its module either (spec/typed.md §6.68,
+    /// §6.69, §6.73); `Selfhost::fmt`, `Selfhost::lsp`, `Selfhost::estimate`
+    /// and `Selfhost::dump` are `None` there.
+    pub const PLAYGROUND_LEFT_OUT: &[&str] =
+        &["dump.prom", "estimate.prom", "fmt.prom", "lsp.prom"];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
-    /// lsp`'s answers, `--estimate`, what `prom check` prints), not the
-    /// front end: a native `prom` links the flows only they run in parts of
+    /// lsp`'s answers, `--estimate`, what `prom check`, `prom tokens` and
+    /// `prom ast` print), not the front end: a native `prom` links the flows only they run in parts of
     /// their own, read the first time one of their flows is needed, so that
     /// a command pays nothing at its start for a tool it does not run
     /// (spec/typed.md §6.70). `prom check` reads `output.prom`'s part each
     /// time, `run` and `test` only to show a project's errors (§6.71).
-    pub const TOOLS: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom", "output.prom"];
+    pub const TOOLS: &[&str] = &[
+        "dump.prom",
+        "estimate.prom",
+        "fmt.prom",
+        "lsp.prom",
+        "output.prom",
+    ];
 
     /// Each of `roots` (module and flow name) as its module's number and
     /// its declaration's in `p`; an error naming the first that is not a

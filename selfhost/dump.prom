@@ -1,0 +1,1004 @@
+# What `prom tokens` and `prom ast` print, written in prom: the tokens of a
+# file as JSON Lines (spec/tokens.md) and its tree as JSON (spec/ast.md),
+# from what the lexer and the parser written in prom read of it, as they
+# read it.
+#
+#     {"kind":"keyword","text":"flow","line":1,"col":1}
+#
+#     {
+#       "kind": "file",
+#       "line": 1,
+#       ...
+#
+# A token is one line, its keys in the order `kind`, `text`, `line`,
+# `col`. The tree is one document, two spaces of indentation a level, the
+# keys of each node in the order spec/ast.md gives (`kind`, `line`, `col`,
+# `end_line`, `end_col`, then its own fields), an empty list as `[]`, a
+# part left out as `null`, and a newline at the end. Texts are written as
+# JSON escapes them (`output.quoted`), numbers as prom writes them (`1.0`,
+# `1e+16`), which is as JSON does.
+#
+# The tree is the parser's (`parser.read_of`), node for node. Where a node
+# starts and ends is where the Rust tree it was read back into had it until
+# prom 0.17 (src/ast_dump.rs): a line made of a value (`expression`) starts
+# and ends where the value does, and `set`, `add`, `set_entry`, `stop`,
+# `finish`, an input, a test's input, `pretend`, `expect stop`, `expect
+# result` and a `name: value` end where their value does.
+#
+# What is printed is made of pieces, added to a list in place and joined
+# once at the end, rather than of texts joined at each level.
+#
+# Rust reads the file and writes what these flows give, and the problems
+# found reading it as `prom check` shows them (output.prom,
+# `problems_text`).
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what it gives -----
+
+# What `prom tokens` or `prom ast` prints of a file, and the problems found
+# reading it, in the order they were found.
+shown has:
+    text: text   "what goes to standard output"
+    problems: list of lexer.problem
+
+# The characters that a text of a file may have and that JSON escapes. A
+# text of a token or of the tree is made of characters of the file (a
+# prompt adds the ends of its lines), but for those its escapes make:
+# `\"`, `\\`, `\n`, `\t`, `\r`, and with `\u{...}` any character. A text
+# that has none of them is written as it is, in quotes.
+escapes has:
+    looked_for: list of text
+
+
+# ----- prom tokens -----
+
+# `prom tokens`: the tokens of `source` as the lexer reads them, one JSON
+# object a line, and its errors.
+flow tokens_shown source as text, gives shown:
+    set lexed to run lexer.lexed_of
+    set text to run tokens_text with lexed: lexed, source: source
+    finish with shown { text: text, problems: problems of lexed }
+
+# The tokens of `lexed` (what `lexer.lexed_of` gives for `source`) as
+# `prom tokens` prints them: each a line, ending in a newline.
+flow tokens_text lexed as lexer.lexed and source as text, gives text:
+    set esc to run escapes_of with source: source
+    set out to an empty list
+    for each t in tokens of lexed:
+        add "{\"kind\":\"" to out
+        add kind of t to out
+        add "\",\"text\":" to out
+        set out to run string with out: out, t: text of t, esc: esc
+        add ",\"line\":" to out
+        add line of t as text to out
+        add ",\"col\":" to out
+        add col of t as text to out
+        add "}\n" to out
+    finish with out joined with ""
+
+
+# ----- prom ast -----
+
+# `prom ast`: the tree of `source` as the parser reads it, as one JSON
+# document, and the errors of the lexer and the parser.
+flow ast_shown source as text, gives shown:
+    set read to run parser.read_of
+    set text to run tree_text with read: read, source: source
+    finish with shown { text: text, problems: problems of read }
+
+# The tree of `read` (what `parser.read_of` gives for `source`) as `prom
+# ast` prints it. The file ends just after its last character.
+flow tree_text read as parser.file_read and source as text, gives text:
+    set esc to run escapes_of with source: source
+    set lines to source split by "\n"
+    set end_col to length of last of lines
+    set end_col to end_col + 1
+    set end_line to count of lines
+    set out to ["{\n  \"kind\": \"file\",\n  \"line\": 1,\n  \"col\": 1,\n  \"end_line\": "]
+    add end_line as text to out
+    add ",\n  \"end_col\": " to out
+    add end_col as text to out
+    add ",\n  \"declarations\": " to out
+    set declarations to declarations of tree of read
+    if count of declarations is 0:
+        add "[]" to out
+    else:
+        set sep to "[\n    "
+        for each d in declarations:
+            add sep to out
+            set out to run declaration_json with out: out, d: d, pad: "    ", esc: esc
+            set sep to ",\n    "
+        add "\n  ]" to out
+    add "\n}\n" to out
+    finish with out joined with ""
+
+
+# ----- texts -----
+
+# The characters JSON escapes that the texts of `source` may have
+# (`escapes`).
+flow escapes_of source as text, gives escapes:
+    set looked_for to ["\""]
+    set escaped to source contains "\\"
+    if escaped:
+        add "\\" to looked_for
+    set any to source contains "\\u"
+    for each k from 0 to 31:
+        set c to character of k
+        if any or source contains c:
+            add c to looked_for
+        else if escaped and k is one of 9, 10, 13:
+            add c to looked_for
+    finish with escapes { looked_for: looked_for }
+
+# A text in quotes, as JSON writes it.
+flow string out as list of text and t as text and esc as escapes, gives list of text:
+    set written to out
+    for each c in looked_for of esc:
+        if t contains c:
+            set quoted to run output.quoted
+            add quoted to written
+            finish with written
+    add "\"" to written
+    add t to written
+    add "\"" to written
+    finish with written
+
+# A text that may be left out: `null` when it is not `given`.
+flow optional_string out as list of text and t as text and given as yes/no and esc as escapes, gives list of text:
+    set written to out
+    if not given:
+        add "null" to written
+        finish with written
+    finish with run string with out: written, t: t, esc: esc
+
+flow yes_no out as list of text and b as yes/no, gives list of text:
+    set written to out
+    if b:
+        add "true" to written
+    else:
+        add "false" to written
+    finish with written
+
+# Texts as a list, its items two spaces in from `pad`, where the list is.
+flow texts_json out as list of text and texts as list of text and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of texts is 0:
+        add "[]" to written
+        finish with written
+    set inner to pad + "  "
+    set sep to "[\n" + inner
+    for each t in texts:
+        add sep to written
+        set written to run string with out: written, t: t, esc: esc
+        set sep to ",\n" + inner
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+
+# ----- nodes -----
+
+# The start of a node at `pad`: `{`, then its kind and where it starts and
+# ends. Its fields and its `}` follow.
+flow head out as list of text and kind as text and line as integer and col as integer and end_line as integer and end_col as integer and pad as text, gives list of text:
+    set written to out
+    set k to ",\n" + pad + "  \""
+    add "{\n" to written
+    add pad to written
+    add "  \"kind\": \"" to written
+    add kind to written
+    add "\"" to written
+    add k to written
+    add "line\": " to written
+    add line as text to written
+    add k to written
+    add "col\": " to written
+    add col as text to written
+    add k to written
+    add "end_line\": " to written
+    add end_line as text to written
+    add k to written
+    add "end_col\": " to written
+    add end_col as text to written
+    finish with written
+
+# The end of a node at `pad`.
+flow close out as list of text and pad as text, gives list of text:
+    set written to out
+    add "\n" to written
+    add pad to written
+    add "}" to written
+    finish with written
+
+# Whether a node that ends at `line`, `col` ends before one that ends at
+# `end_line`, `end_col`.
+flow ends_before line as integer and col as integer and end_line as integer and end_col as integer, gives yes/no:
+    finish with line is less than end_line or line is end_line and col is less than end_col
+
+
+# ----- declarations -----
+
+# A declaration at `pad`. `k` is what comes before the name of each of its
+# fields: the end of the field before and the indentation of the next.
+flow declaration_json out as list of text and d as checker.declaration and pad as text and esc as escapes, gives list of text:
+    set written to out
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    when d is "use":
+        set written to run head with out: written, kind: "use", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "path\": " to written
+        set written to run string with out: written, t: path of d, esc: esc
+        add k to written
+        add "alias\": " to written
+        set written to run optional_string with out: written, t: alias of d otherwise "", given: alias of d is not missing, esc: esc
+    when d is record_type:
+        set written to run head with out: written, kind: "record_type", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of d, esc: esc
+        add k to written
+        add "fields\": " to written
+        set written to run fields_json with out: written, fields: fields of d, pad: inner, esc: esc
+    when d is choice_type:
+        set written to run head with out: written, kind: "choice_type", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of d, esc: esc
+        add k to written
+        add "options\": " to written
+        if count of options of d is 0:
+            add "[]" to written
+        else:
+            set at to inner + "  "
+            set sep to "[\n" + at
+            for each o in options of d:
+                add sep to written
+                set written to run option_json with out: written, o: o, pad: at, esc: esc
+                set sep to ",\n" + at
+            add "\n" to written
+            add inner to written
+            add "]" to written
+    when d is "knowledge":
+        set written to run head with out: written, kind: "knowledge", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of d, esc: esc
+        add k to written
+        add "path\": " to written
+        set written to run string with out: written, t: path of d, esc: esc
+    when d is "flow":
+        set written to run head with out: written, kind: "flow", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of d, esc: esc
+        add k to written
+        add "inputs\": " to written
+        if count of inputs of d is 0:
+            add "[]" to written
+        else:
+            set at to inner + "  "
+            set sep to "[\n" + at
+            for each i in inputs of d:
+                add sep to written
+                set written to run input_json with out: written, i: i, pad: at, esc: esc
+                set sep to ",\n" + at
+            add "\n" to written
+            add inner to written
+            add "]" to written
+        add k to written
+        add "gives\": " to written
+        if gives of d is missing:
+            add "null" to written
+        else:
+            set nt to run no_type
+            set written to run type_json with out: written, t: gives of d otherwise nt, pad: inner, esc: esc
+        add k to written
+        add "gives_optional\": " to written
+        set written to run yes_no with out: written, b: gives_optional of d
+        add k to written
+        add "has_syntax_errors\": " to written
+        set written to run yes_no with out: written, b: has_syntax_errors of d
+        add k to written
+        add "body\": " to written
+        set written to run statements_json with out: written, body: body of d, pad: inner, esc: esc
+    when d is "test":
+        set written to run test_json with out: written, d: d, pad: pad, esc: esc
+    finish with run close with out: written, pad: pad
+
+# The fields of a record type or of an option, as a list at `pad`.
+flow fields_json out as list of text and fields as list of checker.field_decl and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of fields is 0:
+        add "[]" to written
+        finish with written
+    set at to pad + "  "
+    set within to at + "  "
+    set k to ",\n" + within + "\""
+    set sep to "[\n" + at
+    for each f in fields:
+        add sep to written
+        set written to run head with out: written, kind: "field_decl", line: line of f, col: col of f, end_line: end_line of f, end_col: end_col of f, pad: at
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of f, esc: esc
+        add k to written
+        add "type\": " to written
+        set written to run type_json with out: written, t: type of f, pad: within, esc: esc
+        add k to written
+        add "optional\": " to written
+        set written to run yes_no with out: written, b: optional of f
+        add k to written
+        add "description\": " to written
+        set written to run optional_string with out: written, t: description of f otherwise "", given: description of f is not missing, esc: esc
+        set written to run close with out: written, pad: at
+        set sep to ",\n" + at
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+flow option_json out as list of text and o as checker.option and pad as text and esc as escapes, gives list of text:
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    set written to run head with out: out, kind: "option", line: line of o, col: col of o, end_line: end_line of o, end_col: end_col of o, pad: pad
+    add k to written
+    add "name\": " to written
+    set written to run string with out: written, t: name of o, esc: esc
+    add k to written
+    add "description\": " to written
+    set written to run optional_string with out: written, t: description of o otherwise "", given: description of o is not missing, esc: esc
+    add k to written
+    add "fields\": " to written
+    if fields of o is missing:
+        add "null" to written
+    else:
+        set written to run fields_json with out: written, fields: fields of o otherwise an empty list, pad: inner, esc: esc
+    finish with run close with out: written, pad: pad
+
+# An input of a flow: it ends where its type does, or with its name.
+flow input_json out as list of text and i as checker.input and pad as text and esc as escapes, gives list of text:
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    set end_line to end_line of i
+    set end_col to end_col of i
+    set nt to run no_type
+    set t to type of i otherwise nt
+    if type of i is not missing:
+        set end_line to end_line of t
+        set end_col to end_col of t
+    set written to run head with out: out, kind: "input", line: line of i, col: col of i, end_line: end_line, end_col: end_col, pad: pad
+    add k to written
+    add "name\": " to written
+    set written to run string with out: written, t: name of i, esc: esc
+    add k to written
+    add "type\": " to written
+    if type of i is missing:
+        add "null" to written
+    else:
+        set written to run type_json with out: written, t: t, pad: inner, esc: esc
+    finish with run close with out: written, pad: pad
+
+# A test, but its `}`, which `declaration_json` writes.
+flow test_json out as list of text and d as checker.declaration and pad as text and esc as escapes, gives list of text:
+    set written to out
+    when d is "test":
+        set inner to pad + "  "
+        set at to inner + "  "
+        set within to at + "  "
+        set k to ",\n" + inner + "\""
+        set k_at to ",\n" + at + "\""
+        set k_in to ",\n" + within + "\""
+        set written to run head with out: written, kind: "test", line: line of d, col: col of d, end_line: end_line of d, end_col: end_col of d, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of d, esc: esc
+        add k to written
+        add "flow_name\": " to written
+        set written to run optional_string with out: written, t: flow_name of d otherwise "", given: flow_name of d is not missing, esc: esc
+        add k to written
+        add "inputs\": " to written
+        if count of inputs of d is 0:
+            add "[]" to written
+        else:
+            set sep to "[\n" + at
+            for each i in inputs of d:
+                set v to value of i
+                add sep to written
+                set written to run head with out: written, kind: "test_input", line: line of i, col: col of i, end_line: end_line of v, end_col: end_col of v, pad: at
+                add k_in to written
+                add "name\": " to written
+                set written to run string with out: written, t: name of i, esc: esc
+                add k_in to written
+                add "value\": " to written
+                set written to run value_json with out: written, e: v, pad: within, esc: esc
+                set written to run close with out: written, pad: at
+                set sep to ",\n" + at
+            add "\n" to written
+            add inner to written
+            add "]" to written
+        add k to written
+        add "pretends\": " to written
+        if count of pretends of d is 0:
+            add "[]" to written
+        else:
+            set sep to "[\n" + at
+            for each p in pretends of d:
+                set end_line to end_line of p
+                set end_col to end_col of p
+                if count of values of p is more than 0:
+                    set v to last of values of p
+                    set end_line to end_line of v
+                    set end_col to end_col of v
+                add sep to written
+                set written to run head with out: written, kind: "pretend", line: line of p, col: col of p, end_line: end_line, end_col: end_col, pad: at
+                add k_in to written
+                add "target\": " to written
+                set written to run string with out: written, t: target of p, esc: esc
+                add k_in to written
+                add "values\": " to written
+                set written to run values_json with out: written, values: values of p, pad: within, esc: esc
+                set written to run close with out: written, pad: at
+                set sep to ",\n" + at
+            add "\n" to written
+            add inner to written
+            add "]" to written
+        add k to written
+        add "expectation\": " to written
+        if expectation of d is missing:
+            add "null" to written
+        else:
+            set no_x to run no_expectation
+            set x to expectation of d otherwise no_x
+            when x is expect_steps:
+                set written to run head with out: written, kind: "expect_steps", line: line of x, col: col of x, end_line: end_line of x, end_col: end_col of x, pad: inner
+                add k_at to written
+                add "steps\": " to written
+                set written to run texts_json with out: written, texts: steps of x, pad: at, esc: esc
+            when x is expect_stop:
+                set m to message of x
+                set written to run head with out: written, kind: "expect_stop", line: line of x, col: col of x, end_line: end_line of m, end_col: end_col of m, pad: inner
+                add k_at to written
+                add "message\": " to written
+                set written to run value_json with out: written, e: m, pad: at, esc: esc
+            set written to run close with out: written, pad: inner
+        add k to written
+        add "result\": " to written
+        if result of d is missing:
+            add "null" to written
+        else:
+            set no_r to run no_result
+            set r to result of d otherwise no_r
+            set v to value of r
+            set written to run head with out: written, kind: "expect_result", line: line of r, col: col of r, end_line: end_line of v, end_col: end_col of v, pad: inner
+            add k_at to written
+            add "value\": " to written
+            set written to run value_json with out: written, e: v, pad: at, esc: esc
+            set written to run close with out: written, pad: inner
+    otherwise:
+        # Not a test: `declaration_json` writes the others.
+        set skipped to yes
+    finish with written
+
+flow no_type, gives checker.type_node:
+    finish with checker.type_node.yes_no_type { line: 0, col: 0, end_line: 0, end_col: 0 }
+
+flow no_expectation, gives checker.expectation:
+    finish with checker.expectation.expect_steps { line: 0, col: 0, end_line: 0, end_col: 0, steps: an empty list }
+
+flow no_result, gives checker.expect_result:
+    set v to run no_value
+    finish with checker.expect_result { kind: "expect_result", line: 0, col: 0, end_line: 0, end_col: 0, value: v }
+
+flow no_value, gives values.expr:
+    finish with values.expr.yes_no { line: 0, col: 0, end_line: 0, end_col: 0, value: no }
+
+
+# ----- types -----
+
+flow type_json out as list of text and t as checker.type_node and pad as text and esc as escapes, gives list of text:
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    set kind to "named_type"
+    when t is yes_no_type:
+        set kind to "yes_no_type"
+    when t is list_type:
+        set kind to "list_type"
+    when t is table_type:
+        set kind to "table_type"
+    when t is one_of_type:
+        set kind to "one_of_type"
+    otherwise:
+        set kind to "named_type"
+    set written to run head with out: out, kind: kind, line: line of t, col: col of t, end_line: end_line of t, end_col: end_col of t, pad: pad
+    when t is list_type:
+        add k to written
+        add "item\": " to written
+        set written to run type_json with out: written, t: item of t, pad: inner, esc: esc
+    when t is table_type:
+        add k to written
+        add "item\": " to written
+        set written to run type_json with out: written, t: item of t, pad: inner, esc: esc
+    when t is one_of_type:
+        add k to written
+        add "options\": " to written
+        set written to run texts_json with out: written, texts: options of t, pad: inner, esc: esc
+    when t is named_type:
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of t, esc: esc
+    otherwise:
+        # `yes/no`: no field of its own.
+        set k to ""
+    finish with run close with out: written, pad: pad
+
+
+# ----- statements -----
+
+# The statements of a body, as a list at `pad`.
+flow statements_json out as list of text and body as list of statements.statement and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of body is 0:
+        add "[]" to written
+        finish with written
+    set at to pad + "  "
+    set sep to "[\n" + at
+    for each s in body:
+        add sep to written
+        set written to run statement_json with out: written, s: s, pad: at, esc: esc
+        set sep to ",\n" + at
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+flow statement_json out as list of text and s as statements.statement and pad as text and esc as escapes, gives list of text:
+    set written to out
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    when s is "ask":
+        set written to run head with out: written, kind: "ask", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of s, esc: esc
+        add k to written
+        add "about\": " to written
+        if about of s is missing:
+            add "null" to written
+        else:
+            set written to run values_json with out: written, values: about of s otherwise an empty list, pad: inner, esc: esc
+        add k to written
+        add "answer\": " to written
+        set written to run type_json with out: written, t: answer of s, pad: inner, esc: esc
+        add k to written
+        add "using\": " to written
+        set written to run optional_string with out: written, t: using of s otherwise "", given: using of s is not missing, esc: esc
+        add k to written
+        add "with\": " to written
+        set written to run texts_json with out: written, texts: s.with, pad: inner, esc: esc
+        add k to written
+        add "prompt\": " to written
+        set written to run string with out: written, t: prompt of s, esc: esc
+    when s is "set":
+        set v to value of s
+        set written to run head with out: written, kind: "set", line: line of s, col: col of s, end_line: end_line of v, end_col: end_col of v, pad: pad
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of s, esc: esc
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: inner, esc: esc
+    when s is "add":
+        # `add to found:` and a block: the record comes last.
+        set v to value of s
+        set end_line to end_line of s
+        set end_col to end_col of s
+        set later to run ends_before with line: end_line, col: end_col, end_line: end_line of v, end_col: end_col of v
+        if later:
+            set end_line to end_line of v
+            set end_col to end_col of v
+        set written to run head with out: written, kind: "add", line: line of s, col: col of s, end_line: end_line, end_col: end_col, pad: pad
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: inner, esc: esc
+        add k to written
+        add "list\": " to written
+        set written to run string with out: written, t: list of s, esc: esc
+    when s is set_entry:
+        set v to value of s
+        set written to run head with out: written, kind: "set_entry", line: line of s, col: col of s, end_line: end_line of v, end_col: end_col of v, pad: pad
+        add k to written
+        add "table\": " to written
+        set written to run string with out: written, t: s.table, esc: esc
+        add k to written
+        add "key\": " to written
+        set written to run value_json with out: written, e: key of s, pad: inner, esc: esc
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: inner, esc: esc
+    when s is remove:
+        set written to run head with out: written, kind: "remove", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "key\": " to written
+        set written to run value_json with out: written, e: key of s, pad: inner, esc: esc
+        add k to written
+        add "table\": " to written
+        set written to run string with out: written, t: s.table, esc: esc
+    when s is "if":
+        set written to run head with out: written, kind: "if", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "condition\": " to written
+        set written to run value_json with out: written, e: condition of s, pad: inner, esc: esc
+        add k to written
+        add "body\": " to written
+        set written to run statements_json with out: written, body: body of s, pad: inner, esc: esc
+        add k to written
+        add "else_body\": " to written
+        if else_body of s is missing:
+            add "null" to written
+        else:
+            set written to run statements_json with out: written, body: else_body of s otherwise an empty list, pad: inner, esc: esc
+    when s is "when":
+        set written to run head with out: written, kind: "when", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "subject\": " to written
+        set written to run value_json with out: written, e: subject of s, pad: inner, esc: esc
+        add k to written
+        add "arms\": " to written
+        if count of arms of s is 0:
+            add "[]" to written
+        else:
+            set at to inner + "  "
+            set within to at + "  "
+            set k_in to ",\n" + within + "\""
+            set sep to "[\n" + at
+            for each a in arms of s:
+                add sep to written
+                set written to run head with out: written, kind: "when_arm", line: line of a, col: col of a, end_line: end_line of a, end_col: end_col of a, pad: at
+                add k_in to written
+                add "values\": " to written
+                set written to run values_json with out: written, values: values of a, pad: within, esc: esc
+                add k_in to written
+                add "body\": " to written
+                set written to run statements_json with out: written, body: body of a, pad: within, esc: esc
+                set written to run close with out: written, pad: at
+                set sep to ",\n" + at
+            add "\n" to written
+            add inner to written
+            add "]" to written
+        add k to written
+        add "otherwise_body\": " to written
+        if otherwise_body of s is missing:
+            add "null" to written
+        else:
+            set written to run statements_json with out: written, body: otherwise_body of s otherwise an empty list, pad: inner, esc: esc
+    when s is for_each:
+        set written to run head with out: written, kind: "for_each", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "variable\": " to written
+        set written to run string with out: written, t: variable of s, esc: esc
+        add k to written
+        add "in\": " to written
+        set written to run value_json with out: written, e: s.in, pad: inner, esc: esc
+        add k to written
+        add "body\": " to written
+        set written to run statements_json with out: written, body: body of s, pad: inner, esc: esc
+    when s is for_range:
+        set written to run head with out: written, kind: "for_range", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "variable\": " to written
+        set written to run string with out: written, t: variable of s, esc: esc
+        add k to written
+        add "from\": " to written
+        set written to run value_json with out: written, e: s.from, pad: inner, esc: esc
+        add k to written
+        add "to\": " to written
+        set written to run value_json with out: written, e: s.to, pad: inner, esc: esc
+        add k to written
+        add "body\": " to written
+        set written to run statements_json with out: written, body: body of s, pad: inner, esc: esc
+    when s is repeat_while:
+        set written to run head with out: written, kind: "repeat_while", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "condition\": " to written
+        set written to run value_json with out: written, e: condition of s, pad: inner, esc: esc
+        add k to written
+        add "body\": " to written
+        set written to run statements_json with out: written, body: body of s, pad: inner, esc: esc
+    when s is "finish":
+        if value of s is missing:
+            set written to run head with out: written, kind: "finish", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+            add k to written
+            add "value\": null" to written
+        else:
+            set nv to run no_value
+            set v to value of s otherwise nv
+            set written to run head with out: written, kind: "finish", line: line of s, col: col of s, end_line: end_line of v, end_col: end_col of v, pad: pad
+            add k to written
+            add "value\": " to written
+            set written to run value_json with out: written, e: v, pad: inner, esc: esc
+    when s is "stop":
+        set m to message of s
+        set written to run head with out: written, kind: "stop", line: line of s, col: col of s, end_line: end_line of m, end_col: end_col of m, pad: pad
+        add k to written
+        add "message\": " to written
+        set written to run value_json with out: written, e: m, pad: inner, esc: esc
+    when s is hand_over:
+        set written to run head with out: written, kind: "hand_over", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "target\": " to written
+        set written to run string with out: written, t: target of s, esc: esc
+        add k to written
+        add "arguments\": " to written
+        set written to run arguments_json with out: written, arguments: arguments of s, pad: inner, esc: esc
+    when s is "together":
+        set written to run head with out: written, kind: "together", line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s, pad: pad
+        add k to written
+        add "branches\": " to written
+        set written to run statements_json with out: written, body: branches of s, pad: inner, esc: esc
+    when s is expression:
+        set v to value of s
+        set written to run head with out: written, kind: "expression", line: line of v, col: col of v, end_line: end_line of v, end_col: end_col of v, pad: pad
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: inner, esc: esc
+    finish with run close with out: written, pad: pad
+
+
+# ----- values -----
+
+# Values as a list at `pad`.
+flow values_json out as list of text and values as list of values.expr and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of values is 0:
+        add "[]" to written
+        finish with written
+    set at to pad + "  "
+    set sep to "[\n" + at
+    for each v in values:
+        add sep to written
+        set written to run value_json with out: written, e: v, pad: at, esc: esc
+        set sep to ",\n" + at
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+# `name: value` after `run f with` or `hand over to f with` (`argument`):
+# each ends where its value does.
+flow arguments_json out as list of text and arguments as list of checker.argument and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of arguments is 0:
+        add "[]" to written
+        finish with written
+    set at to pad + "  "
+    set within to at + "  "
+    set k to ",\n" + within + "\""
+    set sep to "[\n" + at
+    for each a in arguments:
+        set v to value of a
+        add sep to written
+        set written to run head with out: written, kind: "argument", line: line of a, col: col of a, end_line: end_line of v, end_col: end_col of v, pad: at
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of a, esc: esc
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: within, esc: esc
+        set written to run close with out: written, pad: at
+        set sep to ",\n" + at
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+# `name: value` in a record written out or in a copy (`field_value`), as
+# `arguments_json` writes an argument.
+flow field_values_json out as list of text and fields as list of values.field_value and pad as text and esc as escapes, gives list of text:
+    set written to out
+    if count of fields is 0:
+        add "[]" to written
+        finish with written
+    set at to pad + "  "
+    set within to at + "  "
+    set k to ",\n" + within + "\""
+    set sep to "[\n" + at
+    for each f in fields:
+        set v to value of f
+        add sep to written
+        set written to run head with out: written, kind: "field_value", line: line of f, col: col of f, end_line: end_line of v, end_col: end_col of v, pad: at
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of f, esc: esc
+        add k to written
+        add "value\": " to written
+        set written to run value_json with out: written, e: v, pad: within, esc: esc
+        set written to run close with out: written, pad: at
+        set sep to ",\n" + at
+    add "\n" to written
+    add pad to written
+    add "]" to written
+    finish with written
+
+# A value at `pad`. A value whose first field is a value (`a + b`, `name of
+# x`, `item i of l`, a call, ...) is written down that first value in a
+# loop, and its other fields once that is written, innermost first: a long
+# chain (`1 + 1 + ...`) is as deep as it is long, which may be deeper than
+# flows may run each other.
+flow value_json out as list of text and e as values.expr and pad as text and esc as escapes, gives list of text:
+    set written to out
+    set spine to an empty list
+    set pads to an empty list
+    set x to e
+    set p to pad
+    set going to yes
+    repeat while going:
+        set inner to p + "  "
+        set kind to ""
+        set first to "value\": "
+        set op to ""
+        set next to x
+        when x is "field":
+            set kind to "field"
+            set next to value of x
+        when x is "index":
+            set kind to "index"
+            set next to value of x
+        when x is "call":
+            set kind to "call"
+            set first to "function\": "
+            set next to function of x
+        when x is "unary":
+            set kind to "unary"
+            set op to op of x
+            set next to value of x
+        when x is "binary":
+            set kind to "binary"
+            set first to "left\": "
+            set op to op of x
+            set next to left of x
+        when x is "one_of":
+            set kind to "one_of"
+            set next to value of x
+        when x is "has":
+            set kind to "has"
+            set next to value of x
+        when x is "update":
+            set kind to "update"
+            set next to value of x
+        otherwise:
+            set written to run leaf_json with out: written, e: x, pad: p, esc: esc
+            set going to no
+        if going:
+            set k to ",\n" + inner + "\""
+            set written to run head with out: written, kind: kind, line: line of x, col: col of x, end_line: end_line of x, end_col: end_col of x, pad: p
+            if op is not "":
+                add k to written
+                add "op\": " to written
+                set written to run string with out: written, t: op, esc: esc
+            add k to written
+            add first to written
+            add x to spine
+            add p to pads
+            set x to next
+            set p to inner
+    set n to count of spine
+    repeat while n is at least 1:
+        set x to item n of spine
+        set p to item n of pads
+        set inner to p + "  "
+        set k to ",\n" + inner + "\""
+        when x is "field":
+            add k to written
+            add "name\": " to written
+            set written to run string with out: written, t: name of x, esc: esc
+        when x is "index":
+            add k to written
+            add "index\": " to written
+            set written to run value_json with out: written, e: index of x, pad: inner, esc: esc
+        when x is "call":
+            add k to written
+            add "arguments\": " to written
+            set written to run values_json with out: written, values: arguments of x, pad: inner, esc: esc
+        when x is "binary":
+            add k to written
+            add "right\": " to written
+            set written to run value_json with out: written, e: right of x, pad: inner, esc: esc
+        when x is "one_of":
+            add k to written
+            add "items\": " to written
+            set written to run values_json with out: written, values: items of x, pad: inner, esc: esc
+            add k to written
+            add "negated\": " to written
+            set written to run yes_no with out: written, b: negated of x
+        when x is "has":
+            add k to written
+            add "key\": " to written
+            set written to run value_json with out: written, e: key of x, pad: inner, esc: esc
+        when x is "update":
+            add k to written
+            add "fields\": " to written
+            set written to run field_values_json with out: written, fields: fields of x, pad: inner, esc: esc
+        otherwise:
+            # `unary`: its value was its last field.
+            set k to ""
+        set written to run close with out: written, pad: p
+        set n to n - 1
+    finish with written
+
+# A value whose first field is not a value.
+flow leaf_json out as list of text and e as values.expr and pad as text and esc as escapes, gives list of text:
+    set inner to pad + "  "
+    set k to ",\n" + inner + "\""
+    set kind to "missing"
+    when e is "integer":
+        set kind to "integer"
+    when e is "number":
+        set kind to "number"
+    when e is "text":
+        set kind to "text"
+    when e is yes_no:
+        set kind to "yes_no"
+    when e is name:
+        set kind to "name"
+    when e is "run":
+        set kind to "run"
+    when e is "list":
+        set kind to "list"
+    when e is new_table:
+        set kind to "new_table"
+    when e is "record":
+        set kind to "record"
+    otherwise:
+        set kind to "missing"
+    set written to run head with out: out, kind: kind, line: line of e, col: col of e, end_line: end_line of e, end_col: end_col of e, pad: pad
+    when e is "integer":
+        add k to written
+        add "value\": " to written
+        add value of e as text to written
+    when e is "number":
+        add k to written
+        add "value\": " to written
+        add value of e as text to written
+    when e is "text":
+        add k to written
+        add "value\": " to written
+        set written to run string with out: written, t: value of e, esc: esc
+    when e is yes_no:
+        add k to written
+        add "value\": " to written
+        set written to run yes_no with out: written, b: value of e
+    when e is name:
+        add k to written
+        add "name\": " to written
+        set written to run string with out: written, t: name of e, esc: esc
+    when e is "run":
+        add k to written
+        add "target\": " to written
+        set written to run string with out: written, t: target of e, esc: esc
+        add k to written
+        add "arguments\": " to written
+        set written to run arguments_json with out: written, arguments: arguments of e, pad: inner, esc: esc
+    when e is "list":
+        add k to written
+        add "items\": " to written
+        set written to run values_json with out: written, values: items of e, pad: inner, esc: esc
+    when e is new_table:
+        add k to written
+        add "item\": " to written
+        set written to run type_json with out: written, t: item of e, pad: inner, esc: esc
+    when e is "record":
+        add k to written
+        add "type\": " to written
+        set written to run optional_string with out: written, t: type of e otherwise "", given: type of e is not missing, esc: esc
+        add k to written
+        add "fields\": " to written
+        set written to run field_values_json with out: written, fields: fields of e, pad: inner, esc: esc
+    otherwise:
+        # `missing`: no field of its own.
+        set k to ""
+    finish with run close with out: written, pad: pad

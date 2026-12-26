@@ -17,6 +17,7 @@ runtime kernel. This folder holds the parts written so far.
 | `lsp.prom` | `prom lsp`'s answers: go to definition, hover, the symbols of a file and completion, from the parser's tokens and trees of the project |
 | `estimate.prom` | `prom run --estimate` and `prom test --estimate`: the questions a run could ask, what each would send (its schema written as the runtime writes it), their tokens and the totals per model, from the parser's trees and the checker's calls |
 | `output.prom` | What `prom check` prints: each problem in the layout compilers use (its file and place, the line, `^` under the range, its label and notes, in terminal colors when asked), the summary of the modules and their flows, the counts, and the `--json` document; `prom run`, `test` and `build` show a project's errors with it, `prom tokens` and `ast` a file's, and so does the browser playground |
+| `dump.prom` | What `prom tokens` and `prom ast` print: the lexer's tokens as JSON Lines and the parser's tree as JSON, as they read a file |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -961,3 +962,25 @@ terminal wants colors (`stderr` is a terminal and `NO_COLOR` is not set),
 each file's path as a problem shows it (relative to the current folder
 when it is inside it, as the system writes paths), and writing the texts
 to standard error and output.
+
+## What `prom tokens` and `prom ast` print (M10)
+
+`dump.prom` prints the lexer's tokens (`prom tokens`, spec/tokens.md) and
+the parser's tree (`prom ast`, spec/ast.md), moved from Rust
+(`src/tokens.rs` and `src/ast_dump.rs`, spec/typed.md §6.73), with the
+same output byte for byte. `tokens_shown` and `ast_shown` read the file
+with `lexer.lexed_of` or `parser.read_of` and write what is printed in the
+same run, so neither the tokens nor the tree cross into Rust: each token a
+line with its keys in a fixed order, the tree with two spaces a level and
+each node's keys in the order of spec/ast.md. What is printed is made of
+pieces added to one list in place and joined once. A value whose first
+field is a value (`a + b`, `name of x`, a call) is written down that value
+in a loop rather than by a flow running itself, so a chain of any length is
+printed. A text is written in quotes as it is unless it has a character
+JSON escapes that the file can put in a text (`escapes_of`: a `"`, the
+control characters the file has, and `\`, `\n`, `\t`, `\r` or any of
+them when the file has escapes); then `output.quoted` writes it.
+
+Rust (`src/cli/mod.rs`) reads the file, writes the text to standard output
+and the problems with `output.problems_text`, and gives the exit code.
+

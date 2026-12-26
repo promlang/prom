@@ -13,7 +13,6 @@ pub(crate) mod test_temp {
 }
 
 pub mod ast;
-pub mod ast_dump;
 pub mod ast_read;
 pub mod cache;
 pub mod check_json;
@@ -36,7 +35,6 @@ pub mod selfhost;
 pub mod span;
 pub mod testing;
 pub mod token;
-pub mod tokens;
 pub mod trace;
 pub mod typed;
 pub mod types;

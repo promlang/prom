@@ -2,7 +2,6 @@
 //! executable made by `prom build` shares ([`built`]). The `prom` binary
 //! (`src/main.rs`) only calls [`main`].
 
-use crate::ast_dump;
 use crate::cache::ParseCache;
 use crate::cache::answers::{self, AnswerCache};
 use crate::diag::{Diagnostic, Severity};
@@ -13,7 +12,6 @@ use crate::provider::Providers;
 use crate::runtime::{Ai, Halt, Runtime};
 use crate::span::{FileId, SourceMap};
 use crate::testing::{self, Outcome};
-use crate::tokens;
 use crate::value::Value;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
@@ -893,62 +891,79 @@ fn print_with_problems(out: &str, diags: &[Diagnostic], sources: &SourceMap) -> 
 }
 
 /// Print the tokens of one file, one JSON object per line (spec/tokens.md),
-/// as the lexer written in prom reads them. Lexer problems go to stderr
-/// and make the exit code non-zero, but the tokens produced are still
-/// printed.
+/// as the lexer written in prom reads them and `selfhost/dump.prom` writes
+/// them. Lexer problems go to stderr and make the exit code non-zero, but
+/// the tokens produced are still printed.
 fn cmd_tokens(args: &[String]) -> ExitCode {
-    let (sources, id) = match one_file("tokens", args) {
-        Ok(x) => x,
-        Err(code) => return code,
-    };
-    let file = sources.get(id);
-    let lexed = match crate::selfhost::lexed(file.text()) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("prom tokens: the lexer written in prom failed: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let out = match tokens::json_lines_of(&lexed) {
-        Ok(out) => out,
-        Err(e) => {
-            eprintln!("prom tokens: the lexer written in prom gave {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let diags = crate::selfhost::problems(file, id, &lexed);
-    print_with_problems(&out, &diags, &sources)
+    dump_command("tokens", "lexer", args, crate::selfhost::lexed)
 }
 
 /// Print the parse tree of one file as JSON (spec/ast.md), as the parser
-/// written in prom reads it. Lexer and parser problems go to stderr and
-/// make the exit code non-zero, but the tree the parser recovered is still
-/// printed.
+/// written in prom reads it and `selfhost/dump.prom` writes it. Lexer and
+/// parser problems go to stderr and make the exit code non-zero, but the
+/// tree the parser recovered is still printed.
 fn cmd_ast(args: &[String]) -> ExitCode {
-    let (sources, id) = match one_file("ast", args) {
+    dump_command("ast", "parser", args, crate::selfhost::read_once)
+}
+
+/// `prom tokens` or `prom ast` (`cmd`) of one file: `dump.<cmd>_shown`
+/// reads it (with the prom lexer or parser, `reader`) and writes what is
+/// printed in one run. Should that run fail, the file is read on its own
+/// (`read`, the reader's run as the command made it before it was written
+/// in prom, which may go as deep as flows may run each other) and written
+/// after (`dump.tokens_text`, `dump.tree_text`): the reader's failure is
+/// the command's.
+fn dump_command(
+    cmd: &str,
+    reader: &str,
+    args: &[String],
+    read: fn(&str) -> Result<Value, String>,
+) -> ExitCode {
+    let (sources, id) = match one_file(cmd, args) {
         Ok(x) => x,
         Err(code) => return code,
     };
     let file = sources.get(id);
-    let printed = crate::selfhost::read_once(file.text()).and_then(|read| {
-        let field = |name: &str| match &read {
-            Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
-            _ => Value::Missing,
-        };
-        let tokens = crate::ast_read::tokens(file, id, &field("tokens"))?;
-        let tree = crate::selfhost::tree_of(file, id, &read)?;
-        Ok((
-            ast_dump::json(file, &tokens, &tree),
-            crate::selfhost::problems(file, id, &read),
-        ))
-    });
-    match printed {
-        Ok((out, diags)) => print_with_problems(&out, &diags, &sources),
-        Err(e) => {
-            eprintln!("prom ast: the parser written in prom failed: {e}");
-            ExitCode::from(2)
+    let source = || Value::text(file.text());
+    let shown = crate::selfhost::dump_run(&format!("{cmd}_shown"), vec![("source", source())]);
+    let (text, problems) = match shown {
+        Ok(shown) => {
+            let text = match &shown {
+                Value::Record(r) => r.get("text").cloned().unwrap_or(Value::Missing),
+                _ => Value::Missing,
+            };
+            (text, shown)
         }
-    }
+        Err(_) => {
+            let read = match read(file.text()) {
+                Ok(read) => read,
+                Err(e) => {
+                    eprintln!("prom {cmd}: the {reader} written in prom failed: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let (flow, input) = match cmd {
+                "tokens" => ("tokens_text", "lexed"),
+                _ => ("tree_text", "read"),
+            };
+            let inputs = vec![(input, read.clone()), ("source", source())];
+            match crate::selfhost::dump_run(flow, inputs) {
+                Ok(text) => (text, read),
+                Err(e) => {
+                    eprintln!(
+                        "prom {cmd}: what the {reader} written in prom read could not be written: {e}"
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let Value::Text(text) = text else {
+        eprintln!("prom {cmd}: dump.prom gave no text");
+        return ExitCode::from(2);
+    };
+    let diags = crate::selfhost::problems(file, id, &problems);
+    print_with_problems(&text, &diags, &sources)
 }
 
 fn cmd_test(args: &[String]) -> ExitCode {

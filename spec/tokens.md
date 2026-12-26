@@ -1,7 +1,8 @@
 # Token dump format (`prom tokens`)
 
 `prom tokens <file.prom>` prints the tokens the lexer reads from one file: the
-lexer written in prom (`selfhost/lexer.prom`). The output of the Rust lexer
+lexer written in prom (`selfhost/lexer.prom`), printed by
+`selfhost/dump.prom` (spec/typed.md §6.73). The output of the Rust lexer
 (`src/lexer.rs`, removed after prom 0.16, spec/typed.md §6.62), when it was
 the reference, is kept for every `.prom` file of the repository in
 `tests/fixtures/golden/` (`tests/golden.rs`, spec/typed.md §6.60), and the

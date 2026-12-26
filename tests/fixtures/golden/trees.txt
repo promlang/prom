@@ -134,6 +134,7 @@ tests/fixtures/typed/own.prom	6a773b1744829aab7f9135586aaf6e20
 tests/fixtures/typed/tir.prom	6f06c7eab7bb16ea736ad57a996f213e
 selfhost/calls.prom	b0ca309800ee7af96d676135a3e6c240
 selfhost/checker.prom	2188fdd953d3e23d1b0f0b9d8d780931
+selfhost/dump.prom	29a5857b466bd8d02ededec6c5123fa7
 selfhost/estimate.prom	ec093d1f4779feda927de3410e9aa307
 selfhost/fmt.prom	4cc44ebac15213c2ab590d181084f168
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa

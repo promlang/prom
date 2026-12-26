@@ -94,16 +94,10 @@ pub fn spanned(source: &SourceFile, tokens: &Json) -> R<Vec<Spanned>> {
         .collect())
 }
 
-/// The tokens of a file in the `prom tokens` format (`spec/tokens.md`), as
-/// the Rust lexer's [`crate::token::Token`]s, with their spans in the file
-/// `id`, whose text is `source`: each ends where the Rust lexer ends it.
-/// What `prom ast` prints a tree with (`ast_dump`), from the prom lexer's
-/// tokens.
-pub fn tokens(source: &SourceFile, id: FileId, tokens: &Json) -> R<Vec<crate::token::Token>> {
-    Reader::new(source, id, tokens)?.rust_tokens()
-}
-
-/// [`read`] and [`tokens`] at once, the tokens read once for both: what
+/// [`read`], and the tokens of the file (in the `prom tokens` format,
+/// `spec/tokens.md`) as the Rust lexer's [`crate::token::Token`]s, with
+/// their spans in the file `id`: each ends where the Rust lexer ends it.
+/// The tokens are read once for both: what
 /// `prom fmt` took of a file (spec/typed.md §6.61) before it was written in
 /// prom (§6.65), `selfhost::fmt_read`.
 pub fn read_with_tokens(
@@ -121,7 +115,7 @@ pub fn read_with_tokens(
 }
 
 impl Reader<'_> {
-    /// The tokens as the Rust lexer's ([`tokens`]).
+    /// The tokens as the Rust lexer's ([`read_with_tokens`]).
     fn rust_tokens(&self) -> R<Vec<crate::token::Token>> {
         use crate::token::{Kw, Tok, Token as T};
         let id = self.id;

@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- What `prom tokens` and `prom ast` print is written in prom (PROM-155,
+  M10 T6; spec/typed.md §6.73). The JSON Lines of a file's tokens and the
+  JSON of its tree moved from `src/tokens.rs` and `src/ast_dump.rs` to
+  `selfhost/dump.prom`. That module prints straight from what the lexer and
+  the parser written in prom read, so `prom ast` no longer reads the
+  parser's tree back into the Rust syntax tree (`ast_read::tokens` is
+  deleted too). The output is the same, byte for byte, errors included:
+  4,692 commands (`tokens` and `ast`, colors on and off, from two folders,
+  and the refused calls) over every `.prom` file and folder of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0, against main. Over 2,000
+  broken copies of its files, 16,000 commands print the same, except one
+  case where main failed: a text left open on a line ending in `\r\n`.
+  There main's `prom ast` stopped with "no token ends at line L, column
+  C", because the Rust read-back measured the text through the `\r`. Now
+  it prints the tree and the syntax error like any other broken file.
+  Rust keeps reading the file, writing the output, whether the terminal
+  wants colors, and the exit codes. `prom ast` on `selfhost/parser.prom`
+  is 37% faster and `prom tokens` 17%. Other commands start as before:
+  the new module is linked in a part of its own, read only by these two.
+  684 lines of Rust fewer. `prom` is 0.15 MB larger with the new module's
+  code; the browser playground leaves it out (the same size within 0.1%).
 - What `prom check` prints is written in prom (PROM-153, M10 T4;
   spec/typed.md §6.71): each problem in the layout compilers use (its file
   and place, the line, `^` under the range, the label and notes, in terminal

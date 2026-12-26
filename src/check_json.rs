@@ -12,7 +12,6 @@
 //! position and code, and the project summary: modules, their flows, the
 //! questions each flow asks, whether it uses AI, and its test counts.
 
-use crate::ast_dump::J;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::Project;
 use std::path::Path;
@@ -43,24 +42,20 @@ struct Entry {
 }
 
 impl Entry {
-    fn json(&self) -> J {
-        let int = |n: Option<usize>| n.map(|n| J::Int(n as i64)).unwrap_or(J::Null);
+    fn json(&self) -> serde_json::Value {
         let p = self.place;
-        J::Obj(vec![
-            ("severity", J::Str(self.severity.into())),
-            ("code", J::Str(self.code.into())),
-            ("message", J::Str(self.message.clone())),
-            ("file", self.file.clone().map(J::Str).unwrap_or(J::Null)),
-            ("line", int(p.map(|p| p.0))),
-            ("col", int(p.map(|p| p.1))),
-            ("end_line", int(p.map(|p| p.2))),
-            ("end_col", int(p.map(|p| p.3))),
-            ("label", self.label.clone().map(J::Str).unwrap_or(J::Null)),
-            (
-                "notes",
-                J::Arr(self.notes.iter().map(|n| J::Str(n.clone())).collect()),
-            ),
-        ])
+        serde_json::json!({
+            "severity": self.severity,
+            "code": self.code,
+            "message": self.message,
+            "file": self.file,
+            "line": p.map(|p| p.0),
+            "col": p.map(|p| p.1),
+            "end_line": p.map(|p| p.2),
+            "end_col": p.map(|p| p.3),
+            "label": self.label,
+            "notes": self.notes,
+        })
     }
 }
 
@@ -101,9 +96,7 @@ fn entry(p: &Project, d: &Diagnostic) -> Entry {
 
 /// One diagnostic as the document shows it (`spec/diagnostics.md` §2.1).
 pub fn diagnostic_json(p: &Project, d: &Diagnostic) -> serde_json::Value {
-    let mut out = String::new();
-    entry(p, d).json().write(&mut out, 0);
-    serde_json::from_str(&out).expect("a diagnostic is valid JSON")
+    entry(p, d).json()
 }
 
 /// A document given as a JSON value (the one the checker written in prom

@@ -64,6 +64,8 @@ selfhost/calls.prom (lenient: false)	3526b3e8d34d61d632c2b9022016a2fb
 selfhost/calls.prom (lenient: true)	3526b3e8d34d61d632c2b9022016a2fb
 selfhost/checker.prom (lenient: false)	80c583a0e0070ea2e0500a7a481dea54
 selfhost/checker.prom (lenient: true)	80c583a0e0070ea2e0500a7a481dea54
+selfhost/dump.prom (lenient: false)	ceb9ce3b43f1da5bc7ef95e0130ac4f6
+selfhost/dump.prom (lenient: true)	ceb9ce3b43f1da5bc7ef95e0130ac4f6
 selfhost/estimate.prom (lenient: false)	abecc4973a66b7bbb44c99ba8ffbc4b0
 selfhost/estimate.prom (lenient: true)	abecc4973a66b7bbb44c99ba8ffbc4b0
 selfhost/fmt.prom (lenient: false)	59d09de8dbd56b56cdb75cc44474a4d4

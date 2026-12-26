@@ -1,7 +1,7 @@
 //! The tokens of a `.prom` file and the words of the language: what the
-//! lexer written in prom (`selfhost/lexer.prom`) gives, read back (`prom
-//! fmt`, `ast_dump`, `ast_read`), as the Rust lexer gave them until prom
-//! 0.16 (spec/typed.md §6.60, §6.62).
+//! lexer written in prom (`selfhost/lexer.prom`) gives, read back by
+//! `ast_read` (`selfhost::fmt_read`, which `tests/fmt.rs` compares), as the
+//! Rust lexer gave them until prom 0.16 (spec/typed.md §6.60, §6.62).
 
 use crate::span::Span;
 use unicode_normalization::char::is_combining_mark;

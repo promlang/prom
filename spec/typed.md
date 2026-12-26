@@ -13483,6 +13483,189 @@ carried the tree interpreter for `set_engine("tree")`.
 **Next** (PROM-156): with only lowered code run, lowering itself can move
 into prom, and then the Rust syntax tree that only lowering still reads.
 
+### 6.73. What `prom tokens` and `prom ast` print, written in prom (M10 T6, PROM-155)
+
+The next step of PROM-156: the printers of `prom tokens` and `prom ast`.
+They no longer read the trees and tokens of the front end written in prom
+back into Rust. `prom ast` read the parser's tree into the Rust syntax tree
+(`ast_read::read`, with the Rust tokens of `ast_read::tokens`) and printed
+that tree (`src/ast_dump.rs`, 676 lines). `prom tokens` printed the lexer's
+tokens with `src/tokens.rs`. Both printers are now `selfhost/dump.prom`, a
+module of the selfhost project compiled into `prom` with the front end
+(§6.50, §6.57). It prints from what the lexer and the parser written in
+prom give, as they give it. The output is the same, byte for byte, errors
+included.
+
+**What moved.** All of the printing. `tokens_shown` runs `lexer.lexed_of`,
+and `tokens_text` writes one JSON object per token, its keys in the order
+`kind`, `text`, `line`, `col` (spec/tokens.md). `ast_shown` runs
+`parser.read_of`, and `tree_text` writes the document of spec/ast.md:
+two spaces a level, each node's keys in the order the spec gives, an empty
+list as `[]`, a part left out as `null`, and a newline at the end. Both give
+back the problems found reading the file, in the order they were found.
+Texts are written as `serde_json` wrote them (`output.quoted`, §6.71).
+The check for characters to escape is precise: `"` always, `\` only if the
+file has one, and only the control characters the file has, or all of them
+if the file writes `\u{...}`. Most texts are therefore written as they
+are, without a look at each character. Numbers are written as prom writes
+them (`1.0`, `1e+16`, `1e-7`), which is how `serde_json` wrote them.
+
+**Where a node starts and ends.** The parser's tree is printed node for
+node, with the places the Rust tree had them, as spec/ast.md documents:
+
+- A line made of a value (`expression`) starts and ends where the value
+  does.
+- `set`, `set_entry`, `stop`, `finish`, an input, a test's input,
+  `pretend`, `expect stop`, `expect result` and a `name: value` end where
+  their value does.
+- `add` ends at the later of its own end and its value's end.
+- An input with a type ends where its type does.
+
+The file ends after its last character: its line count, and the length of
+its last line plus 1.
+
+**Pieces, not joined texts.** What is printed is a list of pieces. Each flow
+is given the list (`out`), adds to it in place (it is held once, so `add`
+does not copy it, §6.25) and gives it back. The list is joined once at the
+end. A chain of values whose first part is a value (a field, an index, a
+call, a unary or binary operation, `one of`, `has`, an update) is walked in
+a loop, not by a flow running itself. A chain of 3,000 terms is printed as
+main printed it, well under the 1,000 levels flows may run each other.
+
+**What stays in Rust, and why.** `cli::dump_command` (about 50 lines)
+reads the file and makes the source map (`one_file`: no file, two files,
+a flag, a folder, a file that cannot be read, each refused as before).
+It runs `dump.tokens_shown` or `dump.ast_shown`
+(`selfhost::dump_run`) and writes the text they give to standard output.
+It turns the problems into `Diagnostic`s with their spans
+(`selfhost::problems`) and has them printed by `output.problems_text`
+(§6.71). It also keeps whether standard error is a terminal that wants
+colors, and the exit codes. These things are the system's to say (the
+file, the terminal, the streams), so they stay in Rust.
+
+One more thing stays: if `dump.prom`'s run fails, the command runs the
+lexer or the parser alone (`selfhost::lexed`, `selfhost::read_once`),
+which is what main ran. If that fails too, the command prints main's
+message (`prom ast: the parser written in prom failed: ...`, exit code 2).
+This case is a file nested deeper than flows may run each other, such as
+400 parentheses. If it succeeds, the command prints with `tokens_text` or
+`tree_text`. So a file too deep for the parser fails as it did.
+
+Not printing, and so kept:
+
+- `ast_read::read`, which lowering reads (PROM-156's next steps).
+- `ast_read::read_with_tokens` and `rust_tokens`, which
+  `selfhost::fmt_read` uses and `tests/fmt.rs` compares.
+- `ast_read::spanned`, the playground's highlighting.
+- `src/token.rs`, for those and `is_plain_name`.
+
+`ast_read::tokens`, which only `prom ast` used, is deleted, as are
+`src/ast_dump.rs` and `src/tokens.rs`. `check_json` made each problem's
+JSON with `ast_dump::J` and read it back. It now makes it with
+`serde_json::json!`, with the same keys in the same order. Rust lines:
+812 lines of `src/` deleted and 128 added: 684 fewer.
+
+**Its own part.** `dump.prom` is one of `linking::TOOLS` (§6.70): its 29
+flows are linked in a part of their own, read the first time one of them
+runs. So `check`, `test` and `run` read at their start what they read
+before. It is in `linking::PLAYGROUND_LEFT_OUT`: the browser playground
+prints no tokens or trees.
+
+**One difference: a main bug the change removes.** A file with a text
+left open on a line that ends in `\r\n` was a failure under main. The
+lexer and the parser written in prom end that text before the `\r`, but
+the Rust read-back (`ast_read`'s `text_end`) measured it through the `\r`
+and found no token ending there. So main's `prom ast` failed with exit
+code 2:
+
+```text
+prom ast: the parser written in prom failed: no token ends at line L, column C
+```
+
+`prom ast` now prints the tree the parser read and the syntax errors, with
+exit code 1, as for any other broken file. Matching main would mean putting
+back the Rust measuring of tokens this change deletes. `prom tokens`
+never differed.
+
+**Tested.** The goldens of `tests/fixtures/golden/` are unchanged, among
+them `ast.txt`, `tokens.txt` and the `tokens` and `ast` runs of `cli/`.
+Some entries are new: the cases of the new file (its tokens, tree and
+formatting, in `index.txt`, `lexer.txt`, `parser.txt`, `trees.txt` and
+`fmt-*.txt`) and the checks of the targets in `selfhost/`, whose report
+lists the project's modules, in `checker.txt`. Main's code wrote them,
+with `selfhost/dump.prom` added to its `selfhost/`.
+
+The output was compared against main's binary, byte for byte, with the
+same exit code (paths made the same). Each file was run through `tokens`
+and `ast`, with colors and without (standard error a terminal or not),
+from the folder above and from another one. Error cases were run too: no
+file, a file that is missing, two files, a flag, a folder. The files:
+
+- every `.prom` file of the examples, the test fixtures (`errors/`
+  included), `selfhost/` (`samples/` included), `bench/` and `editors/`;
+- every `.prom` file of v0.9.0, v0.12.0 and v0.15.0;
+- files made for the corners: numbers written every way, deep nesting,
+  chains of 1,500 and 3,000 terms, escapes and control characters, tabs,
+  an empty file, a file with no newline at the end, a byte order mark.
+
+That made 4,692 commands over 585 files and 141 folders, every one the
+same. Then 2,000 copies of the examples, the fixtures, `selfhost/` and
+v0.15.0's examples were broken at random (cut, fragments of prom put in,
+tabs, `\r\n`, control characters, quotes, letters beyond ASCII). That made
+16,000 commands, all the same except 16: `prom ast` (colors on and off,
+from either folder) on 4 copies, each with a text left open before
+`\r\n`. Those are the case above, where main failed.
+
+These also pass: `tests/tir.rs`, which holds the typing of `selfhost/` at
+99.8% (the new flows run no dynamic operation),
+`scripts/refresh-seed.sh --check`, `scripts/wasm-vm.sh` (Node 24),
+`scripts/native-smoke.sh`, `scripts/temp-check.sh --workspace`, clippy in
+the four configurations of CI, `prom fmt --check selfhost` and `prom check
+selfhost`.
+
+**Measured** on an Apple M1 Max shared with other work (load 12 to 13).
+Release binaries of main and of this change were alternated at random
+(`ab.py`, outputs compared with paths made the same: the same everywhere).
+The table gives the time of the process (best / 10th percentile / median
+in ms, 40 rounds), its processor time (10th percentile / median, ms), and
+the instructions it retired (fewest / 25th percentile / median of 30,
+millions, `/usr/bin/time -l`). `chain2.prom` is a file with a chain of
+3,000 terms:
+
+| | main | PROM-155 |
+|---|---|---|
+| `--version` | 4.65 / 5.03 / 6.67, 2.35 / 2.78; 21.03 / 21.10 / 21.15 | 4.82 / 5.18 / 7.08, 2.43 / 2.80; 21.01 / 21.12 / 21.15 |
+| `check` of a two-line file | 5.14 / 5.88 / 7.41, 3.37 / 4.01; 26.53 / 26.90 / 27.12 | 5.20 / 6.07 / 7.29, 3.40 / 4.01; 26.59 / 26.82 / 27.04 |
+| `check examples/shop` | 5.41 / 5.94 / 7.64, 3.50 / 4.31; 27.32 / 27.59 / 27.69 | 5.19 / 6.19 / 7.66, 3.72 / 4.22; 27.44 / 27.53 / 27.66 |
+| `check examples/support` (instructions only) | 29.13 / 29.26 / 29.54 | 29.12 / 29.27 / 29.35 |
+| `test examples/shop --offline` | 5.56 / 6.01 / 8.15, 4.16 / 4.99; 31.23 / 31.33 / 31.53 | 5.71 / 5.86 / 7.96, 4.14 / 4.70; 31.12 / 31.26 / 31.38 |
+| `run examples/reply --offline` | 5.10 / 5.71 / 7.63, 3.65 / 4.34; 27.98 / 28.08 / 28.31 | 5.39 / 5.44 / 7.70, 3.47 / 4.27; 27.92 / 28.03 / 28.18 |
+| `tokens examples/reply/reply.prom` | 5.36 / 6.01 / 7.53, 3.30 / 3.77; 25.86 / 25.97 / 26.06 | 5.17 / 5.26 / 7.65, 3.07 / 3.70; 25.64 / 25.85 / 25.91 |
+| `ast examples/reply/reply.prom` | 5.35 / 5.89 / 7.61, 3.48 / 3.97; 27.59 / 27.76 / 27.85 | 5.23 / 6.01 / 7.43, 3.37 / 3.81; 26.60 / 26.76 / 26.83 |
+| `tokens selfhost/parser.prom` | 14.08 / 15.52 / 16.66, 11.58 / 12.21; 147.33 / 147.50 / 147.99 | 12.17 / 12.86 / 14.78, 10.20 / 11.10; 111.49 / 112.16 / 112.56 |
+| `ast selfhost/parser.prom` | 33.42 / 34.17 / 37.05, 29.84 / 31.23; 376.09 / 376.66 / 377.50 | 21.41 / 21.68 / 24.64, 18.28 / 19.65; 205.39 / 205.58 / 206.08 |
+| `ast chain2.prom` | 84.29 / 85.04 / 91.40, 60.79 / 63.60 | 51.45 / 53.22 / 59.54, 28.63 / 31.15 |
+
+On a large file, `prom ast` is 37% faster (45% fewer instructions) and
+`prom tokens` 17% faster (24% fewer). The tree is never read into Rust
+values and then into the Rust tree, and the Rust tokens are never
+measured. On a small file both are where they were, or a little faster.
+The other commands start as they did, within the noise (0.1 M
+instructions, 0.3%): the part of `dump.prom` is not read.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 11,021,032 →
+11,169,608 bytes (+148,576, +1.35%). That is the machine code and typed
+program of `dump.prom`'s 29 flows, less the Rust they replace. The seed:
+2,679,826 → 2,817,995 bytes, and `scripts/refresh-seed.sh --check`
+reaches the fixed point. The browser playground's module (`wasm-opt -Oz`,
+as `playground/build.sh` makes it): 2,395,205 → 2,393,785 bytes, gzip -9
+945,612 → 944,652, brotli -q 11 725,796 → 726,475 (+0.09%). It leaves
+`dump.prom` out and loses the Rust printers.
+
+**Version.** The selfhost sources changed (a new module), so the key of
+what `.prom-cache/selfhost/` keeps changed with their hash. No format
+changed: spec/tokens.md and spec/ast.md describe the same output.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

@@ -1,9 +1,9 @@
 # Parse tree format (`prom ast`)
 
 `prom ast <file.prom>` prints the parse tree the parser builds for one file:
-the parser written in prom (`selfhost/parser.prom`), its tree read back into
-the tree of `src/ast.rs` (`src/ast_read.rs`) and printed by
-`src/ast_dump.rs`. It plays the same role for the parser that
+the parser written in prom (`selfhost/parser.prom`), its tree printed as it
+is by `selfhost/dump.prom` (spec/typed.md §6.73; until prom 0.17 it was read
+back into the tree of `src/ast.rs` and printed by `src/ast_dump.rs`). It plays the same role for the parser that
 [`tokens.md`](tokens.md) (`prom tokens`) plays for the lexer. The output of
 the Rust parser (`src/parser.rs`, removed after prom 0.16, spec/typed.md
 §6.62), when it was the reference, is kept for every `.prom` file of the
