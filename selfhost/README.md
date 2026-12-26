@@ -690,8 +690,7 @@ they are printed as `prom check` prints them, followed by the usual
 `cannot run:` line, and nothing runs. Otherwise the tree of each module is
 the prom parser's, read back into the Rust tree (`src/ast_read.rs`), and
 from there everything is as without the flag: lowering, the virtual
-machine, the tree interpreter or the native engine, the tests, the traces
-and the server. The output and the exit code are the same, byte for byte.
+machines or the native engines, the tests, the traces and the server. The output and the exit code are the same, byte for byte.
 `prom check --selfhost` no longer reads the project with the Rust parser
 either; it never used its trees.
 

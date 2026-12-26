@@ -60,7 +60,6 @@ table of names, once the table is hashed).
 source ─► lexer ─► parser ─► checker ─► typed tree ─► TIR ─► ownership ─┬─► typed VM
                                           (§2)        (§2)     (§4)     └─► Cranelift: JIT, prom build
                                                                                      (§6)
-         tree interpreter ◄─ the same tree, dynamic values (the reference, §6.4)
 ```
 
 - The checker already knows the type of almost every expression. It
@@ -79,7 +78,7 @@ source ─► lexer ─► parser ─► checker ─► typed tree ─► TIR �
 - Both engines run the same TIR (§6): the virtual machine interprets it,
   Cranelift compiles it (inside `prom`, and ahead of time for
   `prom build`). Values cross into the dynamic world (traces, JSON, `ask`,
-  providers, `serve`, the tree interpreter) through one pair of
+  providers, `serve`) through one pair of
   conversions per type, so everything observable is made by the same code
   as today and stays byte for byte the same.
 - The migration (§7) goes in phases, each shippable with every test
@@ -660,7 +659,7 @@ Everything observable already goes through `Value` and stays there:
 | `ask` and providers | the values a question sees: `ToDyn`; its answer: checked as today, then `FromDyn` |
 | `prom serve` | request JSON: `FromDyn` of the inputs; response: `ToDyn` |
 | Error messages that show a value (no `when` matched, the checks of inputs) | made on the failure path, from `ToDyn` of the value, by today's code |
-| The tree interpreter (`PROM_ENGINE=tree`) | runs only on `Value`s, as today (§6.4) |
+| The tree interpreter (`PROM_ENGINE=tree`, removed after prom 0.17, §6.72) | ran only on `Value`s (§6.4) |
 | A flow that a phase does not type yet, or that runs on the old virtual machine | a **bridge** per flow signature: `ToDyn` of the values given, `vm_call`, `FromDyn` of the result |
 
 `ToDyn` and `FromDyn` are the only code that knows both worlds, so their
@@ -1571,9 +1570,12 @@ release after the typed engines become the default, then go.
 
 ### 6.4. The tree interpreter
 
-The tree interpreter (`src/runtime/code.rs`, `PROM_ENGINE=tree`) stays
-dynamic: it is the reference, small and obviously right, and it is the
-most independent check on the typed engines. It never sees a typed value.
+The tree interpreter (`src/runtime/code.rs`, `PROM_ENGINE=tree`) stayed
+dynamic: it was the reference, small and obviously right, and the most
+independent check on the typed engines. It never saw a typed value. It
+was removed after prom 0.17 (§6.72), as the first step of moving
+lowering into prom: the four engines left are compared with each other,
+`vm-dyn` the reference.
 
 ### 6.5. Staying byte for byte the same
 
@@ -2114,9 +2116,10 @@ the way:
   names before, `typed` and `typed-native`, still work. The dynamic IR's
   engines stay for one release as `vm-dyn` and `native-dyn` (`native-dyn`
   costs nothing to keep: its code is the one the W0280 rule needs anyway,
-  plus its code generator), then go with the dynamic IR. `tree` is
-  unchanged. In the library they are `Engine::Vm`, `Native`, `VmDyn`,
-  `NativeDyn` and `Tree`; `Engine::standard()` is the default.
+  plus its code generator), then go with the dynamic IR. `tree` was
+  unchanged (until it was removed after prom 0.17, §6.72). In the library
+  they are `Engine::Vm`, `Native`, `VmDyn` and `NativeDyn` (and `Tree`
+  until then); `Engine::standard()` is the default.
 - **The default, by measuring** (below): `native` where prom is built
   with the `native` feature (the default features, and the release
   binaries since PROM-67, below), and `vm` where it is not (a build with
@@ -13387,6 +13390,99 @@ would keep its size where it was.
 what `.prom-cache/selfhost/` keeps changed with their hash; no format
 changed.
 
+### 6.72. The tree interpreter removed (M10 T5, PROM-154)
+
+The first step of moving lowering into prom, so that the Rust syntax tree
+(`src/ast.rs`) can go: the tree interpreter, the one engine that ran that
+tree directly, is removed. It was kept to compare the others with (§6.4):
+`tests/engines.rs` ran every example, fixture and the checker written in
+prom on it, and nothing else needed it. No command fell back to it, the
+playground and `prom build` never chose it on their own, stage0 and the
+seed never ran on it, and what a run says when it fails was compared with
+what the other engines say, byte for byte, on every example and
+fixture.
+
+**What went.** `src/runtime/code.rs` (a flow made ready to run: slots for
+names, the tree of statements and expressions it ran), the half of
+`src/runtime.rs` that ran it (`run_flow` on the tree, the statements,
+expressions, calls, `ask` and `together` of the tree), the frames of the
+runs it made (`Runtime::codes`), the hasher those were kept with
+(`value::BuildAddress`), and `Engine::Tree`. What the other engines
+shared with it stays: `Runtime::ask_with` (every engine asks through it),
+the built-ins and their errors, and `TextFn`, the built-ins that only look
+at their values, which lowering names once (now `src/runtime/text_fn.rs`).
+1,778 lines of `src/` deleted and 144 added: 1,634 fewer.
+
+**Refused.** `PROM_ENGINE=tree`, and `PROM_INTERP=tree` that named it
+before `PROM_ENGINE` did, are refused rather than ignored, so that a run
+asked of the tree interpreter is never quietly made on another engine:
+`prom` stops before doing anything, whatever the command (`--version`
+included), with exit code 2 and
+
+```text
+prom: PROM_ENGINE=tree is no longer taken: the tree interpreter was removed after prom 0.17; PROM_ENGINE names native, vm, vm-dyn or native-dyn
+```
+
+(`Engine::removed_in_env`, the names from `Engine::NAMES`), as
+`--rust-frontend` was refused when the Rust front end went (§6.62). An
+executable made by `prom build` says the same with its own name first.
+Other values are as before: an engine's name picks it, anything else is
+ignored. `Engine::named("tree")` is `None`, so the playground's
+`set_engine("tree")` gives `false` and a run request's `"engine": "tree"`
+runs on the default, as any unknown name did; `prom-wasm-vm --engine
+tree` says the engines there are.
+
+**Tests.** `tests/engines.rs` compares the four engines left, the dynamic
+virtual machine the reference, on the same targets as before; the checker
+documents for every checker input were never compared on `tree`.
+`tests/cli.rs` and `tests/run.rs` ran their cases on every engine,
+`tree` among them, and now on the others; the traces two of them made on
+`tree` to replay are made on `vm-dyn`. New: every command refuses
+`PROM_ENGINE=tree` and `PROM_INTERP=tree` that way and leaves nothing
+behind, and so does an executable `prom build` made. No golden held
+output of the tree interpreter; none changed. `scripts/bench.py` no
+longer offers `tree`; the results kept in `bench/results/` still have
+its column, as they were measured. Also run: `cargo clippy` in the four
+configurations of CI, `scripts/temp-check.sh --workspace`,
+`scripts/wasm-vm.sh` (Node 24), `scripts/native-smoke.sh` and
+`scripts/refresh-seed.sh --check`.
+
+**Measured** on an Apple M1 Max shared with other work (load 24 to 36),
+release binaries of main and of this change, alternated at random, 30
+rounds (`ab.py`, outputs compared with paths made the same: the same
+everywhere): the time of the process, best / 10th percentile / median in
+ms, and its processor time (10th percentile / median, ms):
+
+| | main | PROM-154 |
+|---|---|---|
+| `--version` | 3.86 / 4.11 / 4.98, 2.54 / 3.01 | 4.14 / 4.32 / 4.76, 2.61 / 2.97 |
+| `check` of a two-line file | 4.53 / 4.88 / 5.59, 3.90 / 4.52 | 4.43 / 4.75 / 5.43, 4.09 / 4.57 |
+| `check examples/shop` | 4.60 / 5.03 / 5.62, 3.85 / 4.52 | 4.72 / 4.84 / 5.54, 3.80 / 4.54 |
+| `test examples/shop --offline` | 5.15 / 5.43 / 6.14, 4.57 / 5.45 | 5.16 / 5.30 / 6.25, 4.78 / 5.63 |
+| `run examples/reply --offline` | 4.72 / 4.80 / 5.82, 4.02 / 4.79 | 4.74 / 5.10 / 5.65, 3.99 / 4.76 |
+| `fmt --check examples` | 5.82 / 6.63 / 7.37, 8.77 / 9.99 | 6.21 / 6.36 / 7.14, 8.83 / 9.78 |
+| `check selfhost` | 30.52 / 30.68 / 32.85, 35.97 / 37.93 | 30.74 / 31.47 / 32.40, 36.32 / 37.88 |
+
+and the instructions retired (`/usr/bin/time -l`, the fewest of 15,
+millions): `--version` 20.13 / 20.24, the two-line check 25.97 / 25.66,
+`check examples/shop` 26.70 / 26.70, `test examples/shop --offline`
+30.50 / 30.47, `run examples/reply --offline` 27.42 / 27.29, `check
+examples/support` 28.67 / 28.58. Measured again, 21 times each, twice
+alternated, `--version` is 20.17 / 20.15 against 20.20 / 20.18 and `fmt
+--check examples` (whose threads make it vary by 2%) 45.4 / 46.1 against
+46.2 / 46.5. Everything is where it was, within the noise: no engine that
+runs did any work for the one removed, but a runtime is made without its
+empty table of frames.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 11,087,232 →
+11,021,040 bytes (−66,192, −0.6%). The browser playground's module
+(`wasm-opt -Oz`, as `playground/build.sh` makes it): 2,440,386 →
+2,395,205 bytes (−1.9%), brotli -q 11 737,891 → 728,194 (−1.3%): it
+carried the tree interpreter for `set_engine("tree")`.
+
+**Next** (PROM-156): with only lowered code run, lowering itself can move
+into prom, and then the Rust syntax tree that only lowering still reads.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -13589,3 +13685,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | M10 T2 | `prom lsp`'s answers written in prom | `selfhost/lsp.prom` (go to definition, hover, symbols, completion, the types as far as the tree tells, and the places of names from the parser's tokens as `ast_read` measured them) replaces `src/lsp/analysis.rs`; `src/lsp/` keeps the protocol and positions; the runs keep what they are given among the crossings (`Runtime::keep_given`), and what does not change between checks is worked out once a check (`prepared_of`); the playground leaves `fmt.prom` and `lsp.prom` out (§6.68) | M10 T1 | the LSP goldens unchanged, the new file's cases written by main's code; 4,505,814 answers against main on the repository and three tags, 399,306 on 1,200 broken files: the same | hover and definition 2 to 9 times faster, completion and symbols faster on large files and the same on small ones, a check after an edit 23% faster on `selfhost/` (measured, §6.68) |
 | M10 T3 | `--estimate` written in prom | `selfhost/estimate.prom` (the questions reachable from a flow by the checker's calls, their models, documents and values, the schema of their answers written as a run sends it, the smallest answers, the tokens and the totals per model with the providers' prices) replaces `src/estimate.rs`; Rust keeps the documents, the values given (JSON) written as a run sends them, the price tables and the printing; the playground leaves `estimate.prom` out (§6.69) | M10 T2 | the `--estimate` goldens unchanged, the new file's cases written by main's code; the schema of 96 questions the one a run sends; 56,855 runs against main on the repository and three tags, 78,012 on 2,144 broken files: the same | the same within the noise; `test --estimate` with no test that asks 2.6 times faster (measured, §6.69) |
 | M10 T4 | What `prom check` prints written in prom | `selfhost/output.prom` (the order of the problems, their places read as the Rust spans did, the layout of each with its colors, the summary and counts, the `--json` document) replaces `diag::render`, the printing of `src/cli/mod.rs`, `check_json::write_document` and the playground's copy; `prom check` prints in the run that checks (`output.check_shown`); Rust keeps the colors asked for, the paths shown and the writing; `output.prom` is linked in a part of its own (§6.71) | M10 T3 | the goldens unchanged, the new file's cases written by main's code; 9,422 commands against main on the repository, three tags and twelve corner cases, 47,675 on 2,000 broken files, 880 answers of the playground: the same | a clean check the same within the noise, one with many errors 13% faster (17% with `--json`); the playground's module +0.80% brotli (measured, §6.71) |
+| M10 T5 | The tree interpreter removed | `src/runtime/code.rs` and the tree half of `src/runtime.rs` (`Runtime::codes`, `value::BuildAddress`, `Engine::Tree`) deleted; `TextFn` moved to `src/runtime/text_fn.rs`; `PROM_ENGINE=tree` and `PROM_INTERP=tree` refused with exit code 2 by `prom` and by built executables (`Engine::removed_in_env`); `tests/engines.rs`, `tests/cli.rs` and `tests/run.rs` compare the four engines left; 1,634 lines of Rust fewer, `prom` 66 KB smaller, the playground's module 1.9% (§6.72) |

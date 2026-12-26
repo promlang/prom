@@ -300,9 +300,15 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
         );
         return ExitCode::SUCCESS;
     }
-    // The flows run on their compiled code unless `PROM_ENGINE` (or
-    // `PROM_INTERP`) names another engine.
-    if std::env::var_os("PROM_ENGINE").is_none() && std::env::var_os("PROM_INTERP").is_none() {
+    // `PROM_ENGINE=tree` asked for the tree interpreter, removed after
+    // prom 0.17: refused, as `prom` does.
+    if let Some(why) = crate::runtime::Engine::removed_in_env() {
+        eprintln!("{name}: {why}");
+        return ExitCode::from(2);
+    }
+    // The flows run on their compiled code unless `PROM_ENGINE` names
+    // another engine.
+    if std::env::var_os("PROM_ENGINE").is_none() {
         crate::runtime::Engine::set_default(match program.typed {
             true => crate::runtime::Engine::Native,
             false => crate::runtime::Engine::NativeDyn,

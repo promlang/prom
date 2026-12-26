@@ -1,12 +1,11 @@
 //! What a run says when it stops with an error (spec/errors.md, "When a
-//! run stops"). Every engine takes the text from here: the tree
-//! interpreter, both virtual machines, native code (through the kernel
-//! function it calls to fail, never from text in the generated code) and
-//! the playground, so they cannot say different things. A built-in is
-//! named the way a program writes it, by its phrase (`a mod b`, `sorted`,
-//! `as text`, spec/core.md §5.8), never by its name inside prom (`rem`,
-//! `sort`, `text_of`); the checker names them with the same words
-//! ([`phrase_words`]).
+//! run stops"). Every engine takes the text from here: both virtual
+//! machines, native code (through the kernel function it calls to fail,
+//! never from text in the generated code) and the playground, so they
+//! cannot say different things. A built-in is named the way a program
+//! writes it, by its phrase (`a mod b`, `sorted`, `as text`, spec/core.md
+//! §5.8), never by its name inside prom (`rem`, `sort`, `text_of`); the
+//! checker names them with the same words ([`phrase_words`]).
 //!
 //! Only the paths that fail call these, so a run that goes well never
 //! does: each is kept out of line.

@@ -855,9 +855,9 @@ unsafe extern "C" fn k_part_text(dst: *mut Text, t: *const Text, from: i64, to: 
 /// `is_letter` (`f` 0), `is_numeric` (1) or `is_mark` (2) of a text.
 unsafe extern "C" fn k_char_test(t: *const Text, f: i64) -> i64 {
     let f = match f {
-        0 => super::super::code::TextFn::IsLetter,
-        1 => super::super::code::TextFn::IsNumeric,
-        _ => super::super::code::TextFn::IsMark,
+        0 => super::super::text_fn::TextFn::IsLetter,
+        1 => super::super::text_fn::TextFn::IsNumeric,
+        _ => super::super::text_fn::TextFn::IsMark,
     };
     // SAFETY: a text of the frame.
     i64::from(char_test(f, unsafe { &*t }))

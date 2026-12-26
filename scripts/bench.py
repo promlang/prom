@@ -4,7 +4,7 @@ and the front end written in prom on every engine (spec/typed.md §6.19,
 T11).
 
     scripts/bench.py [--prom target/release/prom] [--runs 5]
-                     [--engines native,vm,vm-dyn,native-dyn,tree]
+                     [--engines native,vm,vm-dyn,native-dyn]
                      [--only fib,text] [--budget 4] [--phases]
                      [--no-selfhost] [--json target/bench/results.json]
                      [--label "..."] [--no-build]
@@ -49,7 +49,7 @@ import sys
 import time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENGINES = ["native", "vm", "vm-dyn", "native-dyn", "tree"]
+ENGINES = ["native", "vm", "vm-dyn", "native-dyn"]
 PHI = 1.618033988749895
 
 # name, file (under the work folder), flow, size, smaller size, work(n).
@@ -268,9 +268,6 @@ if not args.no_selfhost:
                               "unit": "ms (processor time; command: wall time)", "engines": {}}
         row_re = re.compile(r"^\s*" + r"\s+".join([r"([\d.]+) ms"] * 5) + r"\s+(\S+) \((.*)\)$")
         for engine in engines:
-            if engine == "tree":
-                selfhost["phases"]["engines"][engine] = {"skipped": "too slow to be useful"}
-                continue
             env = dict(engine_env(engine))
             env["PROM_BENCH_RUNS"] = str(args.runs)
             r = subprocess.run(["cargo", "test", "--release", "--quiet", "--test", "selfhost_bench",

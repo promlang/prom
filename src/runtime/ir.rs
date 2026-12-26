@@ -25,12 +25,13 @@
 //!   (`super::vm`), the future boundary between generated code and the
 //!   runtime kernel.
 //!
-//! Lowering keeps every observable behaviour of the tree interpreter: the
-//! order values are worked out in, which error comes first, and what each
-//! message says. Where a path is read later than the tree interpreter would
-//! read it, it is only when nothing in between can fail or do anything.
+//! Lowering keeps every observable behaviour of the tree interpreter it
+//! replaced (removed after prom 0.17): the order values are worked out in,
+//! which error comes first, and what each message says. Where a path is
+//! read later than the tree interpreter read it, it is only when nothing in
+//! between can fail or do anything.
 
-use super::code::TextFn;
+use super::text_fn::TextFn;
 use super::{Runtime, has_fallback, says};
 use crate::ast::*;
 use crate::types::{Type, TypeId, Types};

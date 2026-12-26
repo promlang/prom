@@ -96,7 +96,7 @@ Usage:
 
 Flows run on typed native code (Cranelift) where this build has it, else on
 the typed virtual machine. PROM_ENGINE picks another engine: vm, native,
-vm-dyn or native-dyn (the dynamic engines, kept for one release) or tree.
+vm-dyn or native-dyn (the dynamic engines, kept for one release).
 `run`, `test`, `check`, `replay` and `serve` take --native, as
 PROM_ENGINE=native does.
 
@@ -115,6 +115,12 @@ The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 /// The `prom` command, with the arguments of the process.
 pub fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `PROM_ENGINE=tree` (or `PROM_INTERP=tree`) asked for the tree
+    // interpreter, removed after prom 0.17: refused, saying so.
+    if let Some(why) = crate::runtime::Engine::removed_in_env() {
+        eprintln!("prom: {why}");
+        return ExitCode::from(2);
+    }
     // `--native`, for any command that runs flows: the native engine
     // (spec/core.md §10), as `PROM_ENGINE=native` does. It is the default
     // where it is built in; the flag says to warn where it is not.

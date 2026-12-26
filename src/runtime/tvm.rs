@@ -3025,9 +3025,9 @@ impl<'p> Runtime<'p, '_> {
                     Op::BrCharTest { x, f, t, no } => {
                         let x = &*(fr.add(x as usize) as *const Text);
                         let f = match f {
-                            0 => super::code::TextFn::IsLetter,
-                            1 => super::code::TextFn::IsNumeric,
-                            _ => super::code::TextFn::IsMark,
+                            0 => super::text_fn::TextFn::IsLetter,
+                            1 => super::text_fn::TextFn::IsNumeric,
+                            _ => super::text_fn::TextFn::IsMark,
                         };
                         pc = ops.add(way(char_test(f, x), t, no));
                         continue;
@@ -3206,9 +3206,9 @@ impl<'p> Runtime<'p, '_> {
                     Op::CharTest { dst, t, f } => {
                         let x = &*(fr.add(t as usize) as *const Text);
                         let f = match f {
-                            0 => super::code::TextFn::IsLetter,
-                            1 => super::code::TextFn::IsNumeric,
-                            _ => super::code::TextFn::IsMark,
+                            0 => super::text_fn::TextFn::IsLetter,
+                            1 => super::text_fn::TextFn::IsNumeric,
+                            _ => super::text_fn::TextFn::IsMark,
                         };
                         wr(fr, dst, u64::from(char_test(f, x)));
                         continue;
@@ -4675,7 +4675,6 @@ impl<'p> Runtime<'p, '_> {
         let (p, ai, depth, record, engine) =
             (self.p, self.ai, self.depth, self.record, self.engine);
         let irs = &self.irs;
-        let codes = &self.codes;
         let lent = Lent(fr);
         let tracked = track::snapshot();
         let tracked = &tracked;
@@ -4696,7 +4695,6 @@ impl<'p> Runtime<'p, '_> {
                             path: vec![],
                             trace: vec![],
                             depth,
-                            codes: codes.clone(),
                             spare: vec![],
                             in_order: false,
                             record,

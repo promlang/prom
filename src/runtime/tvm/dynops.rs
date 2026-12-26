@@ -2,7 +2,7 @@
 //! today's runtime operations on `Value`s, with today's messages, as the
 //! dynamic virtual machine does them (`super::super::vm`).
 
-use super::super::code::TextFn;
+use super::super::text_fn::TextFn;
 use super::*;
 use crate::runtime::tir::DynOp;
 

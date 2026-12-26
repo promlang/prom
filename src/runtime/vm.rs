@@ -11,8 +11,8 @@
 //! `vm_ask`, `vm_together`, and the built-ins in `vm_builtin`): the set a
 //! native backend would call too (see `spec/ir.md`).
 
-use super::code::TextFn;
 use super::ir::{AskAbout, Builtin, Fits, From, Ins, Ir, Op, Reg};
+use super::text_fn::TextFn;
 use super::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -42,9 +42,6 @@ pub enum Engine {
     /// virtual machine, as does every flow where the native engine is not
     /// built in. Kept for one release, with [`Engine::VmDyn`].
     NativeDyn,
-    /// The tree interpreter ([`super::code`]), kept to compare with:
-    /// `PROM_ENGINE=tree` or `PROM_INTERP=tree`.
-    Tree,
 }
 
 static ENGINE: AtomicU8 = AtomicU8::new(0);
@@ -52,23 +49,18 @@ static ENGINE: AtomicU8 = AtomicU8::new(0);
 impl Engine {
     /// The engine new runtimes use: the one set by [`Engine::set_default`],
     /// else the one the environment variable `PROM_ENGINE` names (see
-    /// [`Engine::named`]), else `tree` when `PROM_INTERP` is `tree`, else
-    /// [`Engine::standard`].
+    /// [`Engine::named`]), else [`Engine::standard`].
     pub fn default_engine() -> Engine {
         match ENGINE.load(Ordering::Relaxed) {
             1 => Engine::Vm,
             2 => Engine::Native,
             3 => Engine::VmDyn,
             4 => Engine::NativeDyn,
-            5 => Engine::Tree,
             _ => {
                 let e = std::env::var("PROM_ENGINE")
                     .ok()
                     .and_then(|e| Engine::named(&e))
-                    .unwrap_or(match std::env::var("PROM_INTERP").as_deref() {
-                        Ok("tree") => Engine::Tree,
-                        _ => Engine::standard(),
-                    });
+                    .unwrap_or_else(Engine::standard);
                 Engine::set_default(e);
                 e
             }
@@ -84,18 +76,38 @@ impl Engine {
         }
     }
 
-    /// The engine called `name`: `vm`, `native`, `vm-dyn`, `native-dyn` or
-    /// `tree`. `typed` and `typed-native`, the names of the typed engines
-    /// before they became the default, still name `vm` and `native`.
+    /// The engine called `name`: `vm`, `native`, `vm-dyn` or `native-dyn`
+    /// ([`Engine::NAMES`]). `typed` and `typed-native`, the names of the
+    /// typed engines before they became the default, still name `vm` and
+    /// `native`. `tree`, the tree interpreter removed after prom 0.17,
+    /// names none ([`Engine::removed_in_env`]).
     pub fn named(name: &str) -> Option<Engine> {
         match name {
             "vm" | "typed" => Some(Engine::Vm),
             "native" | "typed-native" => Some(Engine::Native),
             "vm-dyn" => Some(Engine::VmDyn),
             "native-dyn" => Some(Engine::NativeDyn),
-            "tree" => Some(Engine::Tree),
             _ => None,
         }
+    }
+
+    /// The names of the engines, as [`Engine::named`] takes them and as
+    /// messages list them.
+    pub const NAMES: &'static str = "native, vm, vm-dyn or native-dyn";
+
+    /// What to say when the environment still asks for the tree
+    /// interpreter, removed after prom 0.17 (PROM-154): `PROM_ENGINE=tree`
+    /// or `PROM_INTERP=tree`. A command refuses to run then, rather than
+    /// run on another engine than the one asked for. `None` otherwise.
+    pub fn removed_in_env() -> Option<String> {
+        ["PROM_ENGINE", "PROM_INTERP"].into_iter().find_map(|var| {
+            (std::env::var(var).as_deref() == Ok("tree")).then(|| {
+                format!(
+                    "{var}=tree is no longer taken: the tree interpreter was removed after prom 0.17; PROM_ENGINE names {}",
+                    Engine::NAMES
+                )
+            })
+        })
     }
 
     /// The name [`Engine::named`] takes for this engine.
@@ -105,7 +117,6 @@ impl Engine {
             Engine::Native => "native",
             Engine::VmDyn => "vm-dyn",
             Engine::NativeDyn => "native-dyn",
-            Engine::Tree => "tree",
         }
     }
 
@@ -127,7 +138,6 @@ impl Engine {
             Engine::Native => 2,
             Engine::VmDyn => 3,
             Engine::NativeDyn => 4,
-            Engine::Tree => 5,
         };
         ENGINE.store(n, Ordering::Relaxed);
     }
@@ -1972,8 +1982,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// Runtime entry point: `together`. Each branch runs on its own thread
     /// with a copy of the frame (values are shared, never changed), unless
-    /// [`Runtime::in_order`]; the rules are those of the tree interpreter
-    /// (see `Runtime::together`).
+    /// [`Runtime::in_order`], and waits for all. Branches read the values
+    /// from before the block and each makes one new value; `prom check`
+    /// makes sure no branch reads another's. The results, the path and the
+    /// trace are merged in the order the branches are written, and when
+    /// several fail, the first one written decides, so a run never depends
+    /// on which branch happened to finish first. When one fails, the
+    /// questions the others asked are still recorded (when
+    /// [`Runtime::record`] is set), in written order, marked `failed_block`.
     #[cfg(not(target_arch = "wasm32"))]
     fn vm_together(&mut self, ir: &Ir, base: usize, t: u32) -> Result<(), Halt> {
         if self.in_order {
@@ -1985,7 +2001,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
             (self.p, self.ai, self.depth, self.record, self.engine);
         let irs = &self.irs;
         let frame = &self.stack[base..base + ir.regs as usize];
-        let codes = &self.codes;
         let results: Vec<Done> = std::thread::scope(|scope| {
             let handles: Vec<_> = branches
                 .iter()
@@ -1998,7 +2013,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             path: vec![],
                             trace: vec![],
                             depth,
-                            codes: codes.clone(),
                             spare: vec![],
                             in_order: false,
                             record,

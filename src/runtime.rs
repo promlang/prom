@@ -1,12 +1,12 @@
-//! The interpreter: runs flows, asks the AI only at `ask`, and records the
-//! path (which questions ran, in order).
+//! The runtime: runs flows on the engines, asks the AI only at `ask`, and
+//! records the path (which questions ran, in order).
 //!
 //! It assumes the project passed `prom check`; problems that check rules out
 //! are reported as plain errors here rather than diagnosed again.
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{BuildAddress, FieldSchema, OptionSchema, Payload, Record, Schema, Text, Value};
+use crate::value::{FieldSchema, OptionSchema, Payload, Record, Schema, Text, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, Weak};
@@ -15,35 +15,20 @@ use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-/// `value!(rt, fr, e, held)`: a look at the value of `e`, lent where it can
-/// be (see [`lend`]), otherwise worked out into `held`, a variable declared
-/// before it and kept as long as the look.
-macro_rules! value {
-    ($rt:expr, $fr:expr, $e:expr, $held:ident) => {
-        match lend($fr, $e) {
-            Some(v) => v,
-            None => {
-                $held = $rt.eval($fr, $e)?;
-                &$held
-            }
-        }
-    };
-}
-
-mod code;
 mod ir;
 mod native;
 pub(crate) mod says;
+mod text_fn;
 pub mod tir;
 mod tvm;
 mod vm;
-use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
 #[cfg(prom_native)]
 pub use native::PROM_RT_ABI;
 pub use native::{
     NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
     use_typed_native_code,
 };
+use text_fn::TextFn;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
@@ -148,20 +133,6 @@ pub struct Asked {
     pub request: serde_json::Value,
     /// The `retry` field of each attempt after the first, in order.
     pub retries: Vec<serde_json::Value>,
-}
-
-enum Next {
-    Go,
-    Done(Value),
-}
-
-/// The values of a running flow: a slot for each variable, input and loop
-/// item (see [`code`]), `None` while it has no value. The branches of
-/// `together` read the frame from before the block in place (never copied,
-/// never changed).
-struct Frame<'c, 'p> {
-    code: &'c Code<'p>,
-    slots: Vec<Option<Value>>,
 }
 
 /// The shape of a record type or of a choice with fields, kept in
@@ -468,8 +439,8 @@ const MAX_DEPTH: usize = 1000;
 /// In a browser, WebAssembly shares the JavaScript engine's stack (about
 /// 1 MB in Chrome), and the host cannot make it larger. Measured in Chrome
 /// with the playground build, the virtual machine reaches about 1300 levels
-/// before the stack runs out, the tree interpreter about 770, so 250 leaves
-/// a wide margin for both (`playground/test-depth.sh` checks it).
+/// before the stack runs out, so 250 leaves a wide margin
+/// (`playground/test-depth.sh` checks it).
 ///
 /// `PROM_WASM_MAX_DEPTH`, set when building, replaces the limit: only for
 /// that script, which builds a copy with no practical limit to measure how
@@ -495,9 +466,6 @@ pub struct Runtime<'p, 'a> {
     pub path: Vec<StepKey>,
     pub trace: Vec<TraceEntry>,
     depth: usize,
-    /// The flows run so far, made ready to run ([`code`]), by the address
-    /// of the flow.
-    codes: HashMap<usize, Arc<Code<'p>>, BuildAddress>,
     /// Lists for frames and the values given to `run`, to use again.
     spare: Vec<Vec<Option<Value>>>,
     /// Run the branches of `together` one after another, in written order,
@@ -507,8 +475,7 @@ pub struct Runtime<'p, 'a> {
     /// Keep what each question showed the AI in the trace ([`Asked`]), for
     /// trace files.
     pub record: bool,
-    /// Which engine runs the flows: the virtual machine, or the tree
-    /// interpreter (see [`Engine::default_engine`]).
+    /// Which engine runs the flows (see [`Engine::default_engine`]).
     pub engine: Engine,
     /// The values given to [`Runtime::run`] are known to have the types of
     /// the flow's inputs (prom made them: `crate::selfhost` gives the
@@ -527,8 +494,8 @@ pub struct Runtime<'p, 'a> {
     /// How deep flows may run each other before the run stops, in the
     /// browser playground: [`MAX_DEPTH`], but for the selfhost programs,
     /// which the playground lets go as deep as `prom` does (spec/typed.md
-    /// §6.59). Read by the virtual machines, typed and dynamic, and the tree
-    /// interpreter ([`Runtime::max_depth`]).
+    /// §6.59). Read by the virtual machines, typed and dynamic
+    /// ([`Runtime::max_depth`]).
     #[cfg(target_arch = "wasm32")]
     pub(crate) max_depth: usize,
     /// The IR of the flows run so far, by their number in the project's
@@ -543,7 +510,7 @@ pub struct Runtime<'p, 'a> {
     tvm: tvm::Stack,
 }
 
-/// One `ask`, as both engines give it to [`Runtime::ask_with`].
+/// One `ask`, as the engines give it to [`Runtime::ask_with`].
 struct Question<'q> {
     m: usize,
     flow: &'q str,
@@ -575,7 +542,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
             depth: 0,
             #[cfg(target_arch = "wasm32")]
             max_depth: MAX_DEPTH,
-            codes: HashMap::default(),
             spare: vec![],
             in_order: false,
             record: false,
@@ -1088,17 +1054,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    /// `flow` made ready to run, the first time it runs.
-    fn code(&mut self, m: usize, flow: &'p FlowDecl) -> Arc<Code<'p>> {
-        let key = flow as *const FlowDecl as usize;
-        if let Some(c) = self.codes.get(&key) {
-            return c.clone();
-        }
-        let c = Arc::new(self.compile(m, flow));
-        self.codes.insert(key, c.clone());
-        c
-    }
-
     /// An empty list of values, from the ones given back, so that running a
     /// flow allocates nothing for its frame most of the time.
     fn spare(&mut self) -> Vec<Option<Value>> {
@@ -1123,292 +1078,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             return self.typed_run(m, flow, inputs);
         }
         self.given_as_values(flow, &mut inputs);
-        if self.engine != Engine::Tree {
-            return self.vm_run(m, flow, inputs);
-        }
-        if self.depth >= self.max_depth() {
-            return Err(Halt::Error(says::too_deep(self.max_depth())));
-        }
-        for (i, v) in flow.inputs.iter().zip(&inputs) {
-            if v.is_none() {
-                return Err(Halt::Error(format!(
-                    "flow `{}` needs input `{}`",
-                    flow.name.name, i.name.name
-                )));
-            }
-        }
-        let code = self.code(m, flow);
-        let mut slots = self.spare();
-        slots.resize(code.slots, None);
-        let mut inputs = inputs;
-        // Give inputs their declared shape (e.g. choices read from JSON text).
-        for ((i, v), (schema, &slot)) in flow
-            .inputs
-            .iter()
-            .zip(inputs.drain(..))
-            .zip(code.schemas.iter().zip(&code.inputs))
-        {
-            let (schema, key) = schema;
-            let v = v.unwrap_or(Value::Missing);
-            // A list or record given again and again is known to fit.
-            let v = match key.is_some_and(|k| v.has_shape(k)) {
-                true => Ok(v),
-                false => schema.conform(&v),
-            };
-            let v = match v {
-                Ok(typed) => {
-                    if let Some(k) = key {
-                        typed.set_shape(*k);
-                    }
-                    typed
-                }
-                Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
-            };
-            slots[slot] = Some(v);
-        }
-        self.give_back(inputs);
-        let mut fr = Frame { code: &code, slots };
-        self.depth += 1;
-        let out = self.block(&mut fr, &code.body);
-        self.depth -= 1;
-        self.give_back(fr.slots);
-        match out? {
-            Next::Done(v) => Ok(v),
-            Next::Go if flow.gives.is_none() => Ok(Value::Missing),
-            Next::Go => Err(Halt::Error(format!(
-                "flow `{}` ended without `finish`",
-                flow.name.name
-            ))),
-        }
-    }
-
-    fn block(&mut self, fr: &mut Frame<'_, 'p>, stmts: &[St<'p>]) -> Result<Next, Halt> {
-        for s in stmts {
-            if let Next::Done(v) = self.stmt(fr, s)? {
-                return Ok(Next::Done(v));
-            }
-        }
-        Ok(Next::Go)
-    }
-
-    /// Runs the body of a loop once, with `item` in `slot`. The item has no
-    /// value once the loop is left, early or not.
-    fn round(
-        &mut self,
-        fr: &mut Frame<'_, 'p>,
-        slot: Slot,
-        item: Value,
-        body: &[St<'p>],
-    ) -> Result<Next, Halt> {
-        fr.slots[slot] = Some(item);
-        let r = self.block(fr, body);
-        if !matches!(r, Ok(Next::Go)) {
-            fr.slots[slot] = None;
-        }
-        r
-    }
-
-    fn stmt(&mut self, fr: &mut Frame<'_, 'p>, s: &St<'p>) -> Result<Next, Halt> {
-        match s {
-            St::Ask(a) => {
-                let v = self.ask(fr, a)?;
-                fr.slots[a.slot] = Some(v);
-            }
-            St::Set { slot, value } => {
-                let v = self.eval(fr, value)?;
-                fr.slots[*slot] = Some(v);
-            }
-            // `set x to x + more`: appends to the text or list of `x` in
-            // place when no other name shares it, instead of copying it.
-            // The result is the one `value` gives: reading a variable
-            // cannot fail and does nothing else, so `more` can be read
-            // first.
-            St::SetAdd { slot, more, value } => {
-                if fr.slots[*slot].is_some() {
-                    let more = self.eval(fr, more)?;
-                    let current = fr.slots[*slot].replace(Value::Missing);
-                    let current = current.unwrap_or(Value::Missing);
-                    fr.slots[*slot] = Some(add(current, &more)?);
-                } else {
-                    let v = self.eval(fr, value)?;
-                    fr.slots[*slot] = Some(v);
-                }
-            }
-            St::Add { value, slot, name } => {
-                let v = self.eval(fr, value)?;
-                match slot.and_then(|s| fr.slots[s].as_mut()) {
-                    // Copies the items first if another name shares them.
-                    Some(Value::List(items)) => Arc::make_mut(items).push(v),
-                    _ => return Err(Halt::Error(format!("`{name}` is not a list"))),
-                }
-            }
-            St::SetEntry {
-                slot,
-                name,
-                key,
-                value,
-            } => {
-                let key = text_arg("set ...[...] to", self.eval(fr, key)?)?;
-                let v = self.eval(fr, value)?;
-                if matches!(v, Value::Missing) {
-                    return Err(Halt::Error(says::missing_in_table(name, &key)));
-                }
-                match slot.and_then(|s| fr.slots[s].as_mut()) {
-                    // Copies the entries first if another name shares them.
-                    Some(Value::Table(t)) => {
-                        Arc::make_mut(t).insert(key.compact(), v);
-                    }
-                    _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
-                }
-            }
-            St::Remove { key, slot, name } => {
-                let key = text_arg("remove ... from", self.eval(fr, key)?)?;
-                match slot.and_then(|s| fr.slots[s].as_mut()) {
-                    Some(Value::Table(t)) => {
-                        // Nothing to copy when the key is not there.
-                        if t.contains_key(key.as_str()) {
-                            Arc::make_mut(t).remove(key.as_str());
-                        }
-                    }
-                    _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
-                }
-            }
-            St::If {
-                cond,
-                then,
-                otherwise,
-            } => {
-                if self.truthy(fr, cond)? {
-                    return self.block(fr, then);
-                } else if let Some(b) = otherwise {
-                    return self.block(fr, b);
-                }
-            }
-            St::When {
-                subject,
-                arms,
-                otherwise,
-            } => {
-                let body = {
-                    let held;
-                    let subject = value!(self, &*fr, subject, held);
-                    let mut matched = None;
-                    'arms: for (values, body) in arms {
-                        for v in values {
-                            if self.equals(fr, v, subject)? {
-                                matched = Some(body);
-                                break 'arms;
-                            }
-                        }
-                    }
-                    match (matched, otherwise) {
-                        (Some(b), _) | (None, Some(b)) => b,
-                        (None, None) => {
-                            return Err(Halt::Error(says::no_when(subject)));
-                        }
-                    }
-                };
-                return self.block(fr, body);
-            }
-            St::ForEach { slot, iter, body } => {
-                let v = self.eval(fr, iter)?;
-                let Value::List(items) = v else {
-                    return Err(Halt::Error(says::works_on("for each", "a list", v.kind())));
-                };
-                for item in items.iter() {
-                    if let Next::Done(v) = self.round(fr, *slot, item.clone(), body)? {
-                        return Ok(Next::Done(v));
-                    }
-                }
-                fr.slots[*slot] = None;
-            }
-            St::ForRange {
-                slot,
-                from,
-                to,
-                body,
-            } => {
-                let from = int_arg("for each ... from", self.eval(fr, from)?)?;
-                let to = int_arg("for each ... to", self.eval(fr, to)?)?;
-                for n in from..=to {
-                    if let Next::Done(v) = self.round(fr, *slot, Value::Int(n), body)? {
-                        return Ok(Next::Done(v));
-                    }
-                }
-                fr.slots[*slot] = None;
-            }
-            St::RepeatWhile { cond, body, span } => {
-                let limit = self.p.config.max_repeat;
-                let mut rounds: u64 = 0;
-                while self.truthy(fr, cond)? {
-                    if rounds >= limit {
-                        let file = self.p.sources.get(span.file);
-                        let (line, _) = file.line_col(span.start as usize);
-                        return Err(Halt::Error(format!(
-                            "the `repeat while` loop on line {line} of {} ran {limit} times and was stopped; \
-                             check that its condition becomes `no`, or raise `max_repeat` under `[run]` in prom.toml",
-                            file.path.display()
-                        )));
-                    }
-                    rounds += 1;
-                    if let Next::Done(v) = self.block(fr, body)? {
-                        return Ok(Next::Done(v));
-                    }
-                }
-            }
-            St::Finish(value) => {
-                let v = match value {
-                    Some(e) => self.eval(fr, e)?,
-                    None => Value::Missing,
-                };
-                return Ok(Next::Done(v));
-            }
-            St::Stop(message) => {
-                let held;
-                let msg = value!(self, &*fr, message, held);
-                return Err(Halt::Stop(msg.to_string()));
-            }
-            St::HandOver(run) => {
-                let v = self.run_call(fr, run)?;
-                return Ok(Next::Done(v));
-            }
-            St::Together(branches) => self.together(fr, branches)?,
-            St::Expr(e) => {
-                self.eval(fr, e)?;
-            }
-        }
-        Ok(Next::Go)
-    }
-
-    fn ask(&mut self, fr: &Frame<'_, 'p>, a: &AskCode<'p>) -> Result<Value, Halt> {
-        let (m, flow, ask) = (fr.code.m, fr.code.flow, a.ask);
-        let values: Vec<(String, Value)> = match &a.about {
-            About::Given(list) => {
-                let mut out = vec![];
-                for (name, e) in list {
-                    out.push((name.clone(), self.eval(fr, e)?));
-                }
-                out
-            }
-            About::Inputs(inputs) => inputs
-                .iter()
-                .map(|(name, slot)| {
-                    let v = slot.and_then(|s| fr.slots[s].clone());
-                    (name.to_string(), v.unwrap_or(Value::Missing))
-                })
-                .collect(),
-        };
-        let q = Question {
-            m,
-            flow: &flow.name.name,
-            name: &ask.name.name,
-            prompt: &ask.prompt,
-            answer: &ask.answer,
-            using: ask.using.as_ref().map(|u| u.name.as_str()),
-            with: &ask.with,
-            fallback: a.fallback,
-        };
-        self.ask_with(&q, values)
+        self.vm_run(m, flow, inputs)
     }
 
     /// Asks question `q` about `values` (worked out by the engine), and
@@ -1497,555 +1167,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.path.push(key);
         Ok(value)
     }
-
-    /// One line of `together`, reading the values from before the block:
-    /// where its value goes, and the value.
-    fn branch(&mut self, fr: &Frame<'_, 'p>, b: &Branch<'p>) -> Result<(Slot, Value), Halt> {
-        match b {
-            Branch::Ask(a) => self.ask(fr, a).map(|v| (a.slot, v)),
-            Branch::Set { slot, value } => self.eval(fr, value).map(|v| (*slot, v)),
-            Branch::Other => Err(Halt::Error(
-                "each line inside `together` is an `ask` or a `set`".into(),
-            )),
-        }
-    }
-
-    /// Runs each branch of `together` on its own thread and waits for all.
-    ///
-    /// Branches read the values from before the block in place and each makes
-    /// one new value; `prom check` makes sure no branch reads another's. The
-    /// results, the path and the trace are merged in the order the branches
-    /// are written, and when several fail, the first one written decides, so
-    /// a run never depends on which branch happened to finish first. When
-    /// one fails, the questions the others asked are still recorded (when
-    /// [`Runtime::record`] is set), in written order, marked `failed_block`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn together(&mut self, fr: &mut Frame<'_, 'p>, branches: &[Branch<'p>]) -> Result<(), Halt> {
-        if self.in_order {
-            return self.together_in_order(fr, branches);
-        }
-        type Done = (Result<(Slot, Value), Halt>, Vec<TraceEntry>, Vec<StepKey>);
-        let (p, ai, depth, record) = (self.p, self.ai, self.depth, self.record);
-        let codes = &self.codes;
-        let shared: &Frame = fr;
-        let results: Vec<Done> = std::thread::scope(|scope| {
-            let handles: Vec<_> = branches
-                .iter()
-                .map(|b| {
-                    // Branches can run flows too, so they get the same
-                    // large stack as the outermost run.
-                    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
-                    builder.spawn_scoped(scope, move || {
-                        let mut rt = Runtime {
-                            p,
-                            ai,
-                            path: vec![],
-                            trace: vec![],
-                            depth,
-                            codes: codes.clone(),
-                            spare: vec![],
-                            in_order: false,
-                            record,
-                            engine: Engine::Tree,
-                            trusted: false,
-                            keep_given: false,
-                            irs: vec![],
-                            stack: vec![],
-                            frames: vec![],
-                            tvm: tvm::Stack::default(),
-                        };
-                        let done = rt.branch(shared, b);
-                        (done, rt.trace, rt.path)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    let failed = |why: String| (Err(Halt::Error(why)), vec![], vec![]);
-                    match h {
-                        Ok(h) => h
-                            .join()
-                            .unwrap_or_else(|_| failed("a branch of `together` crashed".into())),
-                        Err(e) => failed(format!("cannot start a branch: {e}")),
-                    }
-                })
-                .collect()
-        });
-        if let Some(halt) = results.iter().find_map(|(r, ..)| r.as_ref().err().cloned()) {
-            for (_, trace, _) in results.into_iter().filter(|_| self.record) {
-                self.trace.extend(trace.into_iter().map(|mut t| {
-                    t.failed_block = true;
-                    t
-                }));
-            }
-            return Err(halt);
-        }
-        for (r, trace, path) in results {
-            if let Ok((slot, value)) = r {
-                fr.slots[slot] = Some(value);
-            }
-            self.trace.extend(trace);
-            self.path.extend(path);
-        }
-        Ok(())
-    }
-
-    /// In WebAssembly there are no threads: the branches run one after the
-    /// other, in the order they are written, with the same rules (each reads
-    /// only the values from before the block; results are merged in written
-    /// order; the first branch written that fails decides).
-    #[cfg(target_arch = "wasm32")]
-    fn together(&mut self, fr: &mut Frame<'_, 'p>, branches: &[Branch<'p>]) -> Result<(), Halt> {
-        self.together_in_order(fr, branches)
-    }
-
-    fn together_in_order(
-        &mut self,
-        fr: &mut Frame<'_, 'p>,
-        branches: &[Branch<'p>],
-    ) -> Result<(), Halt> {
-        let mut done = Vec::with_capacity(branches.len());
-        let mark = self.trace.len();
-        for b in branches {
-            match self.branch(fr, b) {
-                Ok(d) => done.push(d),
-                Err(halt) => {
-                    for t in &mut self.trace[mark..] {
-                        t.failed_block = self.record;
-                    }
-                    return Err(halt);
-                }
-            }
-        }
-        for (slot, value) in done {
-            fr.slots[slot] = Some(value);
-        }
-        Ok(())
-    }
-
-    fn run_call(&mut self, fr: &Frame<'_, 'p>, run: &RunCode<'p>) -> Result<Value, Halt> {
-        let (tm, flow) = match &run.target {
-            Ok(t) => *t,
-            Err(e) => return Err(Halt::Error(e.clone())),
-        };
-        let mut given = self.spare();
-        for e in &run.args {
-            match self.eval(fr, e) {
-                Ok(v) => given.push(Some(v)),
-                Err(h) => {
-                    self.give_back(given);
-                    return Err(h);
-                }
-            }
-        }
-        // Inputs not given explicitly are passed by name.
-        let mut inputs = self.spare();
-        inputs.extend(run.inputs.iter().map(|from| match from {
-            From::Arg(k) => given[*k].take(),
-            From::Name(slot) => slot.and_then(|s| fr.slots[s].clone()),
-        }));
-        self.give_back(given);
-        // Only a running flow runs another, so this is never the outermost
-        // run and needs no thread of its own.
-        self.run_flow(tm, flow, inputs)
-    }
-
-    // ----- expressions -----
-
-    /// A condition: yes or no. The ones that compare are worked out here
-    /// directly, without making a yes/no value first.
-    fn truthy(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
-        match e {
-            Ex::Not(inner) => return Ok(!self.truthy(fr, inner)?),
-            Ex::And(l, r) => return Ok(self.truthy(fr, l)? && self.truthy(fr, r)?),
-            Ex::Or(l, r) => return Ok(self.truthy(fr, l)? || self.truthy(fr, r)?),
-            Ex::IsText { value, text, eq } => {
-                let held;
-                return Ok(is_text(value!(self, fr, value, held), text) == *eq);
-            }
-            Ex::Binary(
-                op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
-                l,
-                r,
-            ) => {
-                let (held_l, held_r);
-                let a = value!(self, fr, l, held_l);
-                let b = value!(self, fr, r, held_r);
-                return compare(*op, a, b);
-            }
-            Ex::OneOfValue { .. } | Ex::OneOf { .. } => return self.one_of(fr, e),
-            _ => {}
-        }
-        let held;
-        match value!(self, fr, e, held) {
-            Value::Bool(b) => Ok(*b),
-            other => Err(Halt::Error(says::not_yes_no(other.kind()))),
-        }
-    }
-
-    /// The value of `e`, worked out. Where only a look at it is needed,
-    /// `value!` lends it instead, when it can (see [`lend`]).
-    fn eval(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<Value, Halt> {
-        Ok(match e {
-            Ex::Const(v) | Ex::Text(v) => v.clone(),
-            Ex::Var { slot, label } => fr.slots[*slot].as_ref().unwrap_or(label).clone(),
-            Ex::Field {
-                base,
-                name,
-                root,
-                unset,
-            } => {
-                if let Some(s) = root
-                    && fr.slots[*s].is_none()
-                {
-                    return unset.clone().map_err(Halt::Error);
-                }
-                let held;
-                match value!(self, fr, base, held) {
-                    Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
-                    Value::Missing => {
-                        return Err(Halt::Error(says::field_of_missing(name)));
-                    }
-                    other => {
-                        return Err(Halt::Error(says::no_field(other.kind(), name)));
-                    }
-                }
-            }
-            Ex::Unset(v) => return v.clone().map_err(Halt::Error),
-            // `list[i]` is `item(list, i)`: items are numbered from 1.
-            // `table[k]` is the value of key `k`, or `missing`.
-            Ex::Index(base, idx) => {
-                let (held, held_i);
-                let base = value!(self, fr, base, held);
-                let i = value!(self, fr, idx, held_i);
-                match base {
-                    Value::Table(t) => {
-                        let key = text_ref("table[...]", i)?;
-                        t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
-                    }
-                    base => item(base, i)?,
-                }
-            }
-            Ex::Has(table, key) => {
-                let (held, held_key);
-                let t = value!(self, fr, table, held);
-                let key = text_ref("has", value!(self, fr, key, held_key))?;
-                match t {
-                    Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
-                    other => {
-                        return Err(Halt::Error(says::works_on("has", "a table", other.kind())));
-                    }
-                }
-            }
-            Ex::Call(c) => self.call(fr, c)?,
-            Ex::Run(run) => self.run_call(fr, run)?,
-            Ex::Not(inner) => Value::Bool(!self.truthy(fr, inner)?),
-            Ex::Neg(inner) => {
-                let held;
-                match value!(self, fr, inner, held) {
-                    // The least integer has no opposite: too large, as `-`
-                    // of two integers says.
-                    Value::Int(n) => n.checked_neg().map(Value::Int).ok_or_else(too_large)?,
-                    Value::Num(n) => Value::Num(-n),
-                    other => {
-                        return Err(Halt::Error(says::works_on("-", "a number", other.kind())));
-                    }
-                }
-            }
-            Ex::And(l, r) => Value::Bool(self.truthy(fr, l)? && self.truthy(fr, r)?),
-            Ex::Or(l, r) => Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?),
-            Ex::IsText { value, text, eq } => {
-                let held;
-                Value::Bool(is_text(value!(self, fr, value, held), text) == *eq)
-            }
-            // `+` may append to its left side in place, so it takes it.
-            Ex::Binary(BinOp::Add, l, r) => {
-                // Counting: two integers, nothing to take.
-                if let (Some(Value::Int(x)), Some(Value::Int(y))) = (lend(fr, l), lend(fr, r)) {
-                    return x.checked_add(*y).map(Value::Int).ok_or_else(too_large);
-                }
-                let a = self.eval(fr, l)?;
-                let held;
-                add(a, value!(self, fr, r, held))?
-            }
-            Ex::Binary(op, l, r) => {
-                let (held_l, held_r);
-                let a = value!(self, fr, l, held_l);
-                let b = value!(self, fr, r, held_r);
-                binary(*op, a, b)?
-            }
-            Ex::OneOfValue { .. } | Ex::OneOf { .. } => Value::Bool(self.one_of(fr, e)?),
-            Ex::List(items) => {
-                let mut out = Vec::with_capacity(items.len());
-                for i in items {
-                    out.push(self.eval(fr, i)?);
-                }
-                Value::list(out)
-            }
-            Ex::Record {
-                values,
-                layout,
-                kind,
-            } => {
-                let mut given = self.spare();
-                for v in values {
-                    match self.eval(fr, v) {
-                        Ok(v) => given.push(Some(v)),
-                        Err(h) => {
-                            self.give_back(given);
-                            return Err(h);
-                        }
-                    }
-                }
-                let fields = layout
-                    .iter()
-                    .map(|(k, from)| {
-                        let v = match from {
-                            Some(i) => given[*i].take(),
-                            None => kind.clone(),
-                        };
-                        (k.clone(), v.unwrap_or(Value::Missing))
-                    })
-                    .collect();
-                self.give_back(given);
-                Value::sorted_record(fields)
-            }
-            Ex::Update(base, fields) => {
-                let Value::Record(mut r) = self.eval(fr, base)? else {
-                    return Err(Halt::Error("`with` needs a record".into()));
-                };
-                for (k, v) in fields {
-                    let v = self.eval(fr, v)?;
-                    // Copies the fields first if another name shares them.
-                    r.insert(k.clone(), v);
-                }
-                Value::Record(r)
-            }
-            Ex::Fail(why) => return Err(Halt::Error(why.clone())),
-        })
-    }
-
-    fn call(&mut self, fr: &Frame<'_, 'p>, c: &Call<'p>) -> Result<Value, Halt> {
-        match c {
-            Call::Count(x) => {
-                let held;
-                match value!(self, fr, x, held) {
-                    Value::List(items) => Ok(Value::Int(items.len() as i64)),
-                    Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
-                    Value::Table(t) => Ok(Value::Int(t.len() as i64)),
-                    other => Err(Halt::Error(says::works_on(
-                        "count",
-                        "a list, text or a table",
-                        other.kind(),
-                    ))),
-                }
-            }
-            // The keys in Unicode code point order (`Entries::keys` sorts them
-            // by their UTF-8 bytes, which is the same order).
-            Call::Keys(x) => {
-                let held;
-                match value!(self, fr, x, held) {
-                    Value::Table(t) => Ok(Value::list(
-                        t.keys().map(|k| Value::Text(k.clone())).collect(),
-                    )),
-                    other => Err(Halt::Error(says::works_on("keys", "a table", other.kind()))),
-                }
-            }
-            Call::Sum(list, field) => {
-                let held;
-                let v = value!(self, fr, list, held);
-                let Value::List(items) = v else {
-                    return Err(Halt::Error(says::works_on("sum", "a list", v.kind())));
-                };
-                let mut total = Value::Int(0);
-                for it in items.iter() {
-                    let v = match it {
-                        Value::Record(r) => r.get(field).unwrap_or(&MISSING),
-                        other => other,
-                    };
-                    total = arith(BinOp::Add, &total, v)?;
-                }
-                Ok(total)
-            }
-            Call::ReadFile(path) => {
-                let held;
-                let path = text_ref("read_file", value!(self, fr, path, held))?;
-                read_project_file(self.p, path).map(Value::text)
-            }
-            Call::First(list) | Call::Last(list) => {
-                let name = if matches!(c, Call::First(_)) {
-                    "first"
-                } else {
-                    "last"
-                };
-                let held;
-                match value!(self, fr, list, held) {
-                    Value::List(items) => {
-                        let pick = if name == "first" {
-                            items.first()
-                        } else {
-                            items.last()
-                        };
-                        let pick = pick.cloned();
-                        pick.ok_or_else(|| Halt::Error(says::empty_list(name)))
-                    }
-                    other => Err(Halt::Error(says::works_on(name, "a list", other.kind()))),
-                }
-            }
-            Call::Part(args) => {
-                let [list, from, to] = &**args;
-                let (held, held_from, held_to);
-                let v = value!(self, fr, list, held);
-                let from = int_ref("part", value!(self, fr, from, held_from))?;
-                let to = int_ref("part", value!(self, fr, to, held_to))?;
-                let (skip, take) = part_range(from, to);
-                match v {
-                    Value::List(items) => Ok(Value::list(
-                        items.iter().skip(skip).take(take).cloned().collect(),
-                    )),
-                    Value::Text(t) => {
-                        Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
-                    }
-                    other => Err(not_part(other)),
-                }
-            }
-            Call::Item(list, i) => {
-                let (held, held_i);
-                let list = value!(self, fr, list, held);
-                item(list, value!(self, fr, i, held_i))
-            }
-            // The default is worked out only when it is needed.
-            Call::ValueOr(x, default) => match self.eval(fr, x)? {
-                Value::Missing => self.eval(fr, default),
-                v => Ok(v),
-            },
-            Call::Sort(list, field) => {
-                let held;
-                let v = value!(self, fr, list, held);
-                let Value::List(items) = v else {
-                    return Err(Halt::Error(says::works_on("sort", "a list", v.kind())));
-                };
-                sort(items, *field).map(Value::list)
-            }
-            Call::Div(a, b) | Call::Rem(a, b) => {
-                let name = if matches!(c, Call::Div(..)) {
-                    "div"
-                } else {
-                    "rem"
-                };
-                let (held_a, held_b);
-                let a = int_ref(name, value!(self, fr, a, held_a))?;
-                let b = int_ref(name, value!(self, fr, b, held_b))?;
-                div_rem(name, a, b)
-            }
-            Call::Plain(name, f, args) => {
-                // Lent where they can be; the others are worked out, in order.
-                // The built-ins take at most two values; an unknown name may
-                // be given more.
-                if let [a] = &args[..] {
-                    let held;
-                    return text_builtin(name, *f, &[value!(self, fr, a, held)]);
-                }
-                if let [a, b] = &args[..] {
-                    let (held_a, held_b);
-                    let a = value!(self, fr, a, held_a);
-                    let b = value!(self, fr, b, held_b);
-                    return text_builtin(name, *f, &[a, b]);
-                }
-                let mut held = Vec::with_capacity(args.len());
-                for a in args {
-                    if lend(fr, a).is_none() {
-                        held.push(self.eval(fr, a)?);
-                    }
-                }
-                let mut held = held.iter();
-                let values: Vec<&Value> = args
-                    .iter()
-                    .map(|a| lend(fr, a).unwrap_or_else(|| held.next().unwrap_or(&MISSING)))
-                    .collect();
-                text_builtin(name, *f, &values)
-            }
-        }
-    }
-
-    /// `x is one of ...` and `x is not one of ...`.
-    fn one_of(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
-        Ok(match e {
-            Ex::OneOfValue {
-                value,
-                only,
-                negated,
-            } => {
-                let (held, held_only);
-                let v = value!(self, fr, value, held);
-                let found = match value!(self, fr, only, held_only) {
-                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
-                    other => other == v,
-                };
-                found != *negated
-            }
-            Ex::OneOf {
-                value,
-                items,
-                negated,
-            } => {
-                let held;
-                let v = value!(self, fr, value, held);
-                let mut found = false;
-                for it in items {
-                    if self.equals(fr, it, v)? {
-                        found = true;
-                        break;
-                    }
-                }
-                found != *negated
-            }
-            _ => unreachable!("not `one of`"),
-        })
-    }
-
-    /// Whether `e` equals `v`, without making a value for a text written in
-    /// the program (`c is "#"`, `when c is "("`, `is one of "a", "b"`).
-    fn equals(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>, v: &Value) -> Result<bool, Halt> {
-        Ok(match e {
-            Ex::Text(Value::Text(t)) => is_text(v, t.as_str()),
-            _ => {
-                let held;
-                value!(self, fr, e, held) == v
-            }
-        })
-    }
 }
 
 /// `missing`, to lend where a value has no field of a name.
 pub(crate) static MISSING: Value = Value::Missing;
-
-/// The value of `e` without working anything out, where it is a name, the
-/// fields of a name or a value written in the program: lent by the frame or
-/// the code, so looking at it copies nothing. `None` for anything else, and
-/// where reading a field would fail.
-#[inline]
-fn lend<'f>(fr: &'f Frame<'_, '_>, e: &'f Ex<'_>) -> Option<&'f Value> {
-    match e {
-        Ex::Const(v) | Ex::Text(v) => Some(v),
-        Ex::Var { slot, label } => Some(fr.slots[*slot].as_ref().unwrap_or(label)),
-        Ex::Field {
-            base, name, root, ..
-        } => {
-            if let Some(s) = root
-                && fr.slots[*s].is_none()
-            {
-                return None;
-            }
-            match lend(fr, base)? {
-                Value::Record(r) => Some(r.get_name(name).unwrap_or(&MISSING)),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
 
 /// `a <op> b` for the operators that compare or count, `+` aside.
 fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
@@ -2074,18 +1199,6 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Result<bool, Halt> {
             }
         }
     })
-}
-
-/// Whether `v` is text (or an answer) spelled `s`, or a value of a choice
-/// with fields whose option is `s`.
-pub(crate) fn is_text(v: &Value, s: &str) -> bool {
-    match v {
-        Value::Text(t) | Value::Choice(t) => t.is(s),
-        Value::Record(r) => {
-            matches!(r.kind(), Some(Value::Text(t) | Value::Choice(t)) if t.is(s))
-        }
-        _ => false,
-    }
 }
 
 /// [`is_text`], `s` a text of the program (compared whole when both are
@@ -2212,10 +1325,6 @@ fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
         Value::Text(s) => Ok(s),
         other => Err(Halt::Error(says::needs_text(name, other.kind()))),
     }
-}
-
-fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
-    int_ref(name, &v)
 }
 
 fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {

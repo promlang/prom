@@ -45,10 +45,10 @@ which are the boundary between native code and the runtime kernel. The
 typed IR keeps that boundary for what it does not do itself (kernel
 functions, typed.md §6.1).
 
-The tree interpreter that came before the virtual machines
-(`src/runtime/code.rs`) is kept behind `PROM_ENGINE=tree` (or
-`PROM_INTERP=tree`), and `tests/engines.rs` checks that all engines give
-the same results.
+The tree interpreter that came before the virtual machines was kept
+behind `PROM_ENGINE=tree` to compare with until it was removed after prom
+0.17 (typed.md §6.72); `PROM_ENGINE=tree` is now refused. `tests/engines.rs`
+checks that all engines give the same results.
 
 ## 1. Flows and frames
 
@@ -235,7 +235,7 @@ between generated code and the runtime kernel.
 | `vm_call` | `Run` | works out the values given, moves them into a new frame, then `vm_start` |
 | `vm_start` | `vm_call`, `vm_enter` | fails when flows run more than 1,000 levels deep (250 in a browser), when an input has no value, or when an input does not fit its declared type (the checks on outside values); gives each input its declared shape; runs the flow |
 | `vm_inputs` | `Inputs` | the same checks for a flow run in place |
-| `vm_ask` | `Ask` | asks a question: the request, pretended answers in tests, the answer checked against its type, an answer outside the list going to `otherwise`, the path and the trace (`Runtime::ask_with`, shared with the tree interpreter) |
+| `vm_ask` | `Ask` | asks a question: the request, pretended answers in tests, the answer checked against its type, an answer outside the list going to `otherwise`, the path and the trace (`Runtime::ask_with`, shared with the typed engines) |
 | `vm_together` | `Together` | runs each branch on its own thread with a copy of the frame (values are shared, never changed), merges values, the path and the trace in written order, the first branch written that fails deciding; in written order, one after the other, with `in_order` and in WebAssembly |
 | `vm_builtin` | `Call`, `CallN` | the built-ins (`spec/core.md` §5.10), files read with `read_file` included |
 | `vm_record`, `vm_add` | `Record`, `Add` | records and `+` |
@@ -288,8 +288,10 @@ checker's type of each input and variable of the named flows, and how
 many reads may find a variable without a value. `PROM_ENGINE` picks the
 engine: `native` (typed native code, the default where it is built in),
 `vm` (the typed virtual machine, the default elsewhere), `vm-dyn` (the
-virtual machine of this IR), `native-dyn` (§9) or `tree` (the tree
-interpreter; `PROM_INTERP=tree` too); typed.md §6.9.
+virtual machine of this IR) or `native-dyn` (§9); typed.md §6.9.
+`PROM_ENGINE=tree` (or `PROM_INTERP=tree`), the tree interpreter removed
+after prom 0.17, is refused: the command stops with exit code 2 and a
+line naming the engines (typed.md §6.72).
 
 For example, this flow:
 

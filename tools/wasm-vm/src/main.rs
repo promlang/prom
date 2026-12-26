@@ -49,7 +49,11 @@ fn main() -> ExitCode {
         match args.first().map(String::as_str) {
             Some("--engine") if args.len() > 1 => {
                 let Some(e) = Engine::named(&args[1]) else {
-                    eprintln!("unknown engine {}", args[1]);
+                    eprintln!(
+                        "unknown engine {}: the engines are {}",
+                        args[1],
+                        Engine::NAMES
+                    );
                     return ExitCode::from(2);
                 };
                 engine = e;

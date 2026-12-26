@@ -23,8 +23,8 @@
 //! (`together`, whose branches run on other threads) runs on the virtual
 //! machine, whole.
 
-use super::super::code::TextFn;
 use super::super::ir::{Builtin, Fits, Ins, Ir, Op};
+use super::super::text_fn::TextFn;
 use super::super::vm::{IrCache, Step, fast_count, path, switch_to};
 use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text_of};
 use super::NativeStats;

@@ -86,8 +86,8 @@ pub fn last_panic() -> String {
 
 /// Picks the engine that runs flows from now on (`run`, `test`): `vm` (the
 /// typed virtual machine, spec/typed.md §6.6, the default), `vm-dyn` (the
-/// dynamic one, kept for one release) or `tree`. Gives whether the name is
-/// one of them. A run request may also name its engine (`"engine": "vm-dyn"`).
+/// dynamic one, kept for one release). Gives whether the name is one of
+/// them (`tree`, the tree interpreter removed after prom 0.17, is not). A run request may also name its engine (`"engine": "vm-dyn"`).
 #[wasm_bindgen]
 pub fn set_engine(name: &str) -> bool {
     match Engine::named(name) {

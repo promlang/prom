@@ -227,11 +227,6 @@ fn the_front_end_written_in_prom_is_the_only_one() {
             &["selfhost-typed"],
         ),
         (
-            &["check", "main.prom"],
-            &[("PROM_ENGINE", "tree")],
-            &["selfhost-typed"],
-        ),
-        (
             &["run", "helper.prom", "hi", "--no-trace"],
             &[("PROM_ENGINE", "vm-dyn")],
             &["prom-asts", "selfhost"],
@@ -282,6 +277,46 @@ fn the_flags_of_the_rust_front_end_are_refused() {
         }
     }
     assert!(!dir.join(".prom-cache").exists());
+    assert!(!dir.join("program").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The tree interpreter was removed after prom 0.17 (PROM-154):
+/// `PROM_ENGINE=tree`, and `PROM_INTERP=tree` that also named it, are
+/// refused by every command, with exit code 2 and a line naming the
+/// engines there are, and nothing else is done.
+#[test]
+fn the_tree_engine_is_refused() {
+    let dir = folder_named("prom-cli-no-tree");
+    for var in ["PROM_ENGINE", "PROM_INTERP"] {
+        for args in [
+            &["check", "main.prom"][..],
+            &["run", "helper.prom", "hi", "--no-trace"],
+            &["test", "main.prom", "--offline"],
+            &["build", "main.prom", "-o", "program"],
+            &["serve", "main.prom"],
+            &["replay", "trace.json"],
+            &["lsp"],
+            &["--version"],
+        ] {
+            let (out, stdout, stderr) = prom_env(&dir, args, &[(var, "tree")]);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{var} {args:?}: {stdout}{stderr}"
+            );
+            assert!(stdout.is_empty(), "{var} {args:?}: {stdout}");
+            assert_eq!(
+                stderr,
+                format!(
+                    "prom: {var}=tree is no longer taken: the tree interpreter was removed after prom 0.17; PROM_ENGINE names native, vm, vm-dyn or native-dyn\n"
+                ),
+                "{var} {args:?}"
+            );
+        }
+    }
+    assert!(!dir.join(".prom-cache").exists());
+    assert!(!dir.join(".prom-traces").exists());
     assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -505,7 +540,7 @@ fn lowering_takes_the_prom_checkers_types() {
         ),
     ];
     let strict = [("PROM_TYPES_STRICT", "1")];
-    for engine in ["native", "vm", "vm-dyn", "native-dyn", "tree"] {
+    for engine in ["native", "vm", "vm-dyn", "native-dyn"] {
         for (name, case) in &cases {
             let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
             kept_env(&dir, name, case, &[("PROM_ENGINE", engine)]);
@@ -716,7 +751,7 @@ fn beside_unsound(name: &str) -> TempDir {
 /// The engines a run can be asked for (`PROM_ENGINE`): the native ones
 /// only in a build that has them.
 fn every_engine() -> Vec<&'static str> {
-    let mut engines = vec!["vm", "vm-dyn", "tree"];
+    let mut engines = vec!["vm", "vm-dyn"];
     if cfg!(feature = "native") {
         engines.extend(["native", "native-dyn"]);
     }
@@ -783,7 +818,7 @@ fn a_lone_file_is_replayed_beside_files_with_errors_on_every_engine() {
     let (out, _, stderr) = prom_env(
         &dir,
         &["run", "shout.prom", "hi"],
-        &[("PROM_ENGINE", "tree")],
+        &[("PROM_ENGINE", "vm-dyn")],
     );
     assert!(out.status.success(), "{stderr}");
     let traces: Vec<String> = std::fs::read_dir(dir.join(".prom-traces"))
@@ -838,6 +873,20 @@ fn a_lone_file_is_built_beside_files_with_errors() {
             .env("NO_COLOR", "1")
             .output()
             .unwrap();
+        // `PROM_ENGINE=tree` is refused there too, as by `prom`.
+        let tree = Command::new(dir.join("program"))
+            .args(["hi", "--no-trace"])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", "tree")
+            .output()
+            .unwrap();
+        assert_eq!(tree.status.code(), Some(2), "{engine}: {tree:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&tree.stderr),
+            "program: PROM_ENGINE=tree is no longer taken: the tree interpreter was removed after prom 0.17; PROM_ENGINE names native, vm, vm-dyn or native-dyn\n",
+            "{engine}"
+        );
         let _ = std::fs::remove_file(dir.join("program"));
         let err = String::from_utf8_lossy(&ran.stderr);
         assert!(ran.status.success(), "{engine}: {err}");
@@ -859,7 +908,7 @@ fn a_file_with_errors_stops_before_it_is_lowered_on_every_engine() {
     let (out, _, stderr) = prom_env(
         &dir,
         &["run", "shout.prom", "hi"],
-        &[("PROM_ENGINE", "tree")],
+        &[("PROM_ENGINE", "vm-dyn")],
     );
     assert!(out.status.success(), "{stderr}");
     let traces: Vec<String> = std::fs::read_dir(dir.join(".prom-traces"))

@@ -4,7 +4,7 @@
 //! most work on typed values; the others make `Value`s of their values and
 //! call today's functions, then make typed what those give.
 
-use super::super::code::TextFn;
+use super::super::text_fn::TextFn;
 use super::*;
 use crate::runtime::tir::KFn;
 

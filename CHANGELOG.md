@@ -133,6 +133,24 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   new module's code; the playground's module, which never formats, is
   the same size within 0.7%.
 
+### Removed
+
+- The tree interpreter (`PROM_ENGINE=tree`, or `PROM_INTERP=tree`), the
+  engine that walked the syntax tree and was kept only to compare the
+  others with (PROM-154, M10 T5; spec/typed.md §6.72): the first step of
+  moving lowering into prom, so that the Rust syntax tree can go.
+  `PROM_ENGINE=tree` and `PROM_INTERP=tree` are refused, with exit code 2
+  and a line naming the engines there are (`native`, `vm`, `vm-dyn`,
+  `native-dyn`), by every command and by the executables `prom build`
+  makes; the playground's `set_engine("tree")` gives `false`. The other
+  engines print the same, byte for byte, and are as fast as before; the
+  tests that compared five engines compare the four left, the dynamic
+  virtual machine the reference. 1,634 lines of Rust fewer
+  (`src/runtime/code.rs` and the half of `src/runtime.rs` that ran its
+  code); `prom` is 66 KB smaller (11.02 MB stripped for
+  aarch64-apple-darwin) and the browser playground's module 1.9%
+  (1.3% with brotli).
+
 ## [0.17.0] - 2026-12-24
 
 M9 is done: prom reads its programs only with the front end written in

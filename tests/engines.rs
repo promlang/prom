@@ -4,9 +4,10 @@
 //! typed native code (`PROM_ENGINE=native`, the default where it is built
 //! in, `src/runtime/tvm/tnative.rs`, blocks counted too), the dynamic
 //! virtual machine (`PROM_ENGINE=vm-dyn`, `src/runtime/vm.rs`, kept for one
-//! release: the reference the others are compared with), the dynamic
-//! native engine (`PROM_ENGINE=native-dyn`, `src/runtime/native/`) and the
-//! tree interpreter (`PROM_ENGINE=tree`, `src/runtime/code.rs`).
+//! release: the reference the others are compared with) and the dynamic
+//! native engine (`PROM_ENGINE=native-dyn`, `src/runtime/native/`). The
+//! tree interpreter (`PROM_ENGINE=tree`) was compared here too until it
+//! was removed after prom 0.17.
 //!
 //! For every project and `.prom` file under `examples/` and
 //! `tests/fixtures/offline/`, and for `selfhost/`, each engine runs:
@@ -19,9 +20,8 @@
 //! - the tests again, on the trees of the parser written in prom
 //!   (`prom test --selfhost`), which must give the same outcomes.
 //!
-//! All must agree exactly, byte for byte. Every engine but the tree
-//! interpreter must also give the same document of the checker written in prom for every
-//! checker input: each `.prom` file under `examples/`, `tests/fixtures/`
+//! All must agree exactly, byte for byte. Every engine must also give the
+//! same document of the checker written in prom for every checker input: each `.prom` file under `examples/`, `tests/fixtures/`
 //! and `selfhost/`, and each folder that holds one. The engine is chosen
 //! for the whole process, so everything runs in one test. The native
 //! engines run twice, with a cache of compiled code: compiling, then
@@ -121,10 +121,9 @@ fn the_engines_agree() {
         Engine::set_default(engine);
         all.iter().map(|t| results(t)).collect::<Vec<_>>()
     };
-    let mut engines = vec![("tree", run_all(Engine::Tree))];
     // The typed virtual machine, its blocks counted (debug builds).
     prom::runtime::count_blocks(true);
-    engines.push(("vm", run_all(Engine::Vm)));
+    let mut engines = vec![("vm", run_all(Engine::Vm))];
     if Engine::native_available() {
         prom::runtime::compile_in_background(false);
         // Its compiled code (spec/typed.md §6.2.1), blocks counted too; twice,
@@ -239,8 +238,8 @@ fn checker_inputs() -> Vec<PathBuf> {
 }
 
 /// The document of the checker written in prom for every checker input,
-/// under each engine but the tree interpreter (`vm`, `native`, `vm-dyn`,
-/// `native-dyn`): the same, byte for byte.
+/// under each engine (`vm`, `native`, `vm-dyn`, `native-dyn`): the same,
+/// byte for byte.
 fn every_checker_input_agrees() {
     let inputs = checker_inputs();
     assert!(inputs.len() > 80, "found only {} inputs", inputs.len());
@@ -797,7 +796,7 @@ fn closed_types_given_more_fields_from_outside() {
             r#"{"t": {"name": "z", "weight": 1, "extra": {"deep": [1, 2]}}}"#,
         ),
     ];
-    let mut engines = vec!["tree", "vm", "native-dyn", "native"];
+    let mut engines = vec!["vm", "native-dyn", "native"];
     if !Engine::native_available() {
         engines.retain(|e| !e.starts_with("native"));
     }

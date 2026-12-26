@@ -2326,40 +2326,6 @@ fn fields_fit(fields: &[FieldSchema], r: &FieldSlice) -> bool {
     })
 }
 
-/// Hashes addresses: they are not chosen by anyone, so a fast mix is
-/// enough.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct BuildAddress;
-
-impl std::hash::BuildHasher for BuildAddress {
-    type Hasher = AddressHasher;
-    fn build_hasher(&self) -> AddressHasher {
-        AddressHasher(0)
-    }
-}
-
-pub(crate) struct AddressHasher(u64);
-
-impl std::hash::Hasher for AddressHasher {
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 29)
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.write_u64(*b as u64);
-        }
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(n as u64);
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
