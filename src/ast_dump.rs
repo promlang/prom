@@ -135,7 +135,7 @@ impl Dumper<'_> {
 
     fn file(&self, f: &File) -> J {
         let decls = f.decls.iter().map(|d| self.decl(d)).collect();
-        let (end_line, end_col) = self.file.line_col(self.file.text.len());
+        let (end_line, end_col) = self.file.line_col(self.file.text().len());
         J::Obj(vec![
             ("kind", s("file")),
             ("line", J::Int(1)),

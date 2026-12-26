@@ -36,6 +36,8 @@ pub(crate) mod ast_codec;
 pub(crate) mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pack;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) mod value_codec;
 

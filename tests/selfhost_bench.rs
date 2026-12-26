@@ -343,7 +343,7 @@ fn checker_timings() {
     let read_all = || {
         let mut modules = vec![];
         for m in &p.modules {
-            let src = &p.sources.get(m.file).text;
+            let src = p.sources.get(m.file).text();
             let Value::Record(read) = run_flow(&p, parser_m, "read_of", source(src)) else {
                 panic!("read_of gives a record");
             };
@@ -351,7 +351,7 @@ fn checker_timings() {
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
-                ("source", Value::text(src.as_ref())),
+                ("source", Value::text(src)),
                 ("tree", read["tree"].clone()),
                 ("tokens", read["tokens"].clone()),
                 ("problems", read["problems"].clone()),
@@ -415,7 +415,7 @@ fn checker_timings() {
     let lines: usize = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.lines().count())
+        .map(|m| p.sources.get(m.file).text().lines().count())
         .sum();
     eprintln!(
         "{:>9.3} s  checker on selfhost/ ({lines} lines)",
@@ -491,7 +491,7 @@ fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
     let sources: Vec<String> = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.to_string())
+        .map(|m| p.sources.get(m.file).text().to_string())
         .collect();
     let best = |f: &mut dyn FnMut() -> Duration| (0..runs).map(|_| f()).min().unwrap();
     let lex = best(&mut || {
@@ -594,7 +594,7 @@ fn loop_check() {
     let sources: Vec<String> = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.to_string())
+        .map(|m| p.sources.get(m.file).text().to_string())
         .collect();
     let only_read = std::env::var_os("PROM_BENCH_READ").is_some();
     let only_lex = std::env::var_os("PROM_BENCH_LEX").is_some();

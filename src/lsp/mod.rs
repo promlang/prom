@@ -327,7 +327,7 @@ impl Server {
         let texts: HashSet<&str> = self
             .analyses
             .values()
-            .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_ref()))
+            .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text()))
             .collect();
         self.session.retain(|source| texts.contains(source));
         self.publish()
@@ -374,7 +374,7 @@ impl Server {
                     let file = sources.get(d.span.file);
                     let ix = index_cache
                         .entry(d.span.file)
-                        .or_insert_with(|| LineIndex::new(&file.text));
+                        .or_insert_with(|| LineIndex::new(file.text()));
                     (
                         file.path.clone(),
                         ix.range(d.span.start as usize, d.span.end as usize),
@@ -455,7 +455,7 @@ impl Server {
                 let loc = match target {
                     Target::Span(s) => {
                         let file = at.project.sources.get(s.file);
-                        let li = LineIndex::new(&file.text);
+                        let li = LineIndex::new(file.text());
                         self.uri_for(&file.path).map(|uri| {
                             Location::new(uri, li.range(s.start as usize, s.end as usize))
                         })
@@ -499,7 +499,7 @@ impl Server {
         let a = self.analyses.get(self.doc_key.get(&path)?)?;
         let file = a.project.sources.find(&path)?;
         let module = Index::new(&a.project).module_of(file)?;
-        let ix = LineIndex::new(&a.project.sources.get(file).text);
+        let ix = LineIndex::new(a.project.sources.get(file).text());
         let offset = ix.offset(pos);
         Some(At {
             project: &a.project,

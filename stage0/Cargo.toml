@@ -26,6 +26,7 @@ toml = "0.9"
 unicode-normalization = "0.1.26"
 lsp-server = "0.10"
 lsp-types = "0.97"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 cranelift-codegen = { version = "0.138", features = ["x86", "arm64"] }
 cranelift-frontend = "0.138"
 cranelift-jit = "0.138"

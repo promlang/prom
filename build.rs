@@ -29,7 +29,10 @@
 //! linked (`selfhost.image`, laid out there as on a 64-bit machine) with
 //! the selfhost sources (`selfhost.files`), and no machine code; a build
 //! that could not make it links that seed instead, which the playground
-//! lowers and runs (spec/typed.md §6.59, §6.63).
+//! lowers and runs (spec/typed.md §6.59, §6.63). In a native build the
+//! trees, the texts of the selfhost sources (`selfhost.text`) and, with
+//! machine code, the TIR in the image are packed (`cache::pack`): `prom`
+//! reads them only off its usual paths (§6.67).
 
 use std::path::{Path, PathBuf};
 
@@ -189,13 +192,18 @@ fn link_selfhost(root: &Path) {
         // runs. Nothing else of the selfhost programs is in the module.
         let linked = !built.files.is_empty();
         write("selfhost.ast", &[0]);
+        write("selfhost.text", &[]);
         write("selfhost.image", if linked { &built.image } else { &[] });
         write("selfhost.files", &built.files);
         write("selfhost.seed", if linked { &[] } else { &built.seed });
         write("selfhost_code.rs", NO_CODE.as_bytes());
         return;
     }
-    write("selfhost.ast", &built.trees);
+    // The trees and the texts, which a native `prom` reads only off its
+    // usual paths, packed (spec/typed.md §6.67).
+    let pack = prom_stage0::cache::pack::pack;
+    write("selfhost.ast", &pack(&built.trees));
+    write("selfhost.text", &pack(&built.texts));
     write("selfhost.image", &built.image);
     write("selfhost.seed", &built.seed);
     if let Some(to) = std::env::var_os("PROM_SEED_OUT") {

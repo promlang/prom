@@ -78,7 +78,7 @@ pub fn to_json(run: &Run) -> Json {
             json!({
                 "module": m.rel,
                 "file": relative(p, &m.path),
-                "hash": hash(&p.sources.get(m.file).text),
+                "hash": hash(p.sources.get(m.file).text()),
             })
         })
         .collect();
@@ -384,7 +384,7 @@ impl Recorded {
         let mut out = vec![];
         for (rel, h) in &self.modules {
             match p.modules.iter().find(|m| &m.rel == rel) {
-                Some(m) if hash(&p.sources.get(m.file).text) == *h => {}
+                Some(m) if hash(p.sources.get(m.file).text()) == *h => {}
                 _ => out.push(rel.clone()),
             }
         }

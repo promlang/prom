@@ -33,11 +33,22 @@ impl Span {
     }
 }
 
+/// Where a file built into prom finds its text, given its place among
+/// such files ([`SourceMap::set_later`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub type LaterText = fn(usize) -> &'static str;
+
 pub struct SourceFile {
     pub path: PathBuf,
     /// The file's text: read, or, for the files built into prom (the
     /// selfhost programs'), theirs in the binary, not copied.
-    pub text: std::borrow::Cow<'static, str>,
+    text: std::borrow::Cow<'static, str>,
+    /// For a file built into prom whose text is kept packed in the binary
+    /// (the selfhost sources of a native build, spec/typed.md §6.67): the
+    /// flow that gives it, unpacked the first time any is asked for, and
+    /// the file's place among them. `text` is empty then.
+    #[cfg(not(target_arch = "wasm32"))]
+    later: Option<(LaterText, usize)>,
     /// Byte offset of the start of each line: found the first time a
     /// place in the file is asked for (most files loaded are never shown
     /// in a message: the selfhost programs').
@@ -49,13 +60,25 @@ impl SourceFile {
         SourceFile {
             path,
             text: text.into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            later: None,
             line_starts: std::sync::OnceLock::new(),
         }
     }
 
+    /// The file's text.
+    #[inline]
+    pub fn text(&self) -> &str {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((text, at)) = self.later {
+            return text(at);
+        }
+        &self.text
+    }
+
     fn line_starts(&self) -> &[usize] {
         self.line_starts.get_or_init(|| {
-            let text = &self.text;
+            let text = self.text();
             // The lines counted first (a quick pass), so the room is made
             // once.
             let lines = text.bytes().filter(|&b| b == b'\n').count();
@@ -75,12 +98,14 @@ impl SourceFile {
     /// past the end of the text is the end of the text (the selfhost
     /// sources in the browser playground have none, spec/typed.md §6.66).
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
-        let offset = offset.min(self.text.len());
+        let offset = offset.min(self.text().len());
         let line = match self.line_starts().binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
         };
-        let col = self.text[self.line_starts()[line]..offset].chars().count();
+        let col = self.text()[self.line_starts()[line]..offset]
+            .chars()
+            .count();
         (line + 1, col + 1)
     }
 
@@ -89,12 +114,12 @@ impl SourceFile {
     /// place past the end of the text is the end of the text.
     pub fn offset(&self, line: usize, col: usize) -> usize {
         let Some(&start) = self.line_starts().get(line.saturating_sub(1)) else {
-            return self.text.len();
+            return self.text().len();
         };
-        let rest = &self.text[start..];
+        let rest = &self.text()[start..];
         rest.char_indices()
             .nth(col.saturating_sub(1))
-            .map_or(self.text.len(), |(i, _)| start + i)
+            .map_or(self.text().len(), |(i, _)| start + i)
     }
 
     /// Text of a 1-based line, without the trailing newline.
@@ -104,8 +129,8 @@ impl SourceFile {
             .line_starts()
             .get(line)
             .copied()
-            .unwrap_or(self.text.len());
-        self.text[start..end].trim_end_matches(['\n', '\r'])
+            .unwrap_or(self.text().len());
+        self.text()[start..end].trim_end_matches(['\n', '\r'])
     }
 }
 
@@ -122,6 +147,16 @@ impl SourceMap {
     ) -> FileId {
         self.files.push(SourceFile::new(path, text));
         FileId(self.files.len() as u32 - 1)
+    }
+
+    /// Gives file `id` its text from `text` (given `at`), the first time
+    /// it is asked for, rather than the one it was added with
+    /// ([`SourceFile::text`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_later(&mut self, id: FileId, text: LaterText, at: usize) {
+        let f = &mut self.files[id.0 as usize];
+        f.later = Some((text, at));
+        f.text = std::borrow::Cow::Borrowed("");
     }
 
     pub fn get(&self, id: FileId) -> &SourceFile {

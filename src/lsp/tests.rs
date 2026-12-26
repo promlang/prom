@@ -38,7 +38,7 @@ fn corpora() -> Vec<Vec<(String, String)>> {
 /// Ask every question the server can be asked, at many places of module `m`.
 fn exercise(p: &Project, m: usize, step: usize) {
     let ix = Index::new(p);
-    let text = &p.sources.get(p.modules[m].file).text;
+    let text = &p.sources.get(p.modules[m].file).text();
     let li = LineIndex::new(text);
     let _ = ix.symbols(m, &li);
     let mut o = 0;
@@ -180,7 +180,7 @@ fn definitions() {
             let f = p.sources.get(s.file);
             (
                 f.path.clone(),
-                f.text[s.start as usize..s.end as usize].to_string(),
+                f.text()[s.start as usize..s.end as usize].to_string(),
             )
         }
         Target::File(path) => (path, String::new()),
@@ -438,7 +438,7 @@ fn recheck_latency() {
         .iter()
         .position(|m| m.path == path)
         .unwrap();
-    let li = LineIndex::new(&a.project.sources.get(a.project.modules[m].file).text);
+    let li = LineIndex::new(a.project.sources.get(a.project.modules[m].file).text());
     let t = std::time::Instant::now();
     let ix = Index::new(&a.project);
     let at = text.len() / 2;

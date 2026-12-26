@@ -58,7 +58,7 @@ fn load_selfhost() {
     for m in &whole.modules {
         let on_disk = std::fs::read_to_string(root().join("selfhost").join(&m.path)).unwrap();
         assert!(
-            whole.sources.get(m.file).text == on_disk,
+            whole.sources.get(m.file).text() == on_disk,
             "the embedded source of {} is out of date",
             m.rel
         );

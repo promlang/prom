@@ -309,7 +309,7 @@ pub fn format_target(target: &Path) -> Result<Outcome, String> {
             .iter()
             .zip(&at)
             .filter(|(_, i)| i.is_none())
-            .map(|(m, _)| project.sources.get(m.file).text.as_ref())
+            .map(|(m, _)| project.sources.get(m.file).text())
             .collect();
         let mut counted = on_threads(&others, |t| t.len(), |t| flows_in(t)).into_iter();
         let counts: Vec<Option<usize>> = at

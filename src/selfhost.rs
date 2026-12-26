@@ -62,10 +62,31 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-/// The selfhost project, as it is in `selfhost/`.
+/// The paths of the files of the selfhost project, as they are in
+/// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const SOURCES: &[(&str, &str)] = &[
-    ("prom.toml", include_str!("../selfhost/prom.toml")),
+pub(crate) const PATHS: [&str; 10] = [
+    "prom.toml",
+    "calls.prom",
+    "checker.prom",
+    "fmt.prom",
+    "lexer.prom",
+    "offline.prom",
+    "parser.prom",
+    "places.prom",
+    "statements.prom",
+    "values.prom",
+];
+
+/// The selfhost project's `prom.toml`, which loading it reads.
+#[cfg(not(target_arch = "wasm32"))]
+const CONFIG_TEXT: &str = include_str!("../selfhost/prom.toml");
+
+/// The selfhost project, as it is in `selfhost/`: in the copy of these
+/// sources `build.rs` runs (`prom-stage0`), which reads them.
+#[cfg(all(prom_stage0, not(target_arch = "wasm32")))]
+const SOURCES: &[(&str, &str)] = &[
+    ("prom.toml", CONFIG_TEXT),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
     ("checker.prom", include_str!("../selfhost/checker.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
@@ -80,10 +101,59 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("values.prom", include_str!("../selfhost/values.prom")),
 ];
 
-/// The trees and syntax errors of the `.prom` files of [`SOURCES`], read
-/// by `build.rs` when prom was built, each with the text it was read from.
+/// The path and text of each file of the selfhost project ([`PATHS`]), in
+/// order.
+#[cfg(all(prom_stage0, not(target_arch = "wasm32")))]
+pub(crate) fn sources() -> &'static [(&'static str, &'static str)] {
+    SOURCES
+}
+
+/// The texts of the selfhost sources, written by `build.rs`
+/// ([`linking::write_texts`]) and packed (`cache::pack`, spec/typed.md
+/// §6.67): a native `prom` runs the program linked into it and never reads
+/// them but to show a place in them, to read the whole project
+/// ([`whole`]) or in tests.
+#[cfg(all(not(prom_stage0), not(target_arch = "wasm32")))]
+static TEXTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.text"));
+
+/// The path and text of each file of the selfhost project ([`PATHS`]), in
+/// order: [`TEXTS`] unpacked the first time they are asked for.
+#[cfg(all(not(prom_stage0), not(target_arch = "wasm32")))]
+pub(crate) fn sources() -> &'static [(&'static str, &'static str)] {
+    static SOURCES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        cache::pack::unpacked(TEXTS)
+            .and_then(linking::read_texts)
+            .filter(|files| files.iter().map(|(p, _)| *p).eq(PATHS))
+            .expect("the texts of the selfhost sources linked into prom are whole")
+    })
+}
+
+/// The text of the `at`th file of [`sources`]: what a file of the
+/// selfhost project linked into prom shows when it is asked for its text
+/// ([`crate::span::SourceMap::set_later`]).
 #[cfg(not(target_arch = "wasm32"))]
-const PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
+fn text_of(at: usize) -> &'static str {
+    sources()[at].1
+}
+
+/// The trees and syntax errors of the `.prom` files of [`sources`], read
+/// by `build.rs` when prom was built, each with the text it was read from,
+/// packed in a native build (spec/typed.md §6.67): [`prebuilt`] unpacks
+/// them.
+#[cfg(not(target_arch = "wasm32"))]
+static PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
+
+/// [`PREBUILT`] unpacked, the first time they are needed: by [`whole`],
+/// which only a run that leaves the typed engines and tests need.
+#[cfg(not(target_arch = "wasm32"))]
+fn prebuilt() -> &'static [u8] {
+    static TREES: OnceLock<&'static [u8]> = OnceLock::new();
+    TREES.get_or_init(|| {
+        cache::pack::unpacked(PREBUILT)
+            .expect("the trees of the selfhost sources linked into prom are whole")
+    })
+}
 
 /// The selfhost programs as `build.rs` compiled them when prom was built
 /// ([`linking::build`]): the trees of their declarations without the
@@ -153,7 +223,7 @@ static WHOLE: OnceLock<(Project, Vec<Diagnostic>)> = OnceLock::new();
 
 /// The selfhost project with every tree, made the first time it is
 /// needed, and the problems found in it (none). Its trees are the ones
-/// built into prom ([`PREBUILT`]), read by the prom parser when prom was
+/// built into prom ([`prebuilt`]), read by the prom parser when prom was
 /// built, and so are its types.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn whole() -> &'static Project {
@@ -163,13 +233,16 @@ pub fn whole() -> &'static Project {
 #[cfg(not(target_arch = "wasm32"))]
 fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
     WHOLE.get_or_init(|| {
-        let (p, problems) =
-            project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""));
+        let (p, problems) = project::from_memory_cached(
+            sources(),
+            &ParseCache::prebuilt(prebuilt()),
+            Path::new(""),
+        );
         // Lowered, when it is (a run that leaves the typed engines, no
         // typed program linked into prom), with the types the prom checker
         // gave of the selfhost programs when prom was built (spec/typed.md
         // §6.60).
-        if let Some(typing) = prebuilt_typing(PREBUILT) {
+        if let Some(typing) = prebuilt_typing(prebuilt()) {
             p.shapes.give_typing(typing);
         }
         p.shapes.type_with(crate::prom_types::carried);
@@ -200,10 +273,10 @@ fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
 /// whether every flow runs typed, the typed program and what its machine
 /// code needs (empty without it).
 struct Image {
-    /// For each file of [`SOURCES`], in turn: the bytes of its tree
+    /// For each file of [`sources`], in turn: the bytes of its tree
     /// (`ast_codec`), empty for a file that is not a `.prom` one.
     skeleton: Vec<&'static [u8]>,
-    /// For each file of [`SOURCES`], in turn: its flows and records by
+    /// For each file of [`sources`], in turn: its flows and records by
     /// name ([`linking::names`]), so that a run finds the declaration it
     /// starts with without decoding the file's tree (spec/typed.md §6.53).
     names: Vec<&'static [u8]>,
@@ -214,12 +287,12 @@ struct Image {
 }
 
 /// The version of [`IMAGE`]'s layout.
-const IMAGE_FORMAT: u64 = 4;
+const IMAGE_FORMAT: u64 = 5;
 
-/// [`IMAGE`] read, for the files of [`SOURCES`].
+/// [`IMAGE`] read, for the files of [`sources`].
 #[cfg(not(target_arch = "wasm32"))]
 fn linked_image() -> Option<Image> {
-    image_of(SOURCES.len())
+    image_of(PATHS.len())
 }
 
 /// [`IMAGE`] read, for a project of `files` files: `None` when it is not
@@ -382,8 +455,7 @@ type Config = Option<project::ConfigRead>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn config() -> Config {
-    let (path, text) = SOURCES.first()?;
-    (*path == project::CONFIG_FILE).then(|| project::config_of(text))
+    (PATHS[0] == project::CONFIG_FILE).then(|| project::config_of(CONFIG_TEXT))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -410,23 +482,45 @@ fn load_selfhost() -> Selfhost {
             // sources have no syntax errors (tested), so none are left
             // unsaid; bytes that are not whole (never) stop the process.
             let cf = config();
-            let (p, problems) = project::from_memory_trees(
-                SOURCES,
+            // The files with the text of `prom.toml` alone: each `.prom`
+            // file's is unpacked the first time it is asked for (to show a
+            // place in it, never on the way of a check), spec/typed.md
+            // §6.67.
+            let files: &'static [(&'static str, &'static str)] = Box::leak(
+                PATHS
+                    .iter()
+                    .map(|&path| match path == project::CONFIG_FILE {
+                        true => (path, CONFIG_TEXT),
+                        false => (path, ""),
+                    })
+                    .collect(),
+            );
+            let (mut p, problems) = project::from_memory_trees(
+                files,
                 &|path, id| {
-                    let at = SOURCES.iter().position(|(p, _)| *p == path)?;
-                    let (bytes, text_len) = (*i.skeleton.get(at)?, SOURCES[at].1.len());
+                    let at = PATHS.iter().position(|p| *p == path)?;
+                    let (bytes, path) = (*i.skeleton.get(at)?, PATHS[at]);
                     Some((
                         project::Ast::lazy(move || match cache::decode_part(id, bytes) {
                             Some((tree, _)) => tree,
-                            None => panic!(
-                                "the trees linked into prom are whole ({text_len} bytes of source)"
-                            ),
+                            None => panic!("the trees linked into prom are whole ({path})"),
                         }),
                         vec![],
                     ))
                 },
                 cf,
             );
+            let later: Vec<(FileId, usize)> = p
+                .sources
+                .files()
+                .filter_map(|(id, f)| {
+                    let at = PATHS.iter().position(|q| f.path == Path::new(q))?;
+                    PATHS[at].ends_with(".prom").then_some((id, at))
+                })
+                .collect();
+            for (id, at) in later {
+                p.sources.set_later(id, text_of, at);
+            }
             // Never lowered (every flow is in the program linked into
             // prom; one that leaves it runs on [`whole`]): if it were, the
             // types would be asked of what it carries, which is nothing.
@@ -695,7 +789,7 @@ fn check_memory(
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
-                ("source", Value::text(p.sources.get(m.file).text.as_ref())),
+                ("source", Value::text(p.sources.get(m.file).text())),
             ])
         })
         .collect();
@@ -811,7 +905,7 @@ thread_local! {
 
 /// A hash of the selfhost sources built into prom: part of the key of what
 /// `prom check --selfhost` keeps in `.prom-cache/selfhost/`. It is
-/// [`cache::hash128`] of each path and text of [`SOURCES`], as `u64`,
+/// [`cache::hash128`] of each path and text of [`sources`], as `u64`,
 /// worked out by `build.rs` from the same files (`PROM_SELFHOST_SOURCES_HASH`)
 /// rather than over 400 KB at the start of every `--selfhost` run.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1314,12 +1408,12 @@ impl Session {
         let texts: Vec<&str> = p
             .modules
             .iter()
-            .map(|m| p.sources.get(m.file).text.as_ref())
+            .map(|m| p.sources.get(m.file).text())
             .collect();
         let known = self.known(&texts, &[]);
         let mut modules = vec![];
         for (m, read) in p.modules.iter().zip(known) {
-            let src = &p.sources.get(m.file).text;
+            let src = p.sources.get(m.file).text();
             let read = match read {
                 Some(r) => r,
                 None => self.read(src)?,
@@ -1332,7 +1426,7 @@ impl Session {
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
-                ("source", Value::text(src.as_ref())),
+                ("source", Value::text(src)),
                 ("tree", field("tree")),
                 ("tokens", field("tokens")),
                 ("problems", field("problems")),
@@ -1383,7 +1477,7 @@ impl Session {
         let texts: Vec<&str> = p
             .modules
             .iter()
-            .map(|m| p.sources.get(m.file).text.as_ref())
+            .map(|m| p.sources.get(m.file).text())
             .collect();
         let load = |b: &[u8]| {
             let k = typed_reads()?;
@@ -1430,12 +1524,12 @@ impl Session {
         for (m, read) in p.modules.iter().zip(&known) {
             // A file loaded typed is given typed (below), its `read` left
             // out of the `Value`.
-            let src = &p.sources.get(m.file).text;
+            let src = p.sources.get(m.file).text();
             let mut fields = vec![
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
-                ("source", Value::text(src.as_ref())),
+                ("source", Value::text(src)),
             ];
             if let Some(r) = read {
                 fields.push(("read", r.clone()));
@@ -1526,12 +1620,12 @@ impl Session {
                     Some(r) => {
                         // Kept as a `Value`, not typed yet: kept typed too.
                         if typed.is_some() {
-                            to_write.push((p.sources.get(m.file).text.as_ref(), r.clone()));
+                            to_write.push((p.sources.get(m.file).text(), r.clone()));
                         }
                         r
                     }
                     None => {
-                        let src = p.sources.get(m.file).text.as_ref();
+                        let src = p.sources.get(m.file).text();
                         if let Some(t) = &taken {
                             let k = to_write_taken.len();
                             t.get(k)
@@ -1563,7 +1657,7 @@ impl Session {
             if typed.is_some() {
                 for (m, read) in p.modules.iter().zip(&known) {
                     if let Some(r) = read {
-                        to_write.push((p.sources.get(m.file).text.as_ref(), r.clone()));
+                        to_write.push((p.sources.get(m.file).text(), r.clone()));
                     }
                 }
             }
@@ -2009,7 +2103,7 @@ impl KeptTrees {
     fn new(p: &Project) -> Self {
         let mut all = String::new();
         for m in &p.modules {
-            let t = &p.sources.get(m.file).text;
+            let t = &p.sources.get(m.file).text();
             all.push_str(&t.len().to_string());
             all.push('\n');
             all.push_str(t);
@@ -2203,7 +2297,7 @@ fn read_trees(p: &Project) -> Result<Trees, String> {
             .iter()
             .map(|m| {
                 let source = p.sources.get(m.file);
-                let read = s.read(&source.text)?;
+                let read = s.read(source.text())?;
                 Ok(tree_of(source, m.file, &read))
             })
             .collect()
@@ -2513,7 +2607,7 @@ pub mod linking {
     /// The seed of `p`, the selfhost project read by the front end written
     /// in prom ([`read_sources`]), and `typing`, what its checker gave of
     /// the types (spec/typed.md §6.57): the magic text and the format, the
-    /// files of [`SOURCES`] in order, each as its path, its text and its
+    /// files of [`sources`] in order, each as its path, its text and its
     /// tree (`ast_codec`, its spans without their file), the typing
     /// (`value_codec`), and a checksum of everything before it
     /// ([`cache::bytes::sum`], eight bytes, least significant first).
@@ -2524,8 +2618,8 @@ pub mod linking {
         let mut w = cache::bytes::Writer::default();
         w.str(SEED_MAGIC);
         w.uint(SEED_FORMAT);
-        w.len(SOURCES.len());
-        for (at, (path, text)) in SOURCES.iter().enumerate() {
+        w.len(sources().len());
+        for (at, (path, text)) in sources().iter().enumerate() {
             w.str(path);
             w.str(text);
             let tree = match path.ends_with(".prom") {
@@ -2547,15 +2641,15 @@ pub mod linking {
         Ok(w.buf)
     }
 
-    /// The module of `p` whose file is the `at`th of [`SOURCES`]: the
+    /// The module of `p` whose file is the `at`th of [`sources`]: the
     /// selfhost project numbers its files so.
     #[cfg(not(target_arch = "wasm32"))]
     fn module_of(p: &Project, at: usize) -> Result<&project::Module, String> {
         p.modules
             .iter()
             .find(|m| m.file.0 as usize == at)
-            .filter(|m| *p.sources.get(m.file).text == *SOURCES[at].1)
-            .ok_or_else(|| format!("no module of the selfhost project is {}", SOURCES[at].0))
+            .filter(|m| p.sources.get(m.file).text() == sources()[at].1)
+            .ok_or_else(|| format!("no module of the selfhost project is {}", sources()[at].0))
     }
 
     impl Seed {
@@ -2659,7 +2753,7 @@ pub mod linking {
         }
     }
 
-    /// The selfhost programs the selfhost project's sources ([`SOURCES`])
+    /// The selfhost programs the selfhost project's sources ([`sources`])
     /// are read by while prom is built: those of a seed ([`Seed::project`]).
     #[cfg(not(target_arch = "wasm32"))]
     static SEEDED: std::sync::Mutex<Option<&'static Selfhost>> = std::sync::Mutex::new(None);
@@ -2678,7 +2772,7 @@ pub mod linking {
         Ok(())
     }
 
-    /// The selfhost project of [`SOURCES`] read and checked by the front
+    /// The selfhost project of [`sources`] read and checked by the front
     /// end written in prom that runs now (the one linked into prom, or a
     /// seed's while prom is built), its trees the prom parser's, and what
     /// the prom checker gives of the types lowering takes for it
@@ -2687,7 +2781,7 @@ pub mod linking {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_sources() -> Result<(Project, Value), String> {
         let (mut p, problems) =
-            project::from_memory_cached(SOURCES, &ParseCache::unread(), Path::new(""));
+            project::from_memory_cached(sources(), &ParseCache::unread(), Path::new(""));
         let (doc, reads, typing) = on_large_stack(|| -> Result<_, String> {
             let mut s = Session::once().typing(true);
             let (doc, reads) = s.check_reading(&p, &problems, "", true)?;
@@ -2769,12 +2863,14 @@ pub mod linking {
     /// code (or no image) when there is not. And the seed of the selfhost
     /// sources as they are now ([`write_seed`]), which the next build may
     /// start from (`scripts/refresh-seed.sh`). When the image has every
-    /// flow typed, the path and text of each file of [`SOURCES`]
+    /// flow typed, the path and text of each file of [`sources`]
     /// ([`write_files`]): all the browser playground needs besides the
     /// image (spec/typed.md §6.63); else nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub struct Built {
         pub trees: Vec<u8>,
+        /// The path and text of each selfhost source ([`write_texts`]).
+        pub texts: Vec<u8>,
         pub image: Vec<u8>,
         pub code: Option<(Vec<u8>, u64)>,
         pub seed: Vec<u8>,
@@ -2785,7 +2881,43 @@ pub mod linking {
     /// What [`write_files`] starts with.
     const FILES_MAGIC: &str = "prom selfhost files";
 
-    /// The path and text of each file of [`SOURCES`], in order: the magic
+    /// What [`write_texts`] starts with.
+    #[cfg(not(target_arch = "wasm32"))]
+    const TEXTS_MAGIC: &str = "prom selfhost texts";
+
+    /// The path and text of each file of [`sources`], in order, as
+    /// [`write_files`] writes them but with every text: what `build.rs`
+    /// packs into a native `prom` (`selfhost.text`, spec/typed.md §6.67),
+    /// which unpacks it only when a text is asked for ([`sources`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_texts() -> Vec<u8> {
+        let mut w = cache::bytes::Writer::default();
+        w.str(TEXTS_MAGIC);
+        w.len(sources().len());
+        for (path, text) in sources() {
+            w.str(path);
+            w.str(text);
+        }
+        w.buf
+    }
+
+    /// The files [`write_texts`] wrote, where they are in `bytes`; `None`
+    /// when they are not such.
+    #[cfg(all(not(prom_stage0), not(target_arch = "wasm32")))]
+    pub(crate) fn read_texts(bytes: &'static [u8]) -> Option<Vec<(&'static str, &'static str)>> {
+        let mut r = cache::bytes::Reader::new(bytes);
+        if r.str()? != TEXTS_MAGIC {
+            return None;
+        }
+        let n = r.len()?;
+        let mut files = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            files.push((r.str()?, r.str()?));
+        }
+        r.at_end().then_some(files)
+    }
+
+    /// The path and text of each file of [`sources`], in order: the magic
     /// text, how many, then each path and text (LEB128 lengths, UTF-8), so
     /// the same bytes on every machine. With the image, what the browser
     /// playground makes the selfhost project of, rather than the seed's
@@ -2797,8 +2929,8 @@ pub mod linking {
     fn write_files() -> Vec<u8> {
         let mut w = cache::bytes::Writer::default();
         w.str(FILES_MAGIC);
-        w.len(SOURCES.len());
-        for (path, text) in SOURCES {
+        w.len(sources().len());
+        for (path, text) in sources() {
             w.str(path);
             w.str(if path.ends_with(".prom") { "" } else { text });
         }
@@ -2893,7 +3025,7 @@ pub mod linking {
     #[cfg(not(target_arch = "wasm32"))]
     fn trees(p: &Project, typing: &Value) -> Vec<u8> {
         let mut entries = vec![];
-        for (at, (path, text)) in SOURCES.iter().enumerate() {
+        for (at, (path, text)) in sources().iter().enumerate() {
             if !path.ends_with(".prom") {
                 continue;
             }
@@ -3000,6 +3132,7 @@ pub mod linking {
         whole.shapes.set_checked(types);
         let none = |trees: Vec<u8>, seed: Vec<u8>, notes: Vec<String>| Built {
             trees,
+            texts: write_texts(),
             image: vec![],
             code: None,
             seed,
@@ -3069,7 +3202,7 @@ pub mod linking {
         w.uint(IMAGE_FORMAT);
         // The trees without the flows' bodies, when the program never
         // needs them.
-        for (at, (path, _)) in SOURCES.iter().enumerate() {
+        for (at, (path, _)) in sources().iter().enumerate() {
             let (tree, names) =
                 match (all_typed && path.ends_with(".prom")).then(|| module_of(&whole, at)) {
                     Some(Ok(m)) => (declarations(m.file, &m.ast), names(&m.ast)),
@@ -3094,6 +3227,7 @@ pub mod linking {
         w.bool(all_typed);
         Ok(Built {
             trees: all_trees,
+            texts: write_texts(),
             image: w.buf,
             code,
             seed: next,
@@ -3112,13 +3246,16 @@ mod tests {
     /// (`cache::parse`).
     #[test]
     fn the_prebuilt_trees_are_the_parsers() {
-        let cache = ParseCache::prebuilt(PREBUILT);
-        let (project, problems) = project::from_memory_cached(SOURCES, &cache, Path::new(""));
+        let cache = ParseCache::prebuilt(prebuilt());
+        let (project, problems) = project::from_memory_cached(sources(), &cache, Path::new(""));
         assert!(problems.is_empty(), "{problems:?}");
-        let files = SOURCES.iter().filter(|(p, _)| p.ends_with(".prom")).count();
+        let files = sources()
+            .iter()
+            .filter(|(p, _)| p.ends_with(".prom"))
+            .count();
         assert_eq!(cache.stats(), (files, 0), "a file was read again");
         for m in &project.modules {
-            let text = &project.sources.get(m.file).text;
+            let text = &project.sources.get(m.file).text();
             let (tree, diags) = cache::parse(m.file, text);
             assert!(diags.is_empty());
             assert!(cache::same_tree(m.file, &tree, &m.ast), "{}", m.rel);
@@ -3149,7 +3286,7 @@ mod tests {
             // The `at`th file of `SOURCES` has file id `at` in the selfhost
             // project (`project::from_memory_trees` numbers them so).
             let (tree, diags) = cache::decode_part(FileId(at as u32), bytes).expect("whole");
-            assert!(diags.is_empty(), "{}: {diags:?}", SOURCES[at].0);
+            assert!(diags.is_empty(), "{}: {diags:?}", sources()[at].0);
             let mut r = cache::bytes::Reader::new(i.names[at]);
             let mut named = vec![];
             for _ in 0..r.len().expect("a count") {
@@ -3175,7 +3312,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(named, want, "{}", SOURCES[at].0);
+            assert_eq!(named, want, "{}", sources()[at].0);
         }
         let sh = selfhost();
         assert!(sh.problems.is_empty());
@@ -3220,10 +3357,10 @@ mod tests {
         assert!(linking::Seed::read(&built[..built.len() - 1]).is_err());
     }
 
-    /// The hash `build.rs` worked out is the hash of [`SOURCES`].
+    /// The hash `build.rs` worked out is the hash of [`sources`].
     #[test]
     fn the_sources_hash_is_the_sources() {
-        let parts: Vec<&[u8]> = SOURCES
+        let parts: Vec<&[u8]> = sources()
             .iter()
             .flat_map(|(path, text)| [path.as_bytes(), text.as_bytes()])
             .collect();
@@ -3236,7 +3373,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a text without a tree built into prom")]
     fn another_text_has_no_tree() {
-        let cache = ParseCache::prebuilt(PREBUILT);
+        let cache = ParseCache::prebuilt(prebuilt());
         let _ = cache.parse(Path::new(""), FileId(3), "flow main\n  finish 1\n");
     }
 
@@ -3245,7 +3382,7 @@ mod tests {
     /// for the project now (spec/typed.md §6.60).
     #[test]
     fn the_prebuilt_types_are_the_checkers() {
-        let typing = prebuilt_typing(PREBUILT).expect("the types built into prom");
+        let typing = prebuilt_typing(prebuilt()).expect("the types built into prom");
         let p = whole();
         let built = crate::prom_types::types(p, &typing).expect("types for the trees");
         let now = types_of_project(p);

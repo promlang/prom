@@ -18,6 +18,7 @@ fn main() {
     // No trees, no linked program, no linked code, no seed.
     std::fs::write(out.join("selfhost.ast"), [0u8]).expect("cannot write selfhost.ast");
     std::fs::write(out.join("selfhost.image"), []).expect("cannot write selfhost.image");
+    std::fs::write(out.join("selfhost.text"), []).expect("cannot write selfhost.text");
     std::fs::write(out.join("selfhost.seed"), []).expect("cannot write selfhost.seed");
     std::fs::write(
         out.join("selfhost_code.rs"),

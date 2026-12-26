@@ -66,7 +66,7 @@ pub(crate) fn types(p: &Project, typing: &Value) -> Result<Types, String> {
     let bytes: usize = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.len())
+        .map(|m| p.sources.get(m.file).text().len())
         .sum();
     r.types.reserve(bytes / 8);
     for t in [
@@ -87,7 +87,7 @@ pub(crate) fn types(p: &Project, typing: &Value) -> Result<Types, String> {
     let mut flows = flows.iter();
     for module in &p.modules {
         let source = p.sources.get(module.file);
-        let lines = Lines::of(&source.text);
+        let lines = Lines::of(source.text());
         for d in &module.ast.decls {
             let Decl::Flow(f) = d else { continue };
             let tf = flows
@@ -619,7 +619,7 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
                 &mut |e| {
                     let (x, y) = (show(a, a.expr(e)), show(b, b.expr(e)));
                     if x != y {
-                        let text = &source.text[e.span.start as usize..e.span.end as usize];
+                        let text = &source.text()[e.span.start as usize..e.span.end as usize];
                         let text: String = text.chars().take(40).collect();
                         found.push(format!(
                             "    {} `{}`: want {x}, got {y}",

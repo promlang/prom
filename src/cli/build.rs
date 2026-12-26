@@ -241,14 +241,14 @@ fn program(project: &Project, m: usize, flow: &str, checked: Checked) -> Program
         if let Some(id) = project.sources.find(&path) {
             files.push((
                 crate::project::CONFIG_FILE.to_string(),
-                project.sources.get(id).text.to_string(),
+                project.sources.get(id).text().to_string(),
             ));
         }
     }
     for module in &project.modules {
         files.push((
             rel(&module.path),
-            project.sources.get(module.file).text.to_string(),
+            project.sources.get(module.file).text().to_string(),
         ));
     }
     for k in &project.knowledge {

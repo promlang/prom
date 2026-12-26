@@ -1430,7 +1430,9 @@ fn linked_project() -> Project {
         let kernel = super::tnative::linked::kernel_of(prog);
         #[cfg(not(prom_native))]
         let kernel = vec![];
-        super::linked::write(&rt, prog, &kernel).expect("a program to link")
+        // Its TIR packed, as in a native build (spec/typed.md §6.67): read
+        // when a flow first runs, unpacked then.
+        super::linked::write(&rt, prog, &kernel, true).expect("a program to link")
     });
     let p = project_of(&src());
     p.shapes

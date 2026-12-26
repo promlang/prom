@@ -337,7 +337,7 @@ fn load_parts(
             let path = dir.join(CONFIG_FILE);
             let text = read(&path).unwrap_or_default();
             let fid = sources.add(path, text);
-            let cfg = parse_config(fid, &sources.get(fid).text, &mut diags);
+            let cfg = parse_config(fid, sources.get(fid).text(), &mut diags);
             (dir, cfg, true)
         }
         None => (start_dir.clone(), Config::default(), false),
@@ -389,7 +389,7 @@ fn load_parts(
     }
     let texts: Vec<(FileId, &str)> = read_files
         .iter()
-        .map(|&(_, _, f)| (f, sources.get(f).text.as_ref()))
+        .map(|&(_, _, f)| (f, sources.get(f).text()))
         .collect();
     let parsed = cache.parse_all(&root, &texts);
 
@@ -882,7 +882,7 @@ fn from_memory_parts<'f>(
                     diags.append(&mut found);
                     config
                 }
-                _ => parse_config(fid, &sources.get(fid).text, &mut diags),
+                _ => parse_config(fid, sources.get(fid).text(), &mut diags),
             };
             (config, true)
         }

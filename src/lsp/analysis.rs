@@ -892,7 +892,7 @@ impl<'p> Index<'p> {
 
     pub fn symbols(&self, m: usize, ix: &LineIndex) -> Vec<DocumentSymbol> {
         let decls = self.decls(m);
-        let text_len = self.p.sources.get(self.p.modules[m].file).text.len();
+        let text_len = self.p.sources.get(self.p.modules[m].file).text().len();
         let starts: Vec<usize> = decls.iter().map(|d| decl_start(d) as usize).collect();
         let mut out = vec![];
         for (i, d) in decls.iter().enumerate() {

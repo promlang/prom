@@ -522,7 +522,7 @@ pub(crate) enum Lowers {
 /// makes the checker give types that are not needed.
 fn has_tests(p: &Project) -> bool {
     p.modules.iter().any(|m| {
-        let text = &p.sources.get(m.file).text;
+        let text = &p.sources.get(m.file).text();
         text.starts_with("test ") || text.contains("\ntest ")
     })
 }
@@ -608,7 +608,7 @@ fn project_program_key(project: &Project) -> String {
     let mut parts: Vec<&[u8]> = vec![config.as_bytes()];
     for (_, f) in project.sources.files() {
         parts.push(f.path.as_os_str().as_encoded_bytes());
-        parts.push(f.text.as_bytes());
+        parts.push(f.text().as_bytes());
     }
     let lowers: Option<Vec<u8>> = project
         .lowers
@@ -993,7 +993,7 @@ fn cmd_tokens(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
     let file = sources.get(id);
-    let lexed = match crate::selfhost::lexed(&file.text) {
+    let lexed = match crate::selfhost::lexed(file.text()) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("prom tokens: the lexer written in prom failed: {e}");
@@ -1021,7 +1021,7 @@ fn cmd_ast(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
     let file = sources.get(id);
-    let printed = crate::selfhost::read_once(&file.text).and_then(|read| {
+    let printed = crate::selfhost::read_once(file.text()).and_then(|read| {
         let field = |name: &str| match &read {
             Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
             _ => Value::Missing,

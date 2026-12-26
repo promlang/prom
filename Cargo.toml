@@ -20,6 +20,10 @@ unicode-normalization = "0.1.26"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lsp-server = "0.10"
 lsp-types = "0.97"
+# The parts of the selfhost programs a native `prom` rarely reads (their
+# trees, the text of their sources, the TIR of their flows), kept packed
+# in the binary and unpacked when first needed (spec/typed.md §6.67).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # The native engine (src/runtime/native.rs): Cranelift, JIT inside the
 # `prom` process. Experimental; not built for the browser playground.
 cranelift-codegen = { version = "0.138", optional = true }

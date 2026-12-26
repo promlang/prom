@@ -168,7 +168,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(source: &'a SourceFile, id: FileId, tokens: &Json) -> R<Self> {
-        let text = source.text.as_ref();
+        let text = source.text();
         let mut all: Vec<Token> = vec![];
         for t in tokens.as_array().ok_or("the tokens are not a list")? {
             let kind = match str_field(t, "kind")? {
@@ -820,7 +820,7 @@ impl<'a> Reader<'a> {
             end = self.all[last..]
                 .iter()
                 .find(|t| t.kind == Kind::Dedent)
-                .map_or(self.source.text.len(), |t| t.start);
+                .map_or(self.source.text().len(), |t| t.start);
         }
         let ty = match opt_str(n, "type")? {
             Some(t) => Some(self.qual(t, type_at.map_or_else(|| self.at(s), Ok)?)?.0),

@@ -880,7 +880,7 @@ fn linked(src: &str) -> Project {
         let kernel = super::tnative::linked::kernel_of(prog);
         #[cfg(not(prom_native))]
         let kernel = vec![];
-        linked::write(&rt, prog, &kernel).expect("a program to link")
+        linked::write(&rt, prog, &kernel, false).expect("a program to link")
     };
     let p = project(src);
     let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());

@@ -32,15 +32,71 @@ use std::sync::OnceLock;
 /// and layouts (owned by the [`Program`] the flow is part of, which
 /// outlives it). In the WebAssembly playground too (spec/typed.md §6.63).
 struct Source {
-    bytes: &'static [u8],
+    bytes: Part,
     /// Each register as the engines reach it, apart from the TIR
-    /// (spec/typed.md §6.51), in place ([`read_slots`], §6.53).
-    regs: &'static [u8],
+    /// (spec/typed.md §6.51).
+    regs: Regs,
     module: usize,
     decl: usize,
     /// How many types the program has.
     types: usize,
     layouts: *const Layouts,
+}
+
+/// Where a flow's TIR is in the binary.
+#[derive(Clone)]
+enum Part {
+    /// Its bytes, as they are.
+    Here(&'static [u8]),
+    /// Among the bytes of the TIR of every flow, packed ([`Packed`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    Packed(&'static Packed, std::ops::Range<usize>),
+}
+
+impl Part {
+    fn get(&self) -> &'static [u8] {
+        match self {
+            Part::Here(bytes) => bytes,
+            #[cfg(not(target_arch = "wasm32"))]
+            Part::Packed(packed, at) => packed
+                .get()
+                .get(at.clone())
+                .expect("the TIR linked into prom is whole"),
+        }
+    }
+}
+
+/// Where a flow's registers are in the binary.
+#[derive(Clone)]
+enum Regs {
+    /// Beside its TIR, used where they are ([`read_slots`], spec/typed.md
+    /// §6.53).
+    Here(&'static [u8]),
+    /// Apart from its TIR, which is packed: short ([`compact_slot_bytes`],
+    /// §6.67). Never in the playground, whose program is not packed.
+    #[cfg(not(target_arch = "wasm32"))]
+    Short(&'static [u8]),
+}
+
+/// The TIR of every flow of a program linked into prom, packed
+/// (`cache::pack`): in a native build, whose flows have machine code
+/// linked too and need it only when one fails or runs an instruction
+/// through the kernel (never, on the usual paths). Unpacked the first time
+/// a flow needs it (spec/typed.md §6.67).
+#[cfg(not(target_arch = "wasm32"))]
+struct Packed {
+    bytes: &'static [u8],
+    unpacked: OnceLock<&'static [u8]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Packed {
+    /// The bytes, unpacked now if they were not.
+    fn get(&self) -> &'static [u8] {
+        self.unpacked.get_or_init(|| {
+            crate::cache::pack::unpacked(self.bytes).expect("the TIR linked into prom is whole")
+        })
+    }
 }
 
 /// A flow's TIR: made with the flow, or read from the binary the first
@@ -64,7 +120,7 @@ impl LazyTir {
         self.tir.get_or_init(|| {
             let f = self.from.as_ref().expect("a TIR made or linked");
             Box::new(
-                keep::decode_tir(f.types, f.module, f.decl, f.bytes)
+                keep::decode_tir(f.types, f.module, f.decl, f.bytes.get())
                     .expect("the TIR linked into prom is whole"),
             )
         })
@@ -138,7 +194,12 @@ impl LazySlots {
             let f = self.from.as_ref().expect("slots made or linked");
             // SAFETY: the program's own layouts, which outlive its flows.
             let layouts = unsafe { &*f.layouts };
-            read_slots(f.regs, layouts).expect("the registers linked into prom are whole")
+            match &f.regs {
+                Regs::Here(bytes) => read_slots(bytes, layouts),
+                #[cfg(not(target_arch = "wasm32"))]
+                Regs::Short(bytes) => read_compact_slots(bytes, layouts),
+            }
+            .expect("the registers linked into prom are whole")
         })
     }
 }
@@ -308,6 +369,45 @@ pub(super) fn read_slots(bytes: &'static [u8], layouts: &Layouts) -> Option<Slot
     Some(Slots::Made(made))
 }
 
+/// `slots` written short: how many, then each one's offset in the frame
+/// and its type (LEB128), its size being its type's ([`read_slots`]
+/// checks they agree). What a program whose TIR is packed has of its
+/// flows' registers, read by [`read_compact_slots`] (spec/typed.md
+/// §6.67).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn compact_slot_bytes(slots: &[Slot]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.len(slots.len());
+    for s in slots {
+        w.uint(s.at.into());
+        w.uint(s.ty.0.into());
+    }
+    w.buf
+}
+
+/// The registers [`compact_slot_bytes`] wrote, each of a type the layouts
+/// have, its size that type's; `None` when the bytes are not such.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_compact_slots(bytes: &[u8], layouts: &Layouts) -> Option<Slots> {
+    let mut r = Reader::new(bytes);
+    let n = r.len()?;
+    let mut made = Vec::with_capacity(n.min(bytes.len()));
+    for _ in 0..n {
+        let at = r.u32()?;
+        let ty = r.u32()?;
+        if ty as usize >= layouts.len() {
+            return None;
+        }
+        let size = u32::try_from(layouts.get(TypeId(ty)).size).ok()?;
+        made.push(Slot {
+            at,
+            size,
+            ty: TypeId(ty),
+        });
+    }
+    r.at_end().then(|| Slots::Made(made.into()))
+}
+
 /// The bytes [`read_slots`] reads of `slots`, written `at` bytes from a
 /// multiple of 4: so padded that the registers start at a multiple of 4.
 #[cfg(not(target_arch = "wasm32"))]
@@ -349,8 +449,18 @@ const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
 /// machine code runs through the kernel (none without machine code), kept
 /// apart from its TIR with the rest of what a run on machine code needs
 /// ([`Apart`], spec/typed.md §6.52).
+///
+/// With `pack`, the TIR and registers of the flows are packed
+/// (`cache::pack`, spec/typed.md §6.67): for a program whose every flow
+/// has machine code linked too, which needs them only off its usual
+/// paths.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option<Vec<u8>> {
+pub(crate) fn write(
+    rt: &Runtime,
+    prog: &Program,
+    kernel: &[Vec<u32>],
+    pack: bool,
+) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     // The type table apart, read only when it is needed (spec/typed.md
     // §6.51), and the record types by their declarations, which is what
@@ -379,7 +489,10 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
     prog.layouts.write(&mut w);
     // Each flow's entry, then each flow's TIR, registers and what is kept
     // apart from its TIR, after every entry: reading the entries touches
-    // only their pages of the binary (spec/typed.md §6.52).
+    // only their pages of the binary (spec/typed.md §6.52). With `pack`,
+    // what is kept apart and the registers first, then the TIR of every
+    // flow, packed (§6.67).
+    let mut hot = Writer::default();
     let mut blobs = Writer::default();
     w.len(prog.flows.len());
     let mut schemas: Vec<u32> = vec![];
@@ -404,17 +517,31 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
         w.len(bytes.len());
         blobs.buf.extend_from_slice(&bytes);
         // The registers at a multiple of 4 from the start of the blobs,
-        // which starts at a multiple of 8 in the binary ([`read_slots`]).
-        let regs = slot_bytes(&fl.slots, blobs.buf.len());
+        // which starts at a multiple of 8 in the binary ([`read_slots`]);
+        // with `pack`, apart from the TIR, which is packed, and short
+        // ([`compact_slot_bytes`]): a run on machine code reads those of
+        // the flows it enters and of those that call the kernel.
+        let regs = match pack {
+            true => compact_slot_bytes(&fl.slots),
+            false => slot_bytes(&fl.slots, blobs.buf.len()),
+        };
         w.len(regs.len());
-        blobs.buf.extend_from_slice(&regs);
+        if !pack {
+            blobs.buf.extend_from_slice(&regs);
+        }
         let mut apart = Writer::default();
         let mut slow = kernel.get(k).cloned().unwrap_or_default();
         slow.sort_unstable();
         slow.dedup();
         keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
         w.len(apart.buf.len());
-        blobs.buf.extend_from_slice(&apart.buf);
+        match pack {
+            true => {
+                hot.buf.extend_from_slice(&apart.buf);
+                hot.buf.extend_from_slice(&regs);
+            }
+            false => blobs.buf.extend_from_slice(&apart.buf),
+        }
     }
     for (t, s) in prog.schemas.iter().enumerate() {
         if s.is_some() {
@@ -425,11 +552,18 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
     for t in schemas {
         w.uint(t.into());
     }
-    // The blobs at a multiple of 8 from the start of the program, which
-    // is at one in the binary (`crate::selfhost`).
-    pad_for(&mut w, blobs.buf.len(), 8);
-    w.len(blobs.buf.len());
-    w.buf.extend_from_slice(&blobs.buf);
+    w.len(hot.buf.len());
+    w.buf.extend_from_slice(&hot.buf);
+    // The TIR and registers packed, or at a multiple of 8 from the start
+    // of the program, which is at one in the binary (`crate::selfhost`).
+    w.bool(pack);
+    let cold = match pack {
+        true => crate::cache::pack::pack(&blobs.buf),
+        false => blobs.buf,
+    };
+    pad_for(&mut w, cold.len(), 8);
+    w.len(cold.len());
+    w.buf.extend_from_slice(&cold);
     Some(w.buf)
 }
 
@@ -589,25 +723,59 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         }
         shaped.push(t);
     }
+    let m = r.len()?;
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut hot = Reader::new(r.bytes(m)?);
+    let packed = r.bool()?;
     let pad = r.len()?;
     r.bytes(pad)?;
     let m = r.len()?;
-    let mut blobs = Reader::new(r.bytes(m)?);
+    let bytes = r.bytes(m)?;
     if !r.at_end() {
         return None;
     }
+    // Where each flow's TIR is among the bytes of every flow's: when they
+    // are packed, unpacked only when one is needed, the lengths adding up
+    // to theirs (checked then). Kept for the rest of the process, as the
+    // bytes are: a program is read once (the selfhost programs', on first
+    // use).
+    #[cfg(not(target_arch = "wasm32"))]
+    let packed_tir: Option<&'static Packed> = packed.then(|| {
+        &*Box::leak(Box::new(Packed {
+            bytes,
+            unpacked: OnceLock::new(),
+        }))
+    });
+    // A playground's program is never packed (`build`).
+    #[cfg(target_arch = "wasm32")]
+    if packed {
+        return None;
+    }
+    let mut cold = Reader::new(bytes);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut off = 0usize;
     let all: Arc<[u32]> = all.into();
     let mut flows = Vec::with_capacity(n);
     let mut by_decl = DeclMap::with_capacity_and_hasher(n, Default::default());
     for (k, (module, decl, words, mode, (at, nc), [nt, nr, na])) in entries.into_iter().enumerate()
     {
         let callees = Piece::part(&all, at, nc);
-        let tir = blobs.bytes(nt)?;
-        let regs = blobs.bytes(nr)?;
-        let apart = blobs.bytes(na)?;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_labels))]
+        let (tir, regs, apart) = 'parts: {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(p) = packed_tir {
+                let tir = off..off.checked_add(nt)?;
+                off = tir.end;
+                let apart = hot.bytes(na)?;
+                break 'parts (Part::Packed(p, tir), Regs::Short(hot.bytes(nr)?), apart);
+            }
+            let tir = Part::Here(cold.bytes(nt)?);
+            let regs = Regs::Here(cold.bytes(nr)?);
+            (tir, regs, cold.bytes(na)?)
+        };
         let from = || Source {
-            bytes: tir,
-            regs,
+            bytes: tir.clone(),
+            regs: regs.clone(),
             module,
             decl,
             types: n_types,
@@ -640,7 +808,8 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     {
         return None;
     }
-    if !blobs.at_end() {
+    // Every byte is some flow's (when packed, only what is not).
+    if !hot.at_end() || (!packed && !cold.at_end()) {
         return None;
     }
     let schemas: Vec<Option<Schema>> = vec![None; n_types];
@@ -736,7 +905,10 @@ pub(crate) fn build(
         Some((tables, code, align, kernel)) => (Some((tables, code, align)), kernel),
         None => (None, vec![]),
     };
-    let program = write(&rt, prog, &kernel)?;
+    // Packed when every flow has machine code (spec/typed.md §6.67): the
+    // TIR is then needed only off the usual paths. The typed VM needs it
+    // for every flow it runs.
+    let program = write(&rt, prog, &kernel, native.is_some())?;
     Some(Built {
         program,
         all_typed,
