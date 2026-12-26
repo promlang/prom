@@ -2446,7 +2446,7 @@ fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
 
 /// The text of a file of the project: from memory for a project built in
 /// memory, otherwise from disk.
-fn read_text(p: &Project, path: &Path) -> std::io::Result<String> {
+pub(crate) fn read_text(p: &Project, path: &Path) -> std::io::Result<String> {
     if p.in_memory {
         return match p.sources.find(path) {
             Some(id) => Ok(p.sources.get(id).text().to_string()),

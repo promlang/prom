@@ -8,6 +8,24 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom run --estimate` and `prom test --estimate` are written in prom
+  (PROM-151, M10 T3; spec/typed.md §6.69): which questions a run could
+  ask, with their models, documents and values, the schema of each answer
+  (written as a run sends it, character for character), the smallest
+  answers, the tokens and the totals per model with the providers' prices,
+  386 lines of Rust, moved to `selfhost/estimate.prom`, which works on the
+  trees of the front end written in prom and the flows its checker finds
+  each flow runs. The output is the same, byte for byte: the `--estimate`
+  goldens pass as they were, and against main, on every `.prom` file of
+  the repository and of v0.9.0, v0.12.0 and v0.15.0, with every flow,
+  several inputs and five setups of providers (56,855 runs), and on
+  2,144 broken copies of its files (78,012 runs), it prints
+  the same. Rust keeps reading the documents, writing the values given as
+  JSON, asking the providers for their prices, and printing. It takes as
+  long as before, and `prom test --estimate` on a project where no test
+  would call the AI no longer works out every flow's calls
+  (2.6 times faster on `selfhost/`). The binary is 0.26 MB larger with
+  the new module's code; the browser playground leaves it out.
 - `prom lsp`'s answers are written in prom (PROM-150, M10 T2; spec/typed.md
   §6.68): go to definition, hover, the symbols of a file and completion,
   1,715 lines of Rust, moved to `selfhost/lsp.prom`, which is compiled

@@ -65,10 +65,11 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 11] = [
+pub(crate) const PATHS: [&str; 12] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
+    "estimate.prom",
     "fmt.prom",
     "lexer.prom",
     "lsp.prom",
@@ -90,6 +91,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("prom.toml", CONFIG_TEXT),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
     ("checker.prom", include_str!("../selfhost/checker.prom")),
+    ("estimate.prom", include_str!("../selfhost/estimate.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
     ("lsp.prom", include_str!("../selfhost/lsp.prom")),
@@ -200,6 +202,10 @@ pub struct Selfhost {
     /// `prom lsp`'s answers (`selfhost/lsp.prom`): `None` in the programs
     /// of a seed made before it was written.
     pub lsp: Option<usize>,
+    /// `prom run --estimate` and `prom test --estimate`
+    /// (`selfhost/estimate.prom`): `None` in the programs of a seed made
+    /// before it was written.
+    pub estimate: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -547,6 +553,7 @@ fn load_selfhost() -> Selfhost {
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
     let fmt = Some(at("/fmt"));
     let lsp = Some(at("/lsp"));
+    let estimate = Some(at("/estimate"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -567,6 +574,7 @@ fn load_selfhost() -> Selfhost {
         checker,
         fmt,
         lsp,
+        estimate,
         names,
         problems,
     }
@@ -652,7 +660,7 @@ fn load_selfhost() -> Selfhost {
     // The tools the playground never runs are not in its project
     // (`linking::PLAYGROUND_LEFT_OUT`).
     let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
-    let (fmt, lsp) = (found("/fmt"), found("/lsp"));
+    let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -661,6 +669,7 @@ fn load_selfhost() -> Selfhost {
         checker,
         fmt,
         lsp,
+        estimate,
         names: Some(i.names),
         problems,
     }
@@ -1432,6 +1441,20 @@ impl Session {
         earlier: &[Diagnostic],
         shown_root: &str,
     ) -> Result<Value, String> {
+        self.project_value_listing(p, earlier, shown_root, None)
+    }
+
+    /// [`Session::project_value`], with `files` as the files under its
+    /// folder (`project.files`) when they are given: the checker reads
+    /// them only to say whether the file of a `knowledge` line is there,
+    /// which a run of `calls_of` never reports (`--estimate`).
+    pub fn project_value_listing(
+        &mut self,
+        p: &Project,
+        earlier: &[Diagnostic],
+        shown_root: &str,
+        files: Option<Vec<Value>>,
+    ) -> Result<Value, String> {
         let texts: Vec<&str> = p
             .modules
             .iter()
@@ -1459,7 +1482,9 @@ impl Session {
                 ("problems", field("problems")),
             ]));
         }
-        Ok(project_record(p, earlier, shown_root, modules, None, false))
+        Ok(project_record(
+            p, earlier, shown_root, modules, files, false,
+        ))
     }
 
     /// The document of `prom check --json` for a loaded project, from the
@@ -2795,6 +2820,7 @@ pub mod linking {
                 checker: at("/checker")?,
                 fmt: at("/fmt").ok(),
                 lsp: at("/lsp").ok(),
+                estimate: at("/estimate").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -2890,13 +2916,13 @@ pub mod linking {
         &[("/lexer", "tokens_of"), ("/checker", "check_sources")];
 
     /// The selfhost files the browser playground leaves out of the project
-    /// it runs in: the tools written in prom, `prom fmt` and `prom lsp`'s
-    /// answers, which it never runs, and which none of its flows uses (its
-    /// project is checked without them when prom is built). So their
-    /// declarations, types and paths are not in its module either
-    /// (spec/typed.md §6.68); `Selfhost::fmt` and `Selfhost::lsp` are
-    /// `None` there.
-    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["fmt.prom", "lsp.prom"];
+    /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
+    /// answers and `--estimate`, which it never runs, and which none of
+    /// its flows uses (its project is checked without them when prom is
+    /// built). So their declarations, types and paths are not in its
+    /// module either (spec/typed.md §6.68, §6.69); `Selfhost::fmt`,
+    /// `Selfhost::lsp` and `Selfhost::estimate` are `None` there.
+    pub const PLAYGROUND_LEFT_OUT: &[&str] = &["estimate.prom", "fmt.prom", "lsp.prom"];
 
     /// Each of `roots` (module and flow name) as its module's number and
     /// its declaration's in `p`; an error naming the first that is not a

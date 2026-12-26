@@ -12887,6 +12887,155 @@ what `.prom-cache/selfhost/` keeps changed with their hash; no format
 changed.
 
 
+### 6.69. `--estimate` written in prom, as built (M10 T3, PROM-151)
+
+The third tool M10 moves: what `prom run --estimate` and `prom test
+--estimate` work out (spec/core.md, "Estimating a run"), 386 lines of
+Rust in `src/estimate.rs`, is now `selfhost/estimate.prom`, a module of
+the selfhost project compiled into `prom` with the front end (§6.50,
+§6.57) and run on its machine code. The output is the same, byte for byte.
+
+**What moved.** The estimate itself. On the trees of the prom parser and
+the flows each flow runs as the prom checker finds them (`checker.calls_of`,
+which `estimate.asks_of` runs itself; `asks_with` takes them as an
+executable made by `prom build` carries them, §6.58): the questions
+reachable from the flow, each flow once, in the order they are met, with
+the values passed on by name; for each question, whether it is in a loop,
+whether a test pretends it, its model (`using`, else `default`; none when
+`prom.toml` has no such model), its prompt, the documents `with` names (of
+the file, else the only one of the project with that key, or
+`module.name`, as the runtime finds them), the values it is about (a name
+and its fields, or every input of the flow) and whether each is known
+before the run, the schema of its answer, the smallest answer of that
+shape, and their tokens (characters ÷ 4, rounded up); then
+(`estimate_of`) the input tokens of each question, and the totals per
+model priced with each provider's table: the questions, the input tokens,
+the output from the smallest answers to the provider's limit times the
+questions, the low and high cost, and the total of the models with a
+price.
+
+**The schema, as a run sends it.** The input of a question counts its
+schema, so `estimate.prom` writes it as the runtime writes the one it
+sends: the shape of the written type (`shape_of`, as `Runtime::schema_in`
+builds it: text, numbers, yes/no, lists, tables, `one of`, choices with
+their descriptions, records and choices with fields resolved in their
+declaring module, a record or a choice met again inside itself pointing
+back to the one around it), the records met again named for `$defs` in
+the order they are met (`named_in`, as `find_again`), and the JSON as
+`serde_json` writes it (`json_of`, `schema_text`: keys sorted, no spaces,
+a key set twice set in its place, texts escaped as JSON escapes them,
+each key quoted once). The smallest answer (`smallest_of`) is the Rust
+one: the shortest answer of a choice, or option of a variant, in bytes,
+the first of those. `estimate::tests::schemas_are_the_ones_a_run_sends`
+compares the schema written here with the one `provider::request` sends
+for every question of every flow of the examples and the test fixtures
+(each folder with a `prom.toml` as a project, every other file alone) and
+of a project made for the shapes those have few of (choices with fields
+and descriptions, optional fields, types of other modules by `use ... as`
+and by name, lists of lists, quotes, backslashes, tabs and letters beyond
+ASCII): 96 questions, every schema the same, character for character.
+
+**What stays in Rust, and why.** `src/estimate.rs` (440 lines, and the
+test) gives the flows the project (`Session::project_value_listing`, as
+`calls_of` had it but for the files under the folder, which only its
+problems read: the documents stand for them, and the folder is not
+listed), the models and where each estimate starts, and does what prom
+cannot: it reads the documents a question is given (files; one that
+cannot be read is left out, as before), writes the values known before
+the run as a run sends them (JSON, from `--input` or a test, which prom
+has no type for: the value at a path is looked up in the JSON, and the
+text is `provider::request_texts`, which `request` now uses too) and
+counts the characters of those texts, and reads the price tables of the
+providers (programs that answer in JSON; asked once each, in the order
+their models are met, now before the totals rather than after the
+questions are printed: the output is the same). Which tests reach a
+question without `pretend`, and their inputs and pretended questions,
+are still `testing::run_tests_in` and `testing::plan`: the test runner,
+on the Rust tree the runtime runs. `src/cli/mod.rs` prints, the amounts
+of money as before (four decimals, or two significant digits below 0.01:
+a number written with a given count of decimals, which prom has no words
+for). What `estimate_of` is given is small (two counts of characters and
+two of tokens a question), so the texts cross into prom once, as the
+project.
+
+**And faster where no test asks.** `prom test --estimate` on a project
+where no test reaches a question without `pretend` no longer asks the
+checker for the calls of every flow, which it never used: on `selfhost/`
+80.3 / 95.4 ms became 30.7 / 36.4 (best / median; the processor time 144.6 ms, now 48.7).
+
+**The playground leaves it out.** `estimate.prom` joins `fmt.prom` and
+`lsp.prom` in `linking::PLAYGROUND_LEFT_OUT`: the playground never
+estimates, and none of its flows uses it. `Selfhost::estimate` is `None`
+there.
+
+**Tested.** The goldens of `tests/fixtures/golden/cli/` for `--estimate`
+unchanged (`estimate-support`, `estimate-billing`, `estimate-tests`,
+`estimate-tests-support`), and `tests/answers.rs` and `tests/cli.rs`
+(prices from a stand-in provider, an executable made by `prom build`
+saying what `prom run --estimate` says). The cases of the new file (its
+tokens, tree, check and formatting, in `index.txt`, `lexer.txt`,
+`parser.txt`, `trees.txt`, `fmt-*.txt`) and the checks of the targets in
+`selfhost/` (whose report lists the project's modules), in `checker.txt`,
+were written by main's code with `selfhost/estimate.prom` added to its
+`selfhost/`. Against main's binary: `run --estimate` on every `.prom` file
+of the repository and of the examples, tests and `selfhost/` of v0.9.0,
+v0.12.0 and v0.15.0 (alone, or in its project), without `--flow` and with
+each of its flows, with no input, a text, `--input` objects made of the
+file's words (with fields nested, with a key no input has) and a plain
+text, with and without `--no-cache`, and `test --estimate` on each file
+and folder, each under five setups of providers (none; the real
+`anthropic` and `claude-code`; three stand-ins whose price tables have no
+limit, no date, `per_tokens` 0, other currencies, a model missing, a price
+that is not a number, or are not JSON): 56,855 runs, every one the same
+bytes and exit code. Then 2,144 copies of the files of the
+examples and fixtures broken at random (cut, fragments of prom put in,
+parts deleted), each in its folder, under two setups: 78,012 runs,
+the same. `scripts/refresh-seed.sh --check`, `scripts/wasm-vm.sh`,
+`scripts/native-smoke.sh` and the whole suite pass.
+
+**Measured** on an Apple M1 Max shared with other work, release binaries
+of main and of this change, alternated, 80 rounds, each command with
+`--estimate` and the real `anthropic` provider's prices, best / median in
+ms (and the median processor time of the process):
+
+| | main | PROM-151 |
+|---|---|---|
+| `run shop.prom` | 7.3 / 10.1 (8.38) | 7.6 / 9.9 (8.43) |
+| `run support.prom --input ...` | 7.8 / 10.9 (9.32) | 8.0 / 11.1 (9.02) |
+| `run support.prom --no-cache` | 8.2 / 11.4 (9.32) | 8.4 / 11.3 (9.78) |
+| `run invoice.prom` | 8.1 / 10.7 (8.85) | 7.7 / 11.1 (8.79) |
+| `run moderation.prom` | 7.7 / 10.7 (8.65) | 7.7 / 10.4 (8.59) |
+| `run faq-bot.prom hi` | 7.4 / 10.5 (8.56) | 7.2 / 10.2 (8.22) |
+| `test examples/support` | 8.9 / 11.7 (10.32) | 9.1 / 12.1 (11.10) |
+| `test examples/shop` | 5.4 / 7.2 (6.41) | 5.1 / 7.3 (6.31) |
+| `run selfhost/lexer.prom --flow tokens_of` | 79.7 / 95.0 (141.4) | 78.6 / 92.6 (142.5) |
+| `test selfhost` | 80.3 / 95.4 (144.6) | 30.7 / 36.4 (48.7) |
+
+Other commands are unchanged within the noise (`ab5`, 20 rounds, best /
+median, ms, main then this change): `check examples/shop` 4.6 / 5.2 and
+4.6 / 5.3, `test examples/shop` 5.1 / 5.6 and 5.3 / 5.8,
+`run examples/reply` 4.7 / 5.4 and 4.6 / 5.4, `fmt --check examples` 5.9 /
+6.6 and 6.3 / 6.7, `fmt --check selfhost` 50.4 / 52.4 and 50.8 / 53.0,
+`check selfhost` 28.9 / 30.7 and 29.0 / 30.9, with the same output. Every command
+links 37 more flows of the selfhost programs when it starts (670 instead
+of 633), as it did for `lsp.prom`'s; what `PROM_TYPED_STATS` shows of it
+(the linking and the reading of the typed program, 0.3 ms) differs by less
+than its noise.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 10,674,168 →
+10,938,384 bytes (+2.5%), the machine code and typed program of
+`estimate.prom`'s 37 flows, more than the Rust they replace. The seed:
+2,454,786 → 2,604,760 bytes, and `scripts/refresh-seed.sh --check` reaches
+the fixed point. The playground's module (`wasm-opt -Oz`), which leaves
+the new module out: 2,415,602 → 2,415,886 bytes (+284: `request_texts`
+and the new field), gzip -9 953,208 → 953,244, brotli -q 11 736,071 →
+731,049 (−0.7%).
+
+**Version.** The selfhost sources changed (a new module), so the key of
+what `.prom-cache/selfhost/` keeps changed with their hash; no format
+changed.
+
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -13087,3 +13236,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T62 | The Rust front end deleted | `src/lexer.rs`, `src/parser.rs`, `src/check.rs` deleted with all that only they used: `cli::Front` and `PROM_FRONTEND`, `--selfhost=compare` (`compare_checkers`, `compare_fronts`, `prom_types::compare`, `ir_dump`, `tir_compare_dump`, `selfhost::differences`, `tree_differences`), `fmt::Front`, `check_json::Report` and its `run`s and `json`, `lsp::analyze` and `analyze_cached`, `cache::parse_rust` and `ParseCache::rust`, the Rust tokens' printing (`tokens::json_lines`), `Tok::describe`, and the guards (`not_while_building`, `not_in_the_browser`, `not_without_rust_front_end`, `PROM_NO_RUST_FRONTEND`, `PROM_NO_RUST_CHECKER`); 8,825 lines of `src/` fewer. `--rust-frontend` and `--selfhost=compare` are refused by every command (exit code 2, one line saying why, `cli::front_flag`); `--selfhost` is still taken and does nothing; `PROM_FRONTEND` and the editor's `"selfhost"` setting are ignored. Tests that compared with the Rust front end compare with what it gave, written by main on the same inputs: `tests/fixtures/golden/cli/` (23 runs of `check`, `run`, `test`, `--estimate`, `replay`, `build`, with no AI provider found), `fmt-*.txt`, `lsp*.txt`, `serve.txt`; no golden kept before changed. CI no longer runs the Rust front end; the native jobs check and test every example. | T61 | `scripts/temp-check.sh --workspace`; the new goldens, first passed against the binary and library of main with the Rust front end; `tests/cli.rs` (`the_flags_of_the_rust_front_end_are_refused`); clippy on the workspace, without `native`, for the playground (wasm32) and `prom-wasm-vm` (wasip1); `scripts/native-smoke.sh`; `scripts/wasm-vm.sh`; `scripts/refresh-seed.sh --check` | the same within the noise (`check selfhost` 21.4 → 21.1 ms median of 25, alternated); binary 12,817,776 → 12,219,360 bytes |
 | M10 T1 | `prom fmt` written in prom | `selfhost/fmt.prom` (both passes, the levels of the phrases, the notes, and a check of what `ast_read` could read back) replaces the rewriting of `src/fmt.rs` and `src/words.rs`; `src/fmt.rs` keeps the files, the threads and the types of the project, asking lowering's types (`Refine`) only where the checker said `unknown` (`phrased_with`); deep chains walked in loops (§6.65) | T61, T62 | `tests/fmt.rs` and the goldens, the new file's cases written by v0.17.0's code; 2,559 runs against v0.17.0 on the repository and three tags; 60,000 broken files and 4,800 projects at random | `prom fmt --check selfhost` and `examples` faster (measured, §6.65) |
 | M10 T2 | `prom lsp`'s answers written in prom | `selfhost/lsp.prom` (go to definition, hover, symbols, completion, the types as far as the tree tells, and the places of names from the parser's tokens as `ast_read` measured them) replaces `src/lsp/analysis.rs`; `src/lsp/` keeps the protocol and positions; the runs keep what they are given among the crossings (`Runtime::keep_given`), and what does not change between checks is worked out once a check (`prepared_of`); the playground leaves `fmt.prom` and `lsp.prom` out (§6.68) | M10 T1 | the LSP goldens unchanged, the new file's cases written by main's code; 4,505,814 answers against main on the repository and three tags, 399,306 on 1,200 broken files: the same | hover and definition 2 to 9 times faster, completion and symbols faster on large files and the same on small ones, a check after an edit 23% faster on `selfhost/` (measured, §6.68) |
+| M10 T3 | `--estimate` written in prom | `selfhost/estimate.prom` (the questions reachable from a flow by the checker's calls, their models, documents and values, the schema of their answers written as a run sends it, the smallest answers, the tokens and the totals per model with the providers' prices) replaces `src/estimate.rs`; Rust keeps the documents, the values given (JSON) written as a run sends them, the price tables and the printing; the playground leaves `estimate.prom` out (§6.69) | M10 T2 | the `--estimate` goldens unchanged, the new file's cases written by main's code; the schema of 96 questions the one a run sends; 56,855 runs against main on the repository and three tags, 78,012 on 2,144 broken files: the same | the same within the noise; `test --estimate` with no test that asks 2.6 times faster (measured, §6.69) |

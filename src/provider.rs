@@ -11,6 +11,7 @@
 
 use crate::cache::answers::{self, AnswerCache};
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
+use crate::value::Value;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -265,17 +266,20 @@ impl Providers {
     }
 }
 
-/// The question as it goes to a provider (spec/providers.md).
-pub fn request(req: &AskRequest) -> Json {
-    let mut system = vec![
-        INSTRUCTIONS.to_string(),
-        format!("Question:\n{}", req.prompt),
-    ];
-    for (name, text) in &req.documents {
+/// The `system` parts of a request (the instructions, the question, each
+/// document) and its `input` (the values, as JSON), as they go to a
+/// provider: what `prom run --estimate` counts too (src/estimate.rs).
+pub fn request_texts(
+    prompt: &str,
+    documents: &[(String, String)],
+    values: &[(String, Value)],
+) -> (Vec<String>, String) {
+    let mut system = vec![INSTRUCTIONS.to_string(), format!("Question:\n{prompt}")];
+    for (name, text) in documents {
         system.push(format!("Document `{name}`:\n{text}"));
     }
     let mut input = String::new();
-    for (name, v) in &req.values {
+    for (name, v) in values {
         input.push_str(&format!(
             "{name}:\n{}\n\n",
             serde_json::to_string_pretty(&v.to_json()).unwrap_or_default()
@@ -284,6 +288,13 @@ pub fn request(req: &AskRequest) -> Json {
     if input.is_empty() {
         input.push_str("There are no values for this question.");
     }
+    input.truncate(input.trim_end().len());
+    (system, input)
+}
+
+/// The question as it goes to a provider (spec/providers.md).
+pub fn request(req: &AskRequest) -> Json {
+    let (system, input) = request_texts(req.prompt, &req.documents, &req.values);
     let mut options = serde_json::Map::new();
     if let Some(env) = &req.model.api_key_env {
         options.insert("api_key_env".into(), Json::String(env.clone()));
@@ -306,7 +317,7 @@ pub fn request(req: &AskRequest) -> Json {
         "model": req.model.model,
         "options": options,
         "system": system,
-        "input": input.trim_end(),
+        "input": input,
         "schema": schema,
     })
 }

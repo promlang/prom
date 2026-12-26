@@ -7,7 +7,7 @@ use crate::cache::ParseCache;
 use crate::cache::answers::{self, AnswerCache};
 use crate::check_json;
 use crate::diag::{self, Diagnostic, Severity, Style};
-use crate::estimate::{self, AskEstimate, Prices};
+use crate::estimate::{self, Estimate, Start};
 use crate::project::Project;
 use crate::provider::Providers;
 use crate::runtime::{Ai, Halt, Runtime};
@@ -492,8 +492,9 @@ fn paint(color: bool, code: &str, s: &str) -> String {
 }
 
 /// For each flow (module, name), the flows it runs or hands over to, in
-/// the order they are written: what `--estimate` follows from a flow.
-pub(crate) type Calls = HashMap<(usize, String), Vec<(usize, String)>>;
+/// the order they are written: what `--estimate` follows from a flow, and
+/// what an executable made by `prom build` carries for it.
+pub(crate) use crate::estimate::Calls;
 
 /// Load and check a project; print problems. `None` if it has errors.
 pub(crate) fn load_checked(path: &Path, use_cache: bool) -> Option<Project> {
@@ -528,7 +529,8 @@ fn has_tests(p: &Project) -> bool {
 }
 
 /// [`load_checked`]; with `want_calls`, also the flows each flow runs, as
-/// the checker found them (`--estimate`).
+/// the checker found them (`prom build`, for the executable's
+/// `--estimate`).
 pub(crate) fn load_checked_with(
     path: &Path,
     use_cache: bool,
@@ -741,14 +743,14 @@ pub(crate) fn run_flow(
     if let Err(code) = dev.check("run") {
         return code;
     }
-    // The flows each flow runs, for `--estimate`: from the checker that
-    // checked the program (an executable made by `prom build` carries what
-    // the prom checker found when it was built, spec/typed.md §6.58).
+    // The flows each flow runs, for `--estimate`: an executable made by
+    // `prom build` carries what the prom checker found when it was built
+    // (spec/typed.md §6.58); otherwise `estimate.prom` asks the checker.
     let calls;
     let (project, file) = match built {
         Some((project, flow, found)) => {
             flow_name = Some(flow);
-            calls = found;
+            calls = Some(found);
             (project, cmd.to_string())
         }
         None => {
@@ -760,12 +762,11 @@ pub(crate) fn run_flow(
                 true => Lowers::Never,
                 false => Lowers::Always,
             };
-            let Some((project, found)) =
-                load_checked_with(Path::new(&file), use_cache, dev.estimate, lowers)
+            let Some((project, _)) = load_checked_with(Path::new(&file), use_cache, false, lowers)
             else {
                 return ExitCode::FAILURE;
             };
-            calls = found;
+            calls = None;
             (project, file)
         }
     };
@@ -823,13 +824,26 @@ pub(crate) fn run_flow(
     }
 
     if dev.estimate {
-        let asks = estimate::asks(&project, &calls, m, flow, &inputs, &|_| false);
+        let start = Start {
+            module: m,
+            flow: &flow.name.name,
+            inputs: &inputs,
+            pretended: vec![],
+        };
+        let cached = use_cache && !project.in_memory;
+        let est = match estimate::estimate(&project, calls.as_ref(), &[start], &providers, cached) {
+            Ok(est) => est,
+            Err(e) => {
+                eprintln!("{cmd}: the estimate written in prom failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         let title = format!(
             "flow {} in {}",
             flow.name.name,
             project.modules[m].rel.trim_start_matches('/')
         );
-        print_estimate(&project, m, &[(title, asks)], &providers);
+        print_estimate(&project, m, &[(title, 0)], &est);
         return ExitCode::SUCCESS;
     }
 
@@ -1080,9 +1094,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         true => Lowers::Never,
         false => Lowers::IfTests,
     };
-    let Some((project, calls)) =
-        load_checked_with(Path::new(target), use_cache, dev.estimate, lowers)
-    else {
+    let Some((project, _)) = load_checked_with(Path::new(target), use_cache, false, lowers) else {
         return ExitCode::FAILURE;
     };
     // `prom test reply.prom` with no prom.toml runs only that file's tests.
@@ -1092,7 +1104,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         project.entry
     };
     if dev.estimate {
-        return estimate_tests(&project, &calls, only, &dev.providers(&project, color));
+        return estimate_tests(&project, only, &dev.providers(&project, color), use_cache);
     }
 
     let ai = dev.providers(&project, color);
@@ -1410,9 +1422,9 @@ fn cmd_cache(args: &[String]) -> ExitCode {
 /// AI (those without `pretend`).
 fn estimate_tests(
     project: &Project,
-    calls: &Calls,
     only: Option<usize>,
     providers: &Providers,
+    use_cache: bool,
 ) -> ExitCode {
     /// Stands in for the AI in a dry run of the tests: never answers, so a
     /// test that reaches a question without `pretend` is skipped.
@@ -1428,9 +1440,9 @@ fn estimate_tests(
     let mut needs_ai = testing::run_tests_in(project, Some(&Probe), in_scope)
         .into_iter()
         .map(|r| matches!(r.outcome, Outcome::Skipped(_)));
-    let mut groups = vec![];
+    // Each test that would call the AI, with its module and its plan.
+    let mut tests = vec![];
     let mut offline = 0;
-    let mut entry = 0;
     for (m, module) in project.modules.iter().enumerate() {
         if !in_scope(m) {
             continue;
@@ -1443,21 +1455,47 @@ fn estimate_tests(
             let Ok(plan) = testing::plan(project, m, t) else {
                 continue;
             };
-            let pretended = |k: &crate::runtime::StepKey| plan.answers.contains_key(k);
-            let asks = if asks_ai {
-                estimate::asks(project, calls, m, plan.flow, &plan.inputs, &pretended)
-            } else {
-                vec![]
-            };
-            if asks.is_empty() {
-                offline += 1;
-                continue;
+            match asks_ai {
+                true => tests.push((m, t, plan)),
+                false => offline += 1,
             }
-            if groups.is_empty() {
-                entry = m;
-            }
-            groups.push((format!("test \"{}\" in {}", t.name, module.rel), asks));
         }
+    }
+    let starts: Vec<Start> = tests
+        .iter()
+        .map(|(m, _, plan)| Start {
+            module: *m,
+            flow: &plan.flow.name.name,
+            inputs: &plan.inputs,
+            pretended: plan.answers.keys().collect(),
+        })
+        .collect();
+    if tests.is_empty() {
+        println!(
+            "no test would call the AI ({} with every question pretended)",
+            plural(offline, "test")
+        );
+        return ExitCode::SUCCESS;
+    }
+    let est = match estimate::estimate(project, None, &starts, providers, use_cache) {
+        Ok(est) => est,
+        Err(e) => {
+            eprintln!("prom test: the estimate written in prom failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut groups = vec![];
+    let mut entry = 0;
+    for (i, ((m, t, _), asks)) in tests.iter().zip(&est.groups).enumerate() {
+        if asks.is_empty() {
+            offline += 1;
+            continue;
+        }
+        if groups.is_empty() {
+            entry = *m;
+        }
+        let title = format!("test \"{}\" in {}", t.name, project.modules[*m].rel);
+        groups.push((title, i));
     }
     if groups.is_empty() {
         println!(
@@ -1466,7 +1504,7 @@ fn estimate_tests(
         );
         return ExitCode::SUCCESS;
     }
-    print_estimate(project, entry, &groups, providers);
+    print_estimate(project, entry, &groups, &est);
     if offline > 0 {
         println!(
             "{} pretend every question and never call the AI",
@@ -1476,27 +1514,22 @@ fn estimate_tests(
     ExitCode::SUCCESS
 }
 
-/// Print the estimate of each group of questions, then the totals per
-/// model with a price range.
-fn print_estimate(
-    project: &Project,
-    m: usize,
-    groups: &[(String, Vec<AskEstimate>)],
-    providers: &Providers,
-) {
+/// Print the estimate of each group of questions (a title, and its place
+/// among the estimate's groups), then the totals per model with a price
+/// range.
+fn print_estimate(project: &Project, m: usize, groups: &[(String, usize)], est: &Estimate) {
     println!("ESTIMATE: no AI was called; tokens are approximate (characters / 4)");
-    let mut all: Vec<&AskEstimate> = vec![];
-    for (title, asks) in groups {
+    for (title, g) in groups {
         println!("\n{title}");
-        for a in asks {
-            let name = if a.key.module == m {
-                a.key.step.clone()
+        for a in &est.groups[*g] {
+            let name = if a.module == m {
+                a.step.clone()
             } else {
-                format!("{}.{}", project.modules[a.key.module].short, a.key.step)
+                format!("{}.{}", project.modules[a.module].short, a.step)
             };
             let mut line = format!(
                 "  ask {name:<18} {:<18} ~{} tokens in, answer ~{}+ out",
-                a.model.model, a.input_tokens, a.min_output_tokens
+                a.model, a.input_tokens, a.min_output_tokens
             );
             if a.in_loop {
                 line.push_str(", once per round of its loop");
@@ -1509,25 +1542,15 @@ fn print_estimate(
             }
             println!("{line}");
         }
-        all.extend(asks.iter());
     }
-    let prices = |provider: &str| {
-        providers
-            .prices(provider)
-            .and_then(|(source, j)| Prices::from_json(&source, &j))
-    };
     println!("\nper model, if every question above is asked once:");
-    let (mut low, mut high, mut currency, mut complete) = (0.0, Some(0.0), None, true);
-    for t in estimate::totals(&all, &prices) {
+    for t in &est.totals {
         let out = match t.max_output_tokens {
             Some(max) => format!("{} to {max}", t.min_output_tokens),
             None => format!("{} or more", t.min_output_tokens),
         };
         let cost = match &t.cost {
             Some((lo, hi, cur)) => {
-                low += lo;
-                high = high.zip(*hi).map(|(a, b)| a + b);
-                currency.get_or_insert_with(|| cur.clone());
                 let hi = hi.map_or("?".to_string(), money);
                 let from = t
                     .priced_by
@@ -1539,10 +1562,7 @@ fn print_estimate(
                     .unwrap_or_default();
                 format!("{} to {hi} {cur}{from}", money(*lo))
             }
-            None => {
-                complete = false;
-                "no price known for this model".to_string()
-            }
+            None => "no price known for this model".to_string(),
         };
         println!(
             "  {} via {}: {}, ~{} tokens in, {out} out; {cost}",
@@ -1552,12 +1572,12 @@ fn print_estimate(
             t.input_tokens
         );
     }
-    if let Some(cur) = currency {
+    if let Some((low, high, cur)) = &est.total {
         let hi = high.map_or("?".to_string(), money);
         println!(
             "estimated total: {} to {hi} {cur}{}",
-            money(low),
-            if complete {
+            money(*low),
+            if est.complete {
                 ""
             } else {
                 " (only the models with a price)"

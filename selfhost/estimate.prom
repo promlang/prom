@@ -1,0 +1,1002 @@
+# What `prom run --estimate` and `prom test --estimate` work out, written
+# in prom: the questions a run could send to the AI, and roughly what they
+# would cost, without calling any AI (spec/core.md, `--estimate`).
+#
+# Every `ask` that can be reached from the flow is counted once: the asks
+# of the flow, in every branch, and those of the flows it runs or hands
+# over to, as the checker finds them (`checker.calls_of`). Which branch a
+# run takes depends on the answers, so this is an upper bound on the
+# questions asked, except that an `ask` inside a loop is asked once per
+# round.
+#
+# Tokens are not counted with a tokenizer: they are estimated as the
+# number of characters divided by 4, rounded up (`tokens`). The input of a
+# question is its `system` parts, its schema and the values known before
+# the run (the inputs given, and values passed on by name to the flows it
+# runs); values worked out while running, like earlier answers, are not
+# counted, and are named.
+#
+# It works on what the lexer and the parser written in prom read of each
+# file of the project (`checker.project`, as the checker takes it): the
+# flows, their questions, the types of their answers and the documents
+# they are given are read from the trees. The schema of an answer is
+# written here as the runtime writes the one it sends (src/value.rs,
+# `Schema::to_json_schema`; src/provider.rs, `request`), character for
+# character, and so is the smallest answer of the right shape.
+#
+# src/estimate.rs does what prom has no words for: it reads the documents
+# (files), writes the values given before the run (JSON, read from
+# `--input` or a test) as a run sends them and counts the characters of
+# what it wrote (`sent`), asks the providers for their prices (programs,
+# which answer in JSON), and src/cli/mod.rs prints what `estimate_of`
+# gives.
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what it is given -----
+
+# A model of prom.toml.
+model has:
+    name: text      "its name in prom.toml (`default`, `fast`)"
+    model: text     "the model the provider is asked for"
+    provider: text
+
+# Where an estimate starts: a flow, the values known before the run, and
+# the questions that will not reach the AI.
+start has:
+    module: integer       "the module of the flow, from 1"
+    flow_name: text
+    known: list of text   "the names of the values given (the inputs of a run, of a test)"
+    pretended: list of text  "the questions a test pretends, as `<module> <flow> <ask>`, the module from 1"
+
+# What a run of a planned question would send, as src/estimate.rs
+# measured it: how many characters the parts of `system` (the
+# instructions, the question, each document) and `input` (the values
+# known) have, as src/provider.rs writes them.
+sent has:
+    model_id: text
+    provider: text
+    system_chars: integer
+    input_chars: integer
+    schema_tokens: integer
+    least_tokens: integer
+
+# The price table of a provider (`prom-provider-<name> prices`,
+# spec/providers.md), as src/estimate.rs read it.
+prices has:
+    provider: text  "the provider of prom.toml it is for"
+    source: text    "the provider that gave it"
+    currency: text
+    per: number     "the prices are for this many tokens"
+    max_output_tokens: integer, optional  "the most output tokens one answer may have"
+    as_of: text, optional
+    models: table of price
+
+price has:
+    input: number
+    output: number
+
+
+# ----- what it gives -----
+
+# A question a run could ask.
+planned has:
+    module: integer   "the module of its flow, from 1"
+    flow_name: text
+    step: text        "the name of the `ask`"
+    model: text       "the model it uses, by its name in prom.toml"
+    model_id: text    "the model the provider is asked for"
+    provider: text
+    in_loop: yes/no   "inside `for each` or `repeat while`: asked once per round"
+    prompt: text
+    documents: list of document  "the documents it is given (`with`) that the project has"
+    about: list of about  "the values it is about"
+    schema: text      "the schema of its answer, as the request has it (JSON)"
+    least: text       "the smallest answer of the right shape, as JSON"
+    schema_tokens: integer
+    least_tokens: integer
+
+# A document a question is given.
+document has:
+    name: text  "as `with` writes it"
+    path: text  "the file, from the project's folder"
+
+# A value a question is about: a name and its fields, or a value that is
+# not one (`value`, known only while running).
+about has:
+    name: text
+    path: list of text  "the name and its fields; empty when the value is not a path"
+    known: yes/no       "whether its name is among the values known before the run, in this flow"
+    whole: yes/no       "an input of the flow, the question naming no value: the value as given, not read back from JSON"
+
+# A question, counted.
+counted has:
+    input_tokens: integer
+    min_output_tokens: integer
+
+# The estimated cost of the questions of one model.
+model_total has:
+    model: text
+    provider: text
+    asks: integer
+    input_tokens: integer
+    min_output_tokens: integer
+    max_output_tokens: integer, optional  "the provider's limit for each answer, times the questions"
+    priced: yes/no      "whether the provider has a price for the model"
+    low: number
+    high: number, optional
+    currency: text
+    as_of: text, optional
+    priced_by: text, optional  "the provider whose price table was used"
+
+# What `estimate_of` gives: each question counted, in order, the totals of
+# each model, and the total of those with a price.
+estimate has:
+    asks: list of counted
+    totals: list of model_total
+    low: number
+    high: number, optional
+    currency: text, optional  "missing when no model has a price"
+    complete: yes/no          "whether every model has a price"
+
+
+# ----- what it works with -----
+
+# A flow to look into, and the values known in it.
+visit has:
+    module: integer
+    flow_name: text
+    known: list of text
+
+# An `ask`, and whether it is inside a loop.
+found_ask has:
+    asked: statements.statement
+    in_loop: yes/no
+
+# The shape of an answer, as the runtime builds it (src/runtime.rs,
+# `schema_in`): `text`, `number`, `integer`, `bool`, `any`, `list` and
+# `table` (with `inner`), `choice` (with `choices`), `record` (with
+# `fields`), `variant` (a choice with fields, with `variants`), and
+# `again` or `again_variant`: a record or a choice met again inside
+# itself, which points back to the one around it.
+shape has:
+    kind: text
+    id: integer    "a record or a variant: its own number; `again`: the number of the one it points back to"
+    name: text     "of a record, a choice or a variant"
+    inner: list of shape
+    fields: list of field_shape
+    choices: list of choice_shape
+    variants: list of variant_shape
+
+field_shape has:
+    name: text
+    shape: shape
+    optional: yes/no
+    description: text, optional
+
+choice_shape has:
+    name: text
+    description: text, optional
+
+variant_shape has:
+    name: text
+    description: text, optional
+    fields: list of field_shape
+
+# A shape built, and the next number free for a record or a variant.
+shaped has:
+    shape: shape
+    next: integer
+
+# The fields of a record or the options of a variant being built, and the
+# next number free.
+fields_built has:
+    fields: list of field_shape
+    next: integer
+
+variants_built has:
+    variants: list of variant_shape
+    next: integer
+
+# A record or a choice whose shape is being built, around the type being
+# built: met again, it is pointed back to.
+around has:
+    decl: text   "`<module> <declaration>`"
+    id: integer
+
+# The records and variants met again inside themselves, by their number,
+# with the name each has under `$defs` (src/value.rs, `Defs`).
+names has:
+    ids: table of text
+    taken: table of yes/no
+    controls: list of text  "the characters JSON escapes as `\\u00XX`, worked out once"
+
+# A key of a JSON object, in quotes too, and its value written out.
+pair has:
+    key: text
+    quoted: text
+    json: text
+
+# An object written so far, and the records written under `$defs`.
+emitted has:
+    pairs: list of pair
+    defs: list of pair
+
+
+# ----- the flows src/estimate.rs runs -----
+
+# The questions each start could ask, the flows each flow runs found by
+# the checker.
+flow asks_of project as checker.project and models as list of model and starts as list of start, gives list of list of planned:
+    set calls to run checker.calls_of with project: project
+    finish with run asks_with with project: project, models: models, starts: starts, calls: calls
+
+# The questions each start could ask, given the flows each flow runs
+# (`<module> <flow>`, as `checker.calls_of` gives them): what an
+# executable made by `prom build` carries.
+flow asks_with project as checker.project and models as list of model and starts as list of start and calls as table of list of text, gives list of list of planned:
+    # The characters JSON escapes as `\u00XX`, made once.
+    set controls to an empty list
+    for each k from 0 to 31:
+        add character of k to controls
+    set out to an empty list
+    for each s in starts:
+        set asks to run asks_from with project: project, models: models, calls: calls, s: s, controls: controls
+        add asks to out
+    finish with out
+
+# Each question counted, and the totals per model, with the price table of
+# each provider that gave one.
+flow estimate_of sent as list of sent and prices as list of prices, gives estimate:
+    set asks to an empty list
+    for each s in sent:
+        set input_tokens to (system_chars of s + 3) div 4 + (input_chars of s + 3) div 4 + schema_tokens of s
+        add counted { input_tokens: input_tokens, min_output_tokens: least_tokens of s } to asks
+    set totals to run totals_of with sent: sent, asks: asks, prices: prices
+    set low to 0.0
+    set high to 0.0
+    set has_high to yes
+    set currency to ""
+    set has_currency to no
+    set complete to yes
+    for each t in totals:
+        if priced of t:
+            set low to low + low of t
+            if high of t is missing:
+                set has_high to no
+            else:
+                set high to high + (high of t otherwise 0.0)
+            if not has_currency:
+                set currency to currency of t
+                set has_currency to yes
+        else:
+            set complete to no
+    set e to estimate { asks: asks, totals: totals, low: low, complete: complete }
+    if has_high:
+        set e to e with high: high
+    if has_currency:
+        set e to e with currency: currency
+    finish with e
+
+
+# ----- the questions of a flow -----
+
+# The questions reachable from a start: its flow's, then those of the
+# flows it runs, each flow once, in the order they are met.
+flow asks_from project as checker.project and models as list of model and calls as table of list of text and s as start and controls as list of text, gives list of planned:
+    set out to an empty list
+    set seen to table of yes/no
+    set todo to [visit { module: module of s, flow_name: flow_name of s, known: known of s }]
+    set first_rel to name of item (module of s) of modules of project
+    set seen[first_rel + " " + flow_name of s] to yes
+    set at to 1
+    repeat while at is at most count of todo:
+        set v to item at of todo
+        set at to at + 1
+        set m to module of v
+        set rel to name of item m of modules of project
+        set f to run flow_in with project: project, m: m, name: flow_name of v
+        when f is "flow":
+            set found to run asks_in with body: body of f, in_loop: no
+            for each x in found:
+                set q to run plan_of with project: project, models: models, m: m, f: f, known: known of v, pretended: pretended of s, x: x, controls: controls
+                for each p in q:
+                    add p to out
+            # The flows it runs, with the values passed on by name.
+            for each c in calls[rel + " " + flow_name of v] otherwise an empty list:
+                if not (seen has c):
+                    set seen[c] to yes
+                    set parts to c split by " "
+                    set t to run module_at with project: project, rel: first of parts
+                    set name to items 2 to (count of parts) of parts joined with " "
+                    if t is not 0:
+                        set callee to run flow_in with project: project, m: t, name: name
+                        when callee is "flow":
+                            set passed to an empty list
+                            for each i in inputs of callee:
+                                if name of i is one of known of v:
+                                    add name of i to passed
+                            add visit { module: t, flow_name: name, known: passed } to todo
+                        otherwise:
+                            set skipped to yes
+        otherwise:
+            set skipped to yes
+    finish with out
+
+# Every `ask` in `body`, with whether it is inside a loop.
+flow asks_in body as list of statements.statement and in_loop as yes/no, gives list of found_ask:
+    set out to an empty list
+    for each s in body:
+        when s is "ask":
+            add found_ask { asked: s, in_loop: in_loop } to out
+        when s is "if":
+            set inner to run asks_in with body: body of s, in_loop: in_loop
+            set out to out + inner
+            set inner to run asks_in with body: else_body of s otherwise an empty list, in_loop: in_loop
+            set out to out + inner
+        when s is "when":
+            for each arm in arms of s:
+                set inner to run asks_in with body: body of arm, in_loop: in_loop
+                set out to out + inner
+            set inner to run asks_in with body: otherwise_body of s otherwise an empty list, in_loop: in_loop
+            set out to out + inner
+        when s is for_each:
+            set inner to run asks_in with body: body of s, in_loop: yes
+            set out to out + inner
+        when s is for_range:
+            set inner to run asks_in with body: body of s, in_loop: yes
+            set out to out + inner
+        when s is repeat_while:
+            set inner to run asks_in with body: body of s, in_loop: yes
+            set out to out + inner
+        when s is "together":
+            set inner to run asks_in with body: branches of s, in_loop: in_loop
+            set out to out + inner
+        otherwise:
+            set skipped to yes
+    finish with out
+
+# Question `x` of flow `f` (module `m`) as a run would send it: none when
+# it is pretended or its model is not in prom.toml.
+flow plan_of project as checker.project and models as list of model and m as integer and f as checker.declaration and known as list of text and pretended as list of text and x as found_ask and controls as list of text, gives list of planned:
+    set a to asked of x
+    set flow_name to ""
+    set inputs to an empty list
+    when f is "flow":
+        set flow_name to name of f
+        set inputs to inputs of f
+    otherwise:
+        set skipped to yes
+    when a is "ask":
+        set key to (m as text) + " " + flow_name + " " + name of a
+        if key is one of pretended:
+            finish with an empty list
+        set model_name to using of a otherwise "default"
+        set chosen to an empty list
+        for each md in models:
+            if name of md is model_name and count of chosen is 0:
+                add md to chosen
+        if count of chosen is 0:
+            finish with an empty list
+        set md to first of chosen
+        set about to an empty list
+        if about of a is missing:
+            for each i in inputs:
+                add about { name: name of i, path: [name of i], known: name of i is one of known, whole: yes } to about
+        else:
+            for each e in about of a otherwise an empty list:
+                set path to run path_of with e: e
+                set name to "value"
+                set is_known to no
+                if count of path is more than 0:
+                    set name to last of path
+                    set is_known to first of path is one of known
+                add about { name: name, path: path, known: is_known, whole: no } to about
+        set documents to an empty list
+        for each w in with of a:
+            set paths to run document_named with project: project, m: m, parts: w split by "."
+            for each p in paths:
+                add document { name: w, path: p } to documents
+        set built to run shape_of with project: project, m: m, t: answer of a, around: an empty list, next: 1
+        set answered to shape of built
+        set schema to run schema_text with s: answered, controls: controls
+        set smallest to run smallest_of with s: answered, above: an empty list
+        set least to "{\"answer\":" + smallest + "}"
+        set schema_tokens to run tokens with t: schema
+        set least_tokens to run tokens with t: least
+        finish with [planned { module: m, flow_name: flow_name, step: name of a, model: model_name, model_id: model of md, provider: provider of md, in_loop: in_loop of x, prompt: prompt of a, documents: documents, about: about, schema: schema, least: least, schema_tokens: schema_tokens, least_tokens: least_tokens }]
+    otherwise:
+        finish with an empty list
+
+# A value as a name and its fields (`a.b.c`, `c of b of a`), or empty when
+# it is not one.
+flow path_of e as values.expr, gives list of text:
+    when e is "name":
+        finish with [name of e]
+    when e is "field":
+        set base to run path_of with e: value of e
+        if count of base is 0:
+            finish with an empty list
+        add name of e to base
+        finish with base
+    otherwise:
+        finish with an empty list
+
+
+# ----- names -----
+
+# The module whose path is `rel`, or 0.
+flow module_at project as checker.project and rel as text, gives integer:
+    set total to count of modules of project
+    for each i from 1 to total:
+        if name of item i of modules of project is rel:
+            finish with i
+    finish with 0
+
+# The module `name` means in module `m`: the one a `use` names so, else
+# the only one with that name. 0 for none (src/runtime.rs, `module`).
+flow module_named project as checker.project and m as integer and name as text, gives integer:
+    for each d in declarations of tree of item m of modules of project:
+        when d is "use":
+            set segments to path of d split by "/"
+            set local to alias of d otherwise last of segments
+            if local is name:
+                finish with run module_at with project: project, rel: path of d
+        otherwise:
+            set skipped to yes
+    set key to name split by "-" joined with "_"
+    set hit to 0
+    set total to count of modules of project
+    for each i from 1 to total:
+        if short of item i of modules of project is key:
+            if hit is not 0:
+                finish with 0
+            set hit to i
+    finish with hit
+
+# The first flow named `name` in module `m`; a record with no name (never
+# a flow) when there is none.
+flow flow_in project as checker.project and m as integer and name as text, gives checker.declaration:
+    set decls to declarations of tree of item m of modules of project
+    for each d in decls:
+        when d is "flow":
+            if name of d is name:
+                finish with d
+        otherwise:
+            set skipped to yes
+    finish with checker.declaration.record_type { line: 0, col: 0, end_line: 0, end_col: 0, name: "", fields: an empty list }
+
+# The place of the first record or choice named `name` among the
+# declarations of module `m`, from 1; 0 for none.
+flow local_type project as checker.project and m as integer and name as text, gives integer:
+    set decls to declarations of tree of item m of modules of project
+    set total to count of decls
+    for each i from 1 to total:
+        set d to item i of decls
+        when d is record_type:
+            if name of d is name:
+                finish with i
+        when d is choice_type:
+            if name of d is name:
+                finish with i
+        otherwise:
+            set skipped to yes
+    finish with 0
+
+# The record or choice a written name means in module `m`, as
+# `<module> <declaration>`, or "" (src/runtime.rs, `type_decl`): a name of
+# module `m`, else of the only module that has it; `module.name`.
+flow type_named project as checker.project and m as integer and parts as list of text, gives text:
+    if count of parts is 1:
+        set d to run local_type with project: project, m: m, name: first of parts
+        if d is not 0:
+            finish with (m as text) + " " + (d as text)
+        set hit to ""
+        set total to count of modules of project
+        for each i from 1 to total:
+            set d to run local_type with project: project, m: i, name: first of parts
+            if d is not 0:
+                if hit is not "":
+                    finish with ""
+                set hit to (i as text) + " " + (d as text)
+        finish with hit
+    if count of parts is 2:
+        set t to run module_named with project: project, m: m, name: first of parts
+        if t is 0:
+            finish with ""
+        set d to run local_type with project: project, m: t, name: last of parts
+        if d is 0:
+            finish with ""
+        finish with (t as text) + " " + (d as text)
+    finish with ""
+
+# The path of the document a dotted name names in module `m`: none or one
+# (src/runtime.rs, `document`).
+flow document_named project as checker.project and m as integer and parts as list of text, gives list of text:
+    if count of parts is 1:
+        set local to run local_document with project: project, m: m, name: first of parts
+        if count of local is 1:
+            finish with local
+        set key to first of parts split by "-" joined with "_"
+        set hits to an empty list
+        for each doc in documents of project:
+            if key of doc is key:
+                add file of doc to hits
+        if count of hits is 1:
+            finish with hits
+        finish with an empty list
+    if count of parts is 2:
+        set t to run module_named with project: project, m: m, name: first of parts
+        if t is 0:
+            finish with an empty list
+        finish with run local_document with project: project, m: t, name: last of parts
+    finish with an empty list
+
+flow local_document project as checker.project and m as integer and name as text, gives list of text:
+    for each d in declarations of tree of item m of modules of project:
+        when d is "knowledge":
+            if name of d is name:
+                finish with [path of d]
+        otherwise:
+            set skipped to yes
+    finish with an empty list
+
+
+# ----- the shape of an answer -----
+
+flow plain kind as text, gives shape:
+    finish with shape { kind: kind, id: 0, name: "", inner: an empty list, fields: an empty list, choices: an empty list, variants: an empty list }
+
+# The shape of written type `t` of module `m`. `around` are the records
+# and choices being built around it, and `next` the next number free.
+flow shape_of project as checker.project and m as integer and t as checker.type_node and around as list of around and next as integer, gives shaped:
+    when t is yes_no_type:
+        set s to run plain with kind: "bool"
+        finish with shaped { shape: s, next: next }
+    when t is list_type:
+        set inner to run shape_of with project: project, m: m, t: item of t, around: around, next: next
+        set s to run plain with kind: "list"
+        finish with shaped { shape: (s with inner: [shape of inner]), next: next of inner }
+    when t is table_type:
+        set inner to run shape_of with project: project, m: m, t: item of t, around: around, next: next
+        set s to run plain with kind: "table"
+        finish with shaped { shape: (s with inner: [shape of inner]), next: next of inner }
+    when t is one_of_type:
+        set choices to an empty list
+        for each o in options of t:
+            add choice_shape { name: o } to choices
+        set s to run plain with kind: "choice"
+        finish with shaped { shape: (s with choices: choices), next: next }
+    when t is named_type:
+        set parts to name of t split by "."
+        if count of parts is 1 and name of t is one of "text", "number", "integer":
+            set s to run plain with kind: name of t
+            finish with shaped { shape: s, next: next }
+        set found to run type_named with project: project, m: m, parts: parts
+        if found is "":
+            set s to run plain with kind: "any"
+            finish with shaped { shape: s, next: next }
+        finish with run declared_shape with project: project, found: found, around: around, next: next
+    otherwise:
+        set s to run plain with kind: "any"
+        finish with shaped { shape: s, next: next }
+
+# The shape of the record or choice `found` (`<module> <declaration>`).
+flow declared_shape project as checker.project and found as text and around as list of around and next as integer, gives shaped:
+    set halves to found split by " "
+    set dm to first of halves as integer otherwise 0
+    set di to last of halves as integer otherwise 0
+    set d to item di of declarations of tree of item dm of modules of project
+    set back to 0
+    for each a in around:
+        if decl of a is found and back is 0:
+            set back to id of a
+    when d is record_type:
+        if back is not 0:
+            set s to run plain with kind: "again"
+            finish with shaped { shape: (s with id: back, name: name of d), next: next }
+        set inside to around
+        add around { decl: found, id: next } to inside
+        set built to run fields_of with project: project, m: dm, fields: fields of d, around: inside, next: next + 1
+        set s to run plain with kind: "record"
+        finish with shaped { shape: (s with id: next, name: name of d, fields: fields of built), next: next of built }
+    when d is choice_type:
+        set with_fields to no
+        for each o in options of d:
+            if fields of o is not missing:
+                set with_fields to yes
+        if not with_fields:
+            set choices to an empty list
+            for each o in options of d:
+                if description of o is missing:
+                    add choice_shape { name: name of o } to choices
+                else:
+                    add choice_shape { name: name of o, description: description of o otherwise "" } to choices
+            set s to run plain with kind: "choice"
+            finish with shaped { shape: (s with name: name of d, choices: choices), next: next }
+        if back is not 0:
+            set s to run plain with kind: "again_variant"
+            finish with shaped { shape: (s with id: back, name: name of d), next: next }
+        set inside to around
+        add around { decl: found, id: next } to inside
+        set variants to an empty list
+        set free to next + 1
+        for each o in options of d:
+            set built to run fields_of with project: project, m: dm, fields: fields of o otherwise an empty list, around: inside, next: free
+            set free to next of built
+            if description of o is missing:
+                add variant_shape { name: name of o, fields: fields of built } to variants
+            else:
+                add variant_shape { name: name of o, description: description of o otherwise "", fields: fields of built } to variants
+        set s to run plain with kind: "variant"
+        finish with shaped { shape: (s with id: next, name: name of d, variants: variants), next: free }
+    otherwise:
+        set s to run plain with kind: "any"
+        finish with shaped { shape: s, next: next }
+
+# The shapes of the fields of a record, or of an option, of module `m`.
+flow fields_of project as checker.project and m as integer and fields as list of checker.field_decl and around as list of around and next as integer, gives fields_built:
+    set out to an empty list
+    set free to next
+    for each fd in fields:
+        set built to run shape_of with project: project, m: m, t: type of fd, around: around, next: free
+        set free to next of built
+        if description of fd is missing:
+            add field_shape { name: name of fd, shape: shape of built, optional: optional of fd } to out
+        else:
+            add field_shape { name: name of fd, shape: shape of built, optional: optional of fd, description: description of fd otherwise "" } to out
+    finish with fields_built { fields: out, next: free }
+
+
+# ----- the schema of an answer, as JSON -----
+
+# The schema a request gives for an answer of shape `s` (src/provider.rs,
+# `request`), written as `serde_json` writes it: keys sorted, no spaces.
+flow schema_text s as shape and controls as list of text, gives text:
+    set n to run named_in with s: s, n: names { ids: table of text, taken: table of yes/no, controls: controls }
+    set written to run json_of with s: s, n: n, defs: an empty list
+    set top to an empty list
+    if count of defs of written is more than 0:
+        set defs_text to run object_text with pairs: defs of written
+        add pair { key: "$defs", quoted: "\"$defs\"", json: defs_text } to top
+    add pair { key: "additionalProperties", quoted: "\"additionalProperties\"", json: "false" } to top
+    set answer_text to run object_text with pairs: pairs of written
+    set properties to run object_text with pairs: [pair { key: "answer", quoted: "\"answer\"", json: answer_text }]
+    add pair { key: "properties", quoted: "\"properties\"", json: properties } to top
+    add pair { key: "required", quoted: "\"required\"", json: "[\"answer\"]" } to top
+    add pair { key: "type", quoted: "\"type\"", json: "\"object\"" } to top
+    finish with run object_text with pairs: top
+
+# The records and variants that `s` meets again inside themselves, named
+# for `$defs` in the order they are met (src/value.rs, `find_again`).
+flow named_in s as shape and n as names, gives names:
+    set now to n
+    if kind of s is one of "list", "table":
+        for each i in inner of s:
+            set now to run named_in with s: i, n: now
+    else if kind of s is "record":
+        for each f in fields of s:
+            set now to run named_in with s: shape of f, n: now
+    else if kind of s is "variant":
+        for each o in variants of s:
+            for each f in fields of o:
+                set now to run named_in with s: shape of f, n: now
+    else if kind of s is one of "again", "again_variant":
+        set id to id of s as text
+        set ids to ids of now
+        if not (ids has id):
+            set key to name of s
+            set k to 1
+            repeat while taken of now has key:
+                set k to k + 1
+                set key to name of s + "_" + (k as text)
+            set taken to taken of now
+            set taken[key] to yes
+            set ids[id] to key
+            set now to now with ids: ids, taken: taken
+    finish with now
+
+# The JSON schema of shape `s`, as the pairs of its object, with the
+# records written under `$defs` so far (src/value.rs, `json_schema`).
+flow json_of s as shape and n as names and defs as list of pair, gives emitted:
+    set k to kind of s
+    if k is one of "text", "any":
+        finish with emitted { pairs: [pair { key: "type", quoted: "\"type\"", json: "\"string\"" }], defs: defs }
+    if k is one of "number", "integer":
+        set quoted to run json_quote with t: k, controls: controls of n
+        finish with emitted { pairs: [pair { key: "type", quoted: "\"type\"", json: quoted }], defs: defs }
+    if k is "bool":
+        finish with emitted { pairs: [pair { key: "type", quoted: "\"type\"", json: "\"boolean\"" }], defs: defs }
+    if k is "list":
+        set inner to run json_of with s: first of inner of s, n: n, defs: defs
+        set items to run object_text with pairs: pairs of inner
+        finish with emitted { pairs: [pair { key: "items", quoted: "\"items\"", json: items }, pair { key: "type", quoted: "\"type\"", json: "\"array\"" }], defs: defs of inner }
+    if k is "table":
+        set inner to run json_of with s: first of inner of s, n: n, defs: defs
+        set values to run object_text with pairs: pairs of inner
+        finish with emitted { pairs: [pair { key: "additionalProperties", quoted: "\"additionalProperties\"", json: values }, pair { key: "type", quoted: "\"type\"", json: "\"object\"" }], defs: defs of inner }
+    if k is "choice":
+        set names_out to an empty list
+        set described to an empty list
+        for each c in choices of s:
+            add run json_quote with t: name of c, controls: controls of n to names_out
+            if description of c is not missing:
+                add name of c + ": " + (description of c otherwise "") to described
+        set out to pair { key: "enum", quoted: "\"enum\"", json: "[" + (names_out joined with ",") + "]" }, pair { key: "type", quoted: "\"type\"", json: "\"string\"" }
+        if count of described is more than 0:
+            set text to described joined with "; "
+            set quoted to run json_quote with t: text, controls: controls of n
+            add pair { key: "description", quoted: "\"description\"", json: quoted } to out
+        finish with emitted { pairs: out, defs: defs }
+    if k is one of "again", "again_variant":
+        set id to id of s as text
+        set ids to ids of n
+        if ids has id:
+            set key to ids[id] otherwise ""
+            set target to run ref_to with key: key, n: n
+            finish with emitted { pairs: [target], defs: defs }
+        finish with emitted { pairs: [pair { key: "type", quoted: "\"type\"", json: "\"string\"" }], defs: defs }
+    if k is one of "record", "variant":
+        set body to emitted { pairs: an empty list, defs: defs }
+        if k is "record":
+            set body to run object_of with fields: fields of s, n: n, defs: defs
+        else:
+            set body to run variant_of with options: variants of s, n: n, defs: defs
+        set id to id of s as text
+        set ids to ids of n
+        if not (ids has id):
+            finish with body
+        set key to ids[id] otherwise ""
+        set written to run object_text with pairs: pairs of body
+        set quoted to run json_quote with t: key, controls: controls of n
+        set all to run put with pairs: defs of body, key: key, quoted: quoted, json: written
+        set target to run ref_to with key: key, n: n
+        finish with emitted { pairs: [target], defs: all }
+    finish with emitted { pairs: [pair { key: "type", quoted: "\"type\"", json: "\"string\"" }], defs: defs }
+
+flow ref_to key as text and n as names, gives pair:
+    set target to run json_quote with t: "#/$defs/" + key, controls: controls of n
+    finish with pair { key: "$ref", quoted: "\"$ref\"", json: target }
+
+# A closed object with these fields, every one required, an optional one
+# nullable (src/value.rs, `object`).
+flow object_of fields as list of field_shape and n as names and defs as list of pair, gives emitted:
+    set properties to an empty list
+    set now to defs
+    set required to an empty list
+    for each f in fields:
+        set field to run field_json with f: f, n: n, defs: now
+        set now to defs of field
+        set written to run object_text with pairs: pairs of field
+        set quoted to run json_quote with t: name of f, controls: controls of n
+        set properties to run put with pairs: properties, key: name of f, quoted: quoted, json: written
+        add quoted to required
+    set out to run closed with properties: properties, required: required
+    finish with emitted { pairs: out, defs: now }
+
+# The schema of a field: `anyOf` it and null when it is optional, with its
+# description.
+flow field_json f as field_shape and n as names and defs as list of pair, gives emitted:
+    set e to run json_of with s: shape of f, n: n, defs: defs
+    set out to pairs of e
+    if optional of f:
+        set inside to run object_text with pairs: out
+        set out to [pair { key: "anyOf", quoted: "\"anyOf\"", json: "[" + inside + ",{\"type\":\"null\"}]" }]
+    if description of f is not missing:
+        set quoted to run json_quote with t: description of f otherwise "", controls: controls of n
+        set out to run put with pairs: out, key: "description", quoted: "\"description\"", json: quoted
+    finish with emitted { pairs: out, defs: defs of e }
+
+# `anyOf` a closed object for each option, told apart by the `const` of
+# its `kind` (src/value.rs, `variant`).
+flow variant_of options as list of variant_shape and n as names and defs as list of pair, gives emitted:
+    set any to an empty list
+    set now to defs
+    for each o in options:
+        set properties to an empty list
+        set required to ["\"kind\""]
+        for each f in fields of o:
+            set field to run field_json with f: f, n: n, defs: now
+            set now to defs of field
+            set written to run object_text with pairs: pairs of field
+            set quoted to run json_quote with t: name of f, controls: controls of n
+            set properties to run put with pairs: properties, key: name of f, quoted: quoted, json: written
+            add quoted to required
+        set name to run json_quote with t: name of o, controls: controls of n
+        set kind to pair { key: "const", quoted: "\"const\"", json: name }, pair { key: "type", quoted: "\"type\"", json: "\"string\"" }
+        if description of o is not missing:
+            set quoted to run json_quote with t: description of o otherwise "", controls: controls of n
+            add pair { key: "description", quoted: "\"description\"", json: quoted } to kind
+        set kind_text to run object_text with pairs: kind
+        set properties to run put with pairs: properties, key: "kind", quoted: "\"kind\"", json: kind_text
+        set out to run closed with properties: properties, required: required
+        add run object_text with pairs: out to any
+    finish with emitted { pairs: [pair { key: "anyOf", quoted: "\"anyOf\"", json: "[" + (any joined with ",") + "]" }], defs: now }
+
+flow closed properties as list of pair and required as list of text, gives list of pair:
+    set written to run object_text with pairs: properties
+    finish with pair { key: "additionalProperties", quoted: "\"additionalProperties\"", json: "false" }, pair { key: "properties", quoted: "\"properties\"", json: written }, pair { key: "required", quoted: "\"required\"", json: "[" + (required joined with ",") + "]" } and pair { key: "type", quoted: "\"type\"", json: "\"object\"" }
+
+# `pairs` with `key` set to `json`: in its place when it is there.
+flow put pairs as list of pair and key as text and quoted as text and json as text, gives list of pair:
+    set out to an empty list
+    set there to no
+    for each p in pairs:
+        if key of p is key:
+            add pair { key: key, quoted: quoted, json: json } to out
+            set there to yes
+        else:
+            add p to out
+    if not there:
+        add pair { key: key, quoted: quoted, json: json } to out
+    finish with out
+
+# An object, its keys sorted as `serde_json` keeps them.
+flow object_text pairs as list of pair, gives text:
+    set parts to an empty list
+    for each p in pairs sorted by key:
+        add quoted of p + ":" + json of p to parts
+    finish with "{" + (parts joined with ",") + "}"
+
+# A text in quotes, as JSON writes it (`lsp.json_quote`), at once when it
+# has nothing to escape (none of `controls`): a name, mostly.
+flow json_quote t as text and controls as list of text, gives text:
+    if t contains "\"" or t contains "\\":
+        finish with run lsp.json_quote with t: t
+    for each c in controls:
+        if t contains c:
+            finish with run lsp.json_quote with t: t
+    finish with "\"" + t + "\""
+
+
+# ----- the smallest answer -----
+
+# The smallest JSON of shape `s`, to estimate the least output
+# (src/estimate.rs until prom 0.18, `smallest`). `above` are the records
+# and variants around it, which `again` points back to.
+flow smallest_of s as shape and above as list of shape, gives text:
+    set k to kind of s
+    if k is "text":
+        finish with "\"\""
+    if k is one of "number", "integer":
+        finish with "0"
+    if k is "bool":
+        finish with "true"
+    if k is "list":
+        finish with "[]"
+    if k is one of "table", "any":
+        finish with "{}"
+    if k is "choice":
+        set best to ""
+        set best_size to -1
+        for each c in choices of s:
+            set written to "\"" + name of c + "\""
+            set size to run lsp.utf8_size with t: written
+            if best_size is -1 or size is less than best_size:
+                set best to written
+                set best_size to size
+        finish with best
+    if k is "record":
+        set inside to above
+        add s to inside
+        finish with run smallest_record with fields: fields of s, above: inside
+    if k is "variant":
+        set inside to above
+        add s to inside
+        finish with run smallest_variant with options: variants of s, above: inside
+    if k is one of "again", "again_variant":
+        for each a in above:
+            if id of a is id of s:
+                if k is "again":
+                    finish with run smallest_record with fields: fields of a, above: above
+                finish with run smallest_variant with options: variants of a, above: above
+        finish with "{}"
+    finish with "{}"
+
+flow smallest_record fields as list of field_shape and above as list of shape, gives text:
+    set parts to an empty list
+    for each f in fields:
+        set v to "null"
+        if not optional of f:
+            # A record that holds itself is never required (E0258).
+            set v to run smallest_of with s: shape of f, above: above
+        add "\"" + name of f + "\":" + v to parts
+    finish with "{" + (parts joined with ",") + "}"
+
+flow smallest_variant options as list of variant_shape and above as list of shape, gives text:
+    set best to "{}"
+    set best_size to -1
+    for each o in options:
+        set r to run smallest_record with fields: fields of o, above: above
+        set rest to characters 2 to (length of r) of r
+        set comma to ""
+        if count of fields of o is more than 0:
+            set comma to ","
+        set written to "{\"kind\":\"" + name of o + "\"" + comma + rest
+        set size to run lsp.utf8_size with t: written
+        if best_size is -1 or size is less than best_size:
+            set best to written
+            set best_size to size
+    finish with best
+
+
+# ----- tokens and prices -----
+
+# Tokens for `t`, estimated: characters ÷ 4, rounded up.
+flow tokens t as text, gives integer:
+    finish with (length of t + 3) div 4
+
+# The totals per model, in the order the models are first met, priced
+# with the table of their provider (src/estimate.rs until prom 0.18,
+# `totals`).
+flow totals_of sent as list of sent and asks as list of counted and prices as list of prices, gives list of model_total:
+    set out to an empty list
+    set total to count of sent
+    for each i from 1 to total:
+        set a to item i of sent
+        set c to item i of asks
+        set table to run table_for with prices: prices, provider: provider of a
+        set at to 0
+        set count_out to count of out
+        for each j from 1 to count_out:
+            set t to item j of out
+            if at is 0 and model of t is model_id of a and provider of t is provider of a:
+                set at to j
+        if at is 0:
+            add model_total { model: model_id of a, provider: provider of a, asks: 0, input_tokens: 0, min_output_tokens: 0, max_output_tokens: 0, priced: no, low: 0.0, currency: "" } to out
+            set at to count of out
+        set t to item at of out
+        set t to t with asks: asks of t + 1, input_tokens: input_tokens of t + input_tokens of c, min_output_tokens: min_output_tokens of t + min_output_tokens of c
+        set limit to -1
+        for each p in table:
+            if max_output_tokens of p is not missing:
+                set limit to max_output_tokens of p otherwise 0
+        if max_output_tokens of t is missing or limit is -1:
+            set t to run without_max with t: t
+        else:
+            set t to t with max_output_tokens: (max_output_tokens of t otherwise 0) + limit
+        set out to run replaced with totals: out, at: at, t: t
+    set priced to an empty list
+    for each t in out:
+        set table to run table_for with prices: prices, provider: provider of t
+        if count of table is 0:
+            add run without_max with t: t to priced
+        else:
+            set p to first of table
+            set now to t with priced_by: source of p
+            if as_of of p is not missing:
+                set now to now with as_of: as_of of p otherwise ""
+            if models of p has model of t:
+                set table_models to models of p
+                set pr to table_models[model of t] otherwise price { input: 0.0, output: 0.0 }
+                set inputs to input_tokens of t
+                set low to (inputs * input of pr + (min_output_tokens of t) * output of pr) / per of p
+                set now to now with priced: yes, low: low, currency: currency of p
+                if max_output_tokens of t is not missing:
+                    set most to max_output_tokens of t otherwise 0
+                    set high to (inputs * input of pr + most * output of pr) / per of p
+                    set now to now with high: high
+            add now to priced
+    finish with priced
+
+# The price table of `provider`: none or one.
+flow table_for prices as list of prices and provider as text, gives list of prices:
+    for each p in prices:
+        if provider of p is provider:
+            finish with [p]
+    finish with an empty list
+
+flow without_max t as model_total, gives model_total:
+    set out to model_total { model: model of t, provider: provider of t, asks: asks of t, input_tokens: input_tokens of t, min_output_tokens: min_output_tokens of t, priced: priced of t, low: low of t, currency: currency of t }
+    finish with out
+
+flow replaced totals as list of model_total and at as integer and t as model_total, gives list of model_total:
+    set out to an empty list
+    set total to count of totals
+    for each i from 1 to total:
+        if i is at:
+            add t to out
+        else:
+            add item i of totals to out
+    finish with out

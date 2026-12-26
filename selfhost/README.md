@@ -15,6 +15,7 @@ runtime kernel. This folder holds the parts written so far.
 | `places.prom` | The range of a problem, from the ends of the nodes of the tree and, for one word of a line, from the tokens |
 | `fmt.prom` | `prom fmt`: the forms prom 0.16 retired rewritten into the ones that replace them, and symbols into words, from the parser's tokens and tree and the checker's types |
 | `lsp.prom` | `prom lsp`'s answers: go to definition, hover, the symbols of a file and completion, from the parser's tokens and trees of the project |
+| `estimate.prom` | `prom run --estimate` and `prom test --estimate`: the questions a run could ask, what each would send (its schema written as the runtime writes it), their tokens and the totals per model, from the parser's trees and the checker's calls |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -904,3 +905,32 @@ and stdout, the open files and their unsaved text, when to check again,
 the diagnostics, and positions (a line and a column counted in UTF-16, as
 the editor counts them) turned into places and back. `src/lsp/answers.rs`
 runs the flows and builds the protocol's answers from what they give.
+
+## `--estimate` (M10)
+
+`estimate.prom` is what `prom run --estimate` and `prom test --estimate`
+work out, moved from Rust (`src/estimate.rs`, spec/typed.md §6.69), with
+the same output byte for byte. `asks_of` takes the project as the checker
+takes it (`checker.project`), the models of `prom.toml` and where each
+estimate starts (a flow, the names of the values given before the run, the
+questions a test pretends), finds the flows each flow runs with
+`checker.calls_of` (`asks_with` takes them as an executable made by
+`prom build` carries them), and gives every question that can be reached:
+its model, whether it is in a loop, its prompt, the documents it is given,
+the values it is about and whether they are known before the run, the
+schema of its answer and the smallest answer of that shape. The schema is
+built from the trees as the runtime builds it (`shape_of`, a record met
+again inside itself pointing back to the one around it) and written as
+`serde_json` writes it (`schema_text`: keys sorted, `$defs` for a record
+met again), with their tokens (characters ÷ 4, rounded up).
+`estimate_of` adds to those the tokens of what Rust wrote of each question
+(its `system` parts and its input, as counts of characters), and adds them
+up per model with the price table of each provider.
+
+What stays in Rust (`src/estimate.rs`) is what prom has no words for: the
+documents' text (files) and the values given before the run (JSON, from
+`--input` or a test), written as a run sends them and counted in
+characters, and the price tables the providers give (programs, answering
+in JSON). `src/cli/mod.rs` prints.
+`estimate::tests` checks that the schema written here is the one a run
+sends, on every question of the examples and the test fixtures.

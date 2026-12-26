@@ -20,6 +20,7 @@ pub mod check_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 pub mod diag;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod estimate;
 pub mod fmt;
 #[cfg(not(target_arch = "wasm32"))]
