@@ -293,9 +293,6 @@ pub(crate) const MACHINE_FRAME: usize = 4096;
 /// store): larger ones through the kernel.
 const INLINE_BLOCK: usize = 128;
 
-/// The most pointers a record freed in generated code holds.
-const INLINE_PTRS: usize = 6;
-
 /// The most words of arguments a flow's code takes after its first four
 /// (spec/typed.md §6.20): past them, inputs are given through an array of
 /// their addresses ([`Pass::Over`]).
@@ -468,9 +465,6 @@ pub(super) struct Gen<'g, 'b> {
     /// machine's stack ([`MACHINE_FRAME`]), else made on the engine's.
     on_machine: bool,
     pub wanted_frame: bool,
-    /// Whether a block being freed here drops what it holds (a block it
-    /// holds is then freed by the kernel: the code stays small).
-    freeing: bool,
     out: V,
     /// The record kept in place made by the last instruction of a block
     /// that gives it back (`r = record {..}` then `ret r`): it is made
@@ -667,7 +661,6 @@ impl<'g, 'b> Gen<'g, 'b> {
             frameless,
             on_machine: fl.words * 8 <= MACHINE_FRAME,
             wanted_frame: false,
-            freeing: false,
             level: zero,
             blocks,
             vars,
@@ -1715,15 +1708,17 @@ impl<'g, 'b> Gen<'g, 'b> {
     }
 
     /// One count less of the block whose address is `p` (maybe null), of a
-    /// value of type `t`: freed with its last ([`Gen::retain`]).
+    /// value of type `t`: freed with its last ([`Gen::retain`]). Inline
+    /// only the usual case, a count above 1 taken down by one (and, first,
+    /// a null address, and for a type whose blocks are often immortal, a
+    /// count of 0); anything else, a block held once (freed), shared
+    /// between threads or immortal, by the kernel ([`K::Release`]), one
+    /// function for every type, rather than those paths inline for each
+    /// (spec/typed.md §6.67).
     fn release(&mut self, p: V, t: TypeId) {
         let nonnull = self.b.create_block();
         let local = self.b.create_block();
         let other = self.b.create_block();
-        let not_once = self.b.create_block();
-        let shared = self.b.create_block();
-        let last_shared = self.b.create_block();
-        let free = self.b.create_block();
         let done = self.b.create_block();
         self.b.ins().brif(p, nonnull, &[], done, &[]);
         self.b.switch_to_block(nonnull);
@@ -1740,42 +1735,18 @@ impl<'g, 'b> Gen<'g, 'b> {
         let c1 = self.b.ins().iadd_imm_s(c, -1);
         self.b.ins().store(mem(), c1, p, 0);
         self.b.ins().jump(done, &[]);
-        // Held once: freed.
         self.b.switch_to_block(other);
-        let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
-        self.b.ins().brif(once, free, &[], not_once, &[]);
-        self.b.switch_to_block(not_once);
-        self.b.set_cold_block(not_once);
-        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, c, 0);
-        self.b.ins().brif(neg, shared, &[], done, &[]);
-        self.b.switch_to_block(shared);
-        self.b.set_cold_block(shared);
-        let one = self.iconst(1);
-        let old = self
-            .b
-            .ins()
-            .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, one);
-        let last = self.b.ins().icmp_imm_s(IntCC::Equal, old, -1);
-        self.b.ins().brif(last, last_shared, &[], done, &[]);
-        self.b.switch_to_block(last_shared);
-        self.b.set_cold_block(last_shared);
-        self.b.ins().fence();
-        self.b.ins().jump(free, &[]);
-        self.b.switch_to_block(free);
-        self.b.set_cold_block(free);
-        self.free(p, t);
+        self.b.set_cold_block(other);
+        let ty = self.iconst(i64::from(t.0));
+        self.call_kernel(K::Release, &[self.ctx, ty, p]);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
 
-    /// The arena's list of blocks of size class `c`: where its first block,
-    /// its last and its length are, from the arena's address.
-    fn arena_at(c: usize) -> (i32, i32, i32) {
-        (
-            (Arena::HEADS + 8 * c) as i32,
-            (Arena::TAILS + 8 * c) as i32,
-            (Arena::LENS + 8 * c) as i32,
-        )
+    /// The arena's list of blocks of size class `c`: where its first block
+    /// and its length are, from the arena's address.
+    fn arena_at(c: usize) -> (i32, i32) {
+        ((Arena::HEADS + 8 * c) as i32, (Arena::LENS + 8 * c) as i32)
     }
 
     /// A new block of `size` bytes, zeroed, counted once: the first of the
@@ -1795,7 +1766,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 .call_kernel(K::NewBlock, &[self.ctx, n])
                 .expect("a block");
         };
-        let (heads, _, lens) = Self::arena_at(c);
+        let (heads, lens) = Self::arena_at(c);
         let check = self.b.create_block();
         let fast = self.b.create_block();
         let slow = self.b.create_block();
@@ -1853,70 +1824,6 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().jump(done, &[b.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
-    }
-
-    /// Frees block `p` of a value of type `t`, its last count gone: a
-    /// small boxed record's fields dropped here and its block put first on
-    /// the arena's list of its size, while that list is not full (spec/typed.md
-    /// §6.20); anything else by the kernel.
-    fn free(&mut self, p: V, t: TypeId) {
-        let ty = t;
-        let t = self.iconst(i64::from(ty.0));
-        let small = match &self.l.get(ty).kind {
-            Kind::Record { body, boxed: true }
-                if !self.freeing && body.pointers.len() <= INLINE_PTRS =>
-            {
-                Arena::class(HEAD + body.size)
-                    .filter(|_| HEAD + body.size <= INLINE_BLOCK)
-                    .map(|c| (c, body))
-            }
-            _ => None,
-        };
-        let Some((c, body)) = small else {
-            self.call_kernel(K::Free, &[self.ctx, t, p]);
-            return;
-        };
-        let (heads, tails, lens) = Self::arena_at(c);
-        let check = self.b.create_block();
-        let fast = self.b.create_block();
-        let first = self.b.create_block();
-        let link = self.b.create_block();
-        let slow = self.b.create_block();
-        let done = self.b.create_block();
-        let arena = self.b.ins().load(I64, mem(), self.ctx, CTX_ARENA);
-        self.b.ins().brif(arena, check, &[], slow, &[]);
-        self.b.switch_to_block(check);
-        let len = self.b.ins().load(I64, mem(), arena, lens);
-        let room = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThan, len, Arena::MOST as i64);
-        self.b.ins().brif(room, fast, &[], slow, &[]);
-        self.b.switch_to_block(fast);
-        // What it holds first (which may put blocks on the lists too).
-        self.freeing = true;
-        self.count_ptrs(&body.pointers, Loc::At(p, HEAD as i32), false);
-        self.freeing = false;
-        if cfg!(debug_assertions) {
-            let z = self.iconst(0);
-            self.call_kernel(K::Track, &[p, z]);
-        }
-        let head = self.b.ins().load(I64, mem(), arena, heads);
-        self.b.ins().store(mem(), head, p, 0);
-        self.b.ins().brif(head, link, &[], first, &[]);
-        self.b.switch_to_block(first);
-        self.b.ins().store(mem(), p, arena, tails);
-        self.b.ins().jump(link, &[]);
-        self.b.switch_to_block(link);
-        self.b.ins().store(mem(), p, arena, heads);
-        let len = self.b.ins().load(I64, mem(), arena, lens);
-        let len = self.b.ins().iadd_imm_s(len, 1);
-        self.b.ins().store(mem(), len, arena, lens);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(slow);
-        self.call_kernel(K::Free, &[self.ctx, t, p]);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
     }
 
     /// One more count (`dup`) or one less of each pointer of the value of

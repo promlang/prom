@@ -12571,6 +12571,144 @@ there, that the roots are there, and that fewer flows are.
 the seed's are unchanged; a native build links the same bytes as before.
 
 
+### 6.67. A smaller native `prom`, as built (PROM-149)
+
+"Rust is the floor" holds for size too. On main (with PROM-147's
+`fmt.prom`), the selfhost programs (§6.50) were 4.9 MB of the 12.0 MB of
+a stripped `prom` for aarch64-apple-darwin: their machine code (1.76 MB),
+their image (1.15 MB, of which the TIR of their flows 0.61 MB and its
+registers 0.28 MB), their trees (1.39 MB) and the text of their sources
+(0.60 MB). Most of the data is never read by a native `prom` on its usual
+paths, and the machine code repeated the rare paths of every drop of a
+block inline, for every type.
+
+**Who reads what.** Traced over every command of the test fixtures and
+examples (`check`, `test`, `run` on every engine, `fmt`, `tokens`, `ast`,
+the projects with errors): the trees (`selfhost.ast`) only through
+`selfhost::whole`, the project with every tree, which only a run that
+leaves the typed engines needs (`PROM_SELFHOST_LINKED=0`, blocks counted
+in a debug build) and tests; the text of the sources only to show a place
+in them (never) and through `whole`; the TIR of a flow whose machine code
+is linked only when it fails or runs an instruction through the kernel
+(never); its registers, by contrast, whenever Rust enters a flow
+(`t_enter`) or a kernel function reads its frame (`t_kernel_on`): a dozen or so
+flows a command. What is kept apart from the TIR (`Apart`, §6.52), the
+type table, the layouts, the flows' entries, the declarations and their
+names are read on every run, as before.
+
+**Packed.** `cache::pack` packs bytes with raw deflate (`miniz_oxide`,
+already in the lock file through `ureq`, decompression only in `prom`):
+a magic word, the length unpacked, then the deflate stream at the highest
+level, the same bytes on every machine. `unpacked` gives them back in
+memory aligned to 8 that is kept for the process (registers are used in
+place there), and bytes that are not packed as they are (the empty files
+of `prom-stage0`, the playground's). For a native build `build.rs` packs:
+
+- the trees, `selfhost.ast` (`selfhost::prebuilt` unpacks them the first
+  time `whole` is made);
+- the texts, a new `selfhost.text` (`linking::write_texts`, every path
+  and text in order): `selfhost::sources()` unpacks them the first time a
+  text is asked for. `SOURCES` with `include_str!` is left only in
+  `prom-stage0`, which reads the sources; `prom` has `PATHS` and the text
+  of `prom.toml`, which loading the project reads. The project the linked
+  program runs in is made with empty texts for its `.prom` files, each
+  then given its text later (`SourceMap::set_later`): `SourceFile::text()`
+  (the field is private now) calls `selfhost::text_of`, which unpacks the
+  texts once. A message that names a place in a selfhost file shows it as
+  before;
+- the TIR of every flow, in the image, when every flow has machine code
+  (`linked::write` with `pack`; `tvm::linked::build` asks for it when the
+  code was made): what is kept apart from each flow's TIR comes first,
+  with its registers written short (`compact_slot_bytes`: the count, then
+  each register's offset and type, its size being its type's), then the
+  TIR of every flow, packed (`linked::Packed`, unpacked the first time a
+  flow needs its TIR, `Part::Packed`). A program without code (the
+  playground, a build without `native`), whose typed VM reads every
+  flow's TIR, is written as before, each flow's TIR, registers and what is
+  kept apart one after the other, and read where it is; the playground's
+  reader refuses a packed program. The image's format is now 5.
+
+**Drops.** A drop of a block (`Gen::release`) had, inline, the decrement,
+the free of a block held once (for a small boxed record, its fields
+dropped and the block put on the arena's list, §6.20), the atomic
+decrement of a block shared between threads with its fence, and the free
+after the last of those: about 25 instructions with the moves of its
+eight blocks' edges, at each of about 2,100 places. Now only the usual
+case is inline: a null address, an immortal count first for the types
+whose blocks often are (§6.33), and a count above 1 taken down by one;
+anything else calls the kernel's `k_release` (`K::Release`, the slot of
+`K::Free`, which nothing else called): one function for every type, which
+takes the count down as `value::count::release` does and frees the block
+with its last (`k_free`, then `Layouts::free_released`). Copies
+(`Gen::retain_at_as`) stay inline: their rare paths are only an atomic
+add, and calling the kernel there instead made the code 13 KB larger (the
+registers the call does not keep, saved and loaded around it). The inline
+free of small records (`Gen::free`, `INLINE_PTRS`) is gone: measured, it
+was 24 KB of the code, and the bench programs that free records most
+(`records`, `descend`, `lists`) run as fast without it.
+
+**What it saves.** aarch64-apple-darwin, release, stripped as released:
+
+| Part | main | PROM-149 |
+|---|---|---|
+| `prom`, stripped | 12,028,208 | 10,046,832 (-16.5%) |
+| machine code (`selfhost.code`) | 1,757,156 | 1,604,532 (-8.7%) |
+| image (`selfhost.image`) | 1,152,263 | 604,291 (-47.6%) |
+| of which the TIR | 606,598 | 268,581 packed |
+| of which the registers | 278,084 | about 68,000, short |
+| trees (`selfhost.ast`) | 1,394,992 | 594,918 packed (-57.4%) |
+| source text | 603,616 | 109,496 packed (-81.9%) |
+
+The decompressor and the new code add about 18 KB of Rust. The machine
+code has 397,468 instructions instead of 435,604: 1,509 atomic adds
+instead of 3,600 and no fence (the drops' rare paths), 13,829 calls
+instead of 14,029. The browser playground's module (`playground/build.sh`,
+`wasm-opt -Oz`) is unchanged: 2,428,820 bytes and 737,526 with brotli -q
+11 on main, 2,428,892 and 737,162 here (gzip -9: 959,719 and 959,794).
+
+**Compared.** Release builds of main and PROM-149, alternating, 20 runs
+each (min / median, ms; `same` compares what each prints):
+
+| | main | PROM-149 | same |
+|---|---|---|---|
+| `check examples/shop` | 4.5 / 5.1 | 4.4 / 5.0 | yes |
+| `test examples/shop` | 5.0 / 5.7 | 4.9 / 5.7 | yes |
+| `run examples/reply --offline` | 4.4 / 5.1 | 4.7 / 5.2 | yes |
+| `fmt --check examples` | 6.1 / 6.4 | 5.9 / 6.7 | yes |
+| `fmt --check selfhost` | 44.6 / 46.4 | 44.7 / 45.7 | yes |
+| `check selfhost` | 24.2 / 25.1 | 24.0 / 25.0 | yes |
+
+`run` again, 100 runs each, with main, the data alone packed, the drops
+alone and both: 4.17 / 4.55, 4.23 / 4.57, 4.23 / 4.58 and 4.25 / 4.57 ms
+(10th percentile 4.31, 4.33, 4.37 and 4.31): the same. `check --no-cache
+selfhost`, 30 runs: 28.7 / 29.1 against 28.2 / 29.0 ms. The bench
+programs on `native` (`records`, `lists`, `tables`, `text`, `choices`,
+`scan`, `descend`, `names`, `fib`) print the same and take the same time
+within 1%. Off the usual paths, unpacking costs about 5 ms the first time:
+`PROM_SELFHOST_LINKED=0 prom check --no-cache examples/shop` 48.2 → 52.0 ms
+(median).
+
+**Checked.** The goldens are unchanged; `scripts/refresh-seed.sh --check`
+holds (the seed is the trees and types, which this does not change);
+`scripts/native-smoke.sh`, `scripts/wasm-vm.sh` and the whole test suite
+pass. `cache::pack`'s test packs and unpacks, refuses bytes cut short and
+passes bytes that are not packed through; `tvm::tests`' linked project is
+now written packed, so every flow there is read from a packed TIR and
+short registers on the typed VM, while `keep_tests`' is written as the
+playground's.
+
+**Left for later.** What the code still repeats, as estimated before this
+change (the counts of instructions are of the 1.60 MB now): 13,829 calls
+with their arguments and the registers saved around them (the largest
+part, about 300 KB); the failure paths (unwinds, about 110 KB); TIR
+inlining (about 120 KB); frames' loads and stores; switches (about
+56 KB); the copies' inline counts, 1,509 places of about 10
+instructions (about 60 KB), and what is left of the drops inline, 2,091
+places of about 8 (about 65 KB), which a helper that keeps every register
+(a "preserve all" convention) could shorten without the spills that made
+the kernel call larger for copies.
+
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

@@ -327,7 +327,7 @@ pub(super) enum K {
     End,
     Switch,
     Frame,
-    Free,
+    Release,
     TextDrop,
     TextEq,
     Ptr,
@@ -365,7 +365,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (4, false), // End (ctx, env, fr, block)
     (5, true),  // Switch (ctx, env, fr, src, table)
     (2, true),  // Frame (stack, bytes)
-    (3, false), // Free (ctx, type, block)
+    (3, false), // Release (ctx, type, block)
     (1, false), // TextDrop (text)
     (2, true),  // TextEq (a, b)
     (4, false), // Ptr (ctx, how, word, type)
@@ -401,7 +401,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_end as *const u8,
         k_switch as *const u8,
         k_frame as *const u8,
-        k_free as *const u8,
+        k_release as *const u8,
         k_text_drop as *const u8,
         k_text_eq as *const u8,
         k_ptr as *const u8,
@@ -703,9 +703,9 @@ unsafe extern "C" fn k_frame(st: *mut NStack, bytes: u64) -> *mut u8 {
     p
 }
 
-/// Frees block `b` of a value of type `t`, whose last count generated
-/// code just gave back.
-unsafe extern "C" fn k_free(ctx: *mut Ctx, t: u64, b: *mut u8) {
+/// Frees block `b` of a value of type `t`, whose last count was just
+/// given back ([`k_release`]).
+unsafe fn k_free(ctx: *mut Ctx, t: u64, b: *mut u8) {
     // SAFETY: as above.
     let o = unsafe { on(ctx, std::ptr::null()) };
     let (l, arena) = (&o.prog.layouts, o.c.arena);
@@ -714,6 +714,23 @@ unsafe extern "C" fn k_free(ctx: *mut Ctx, t: u64, b: *mut u8) {
         unsafe { l.free_released(TypeId(t as u32), b, arena) };
         Ok(())
     });
+}
+
+/// One count less of block `b` (not null) of a value of type `t`, whose
+/// count generated code found not above 1 (spec/typed.md §6.67): freed
+/// when this was its last count (1, or the last of a block shared between
+/// threads), nothing when it is immortal (0). Every drop of a block shares
+/// this one function for what is not the usual case, where its code had
+/// those paths inline, for every type.
+unsafe extern "C" fn k_release(ctx: *mut Ctx, t: u64, b: *mut u8) {
+    // SAFETY: every block starts with its count; the caller gives back
+    // one count it holds.
+    let last =
+        unsafe { crate::value::count::release(&*(b as *const std::sync::atomic::AtomicIsize)) };
+    if last {
+        // SAFETY: its last count was given back just now.
+        unsafe { k_free(ctx, t, b) }
+    }
 }
 
 unsafe extern "C" fn k_text_drop(p: *mut Text) {

@@ -8,6 +8,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom` is 16% smaller: 10.0 MB instead of 12.0 for aarch64-apple-darwin,
+  stripped as released (PROM-149; spec/typed.md §6.67). The parts of the
+  front end written in prom that `prom` reads only off its usual paths
+  (their trees, the text of their sources, the TIR of their flows) are
+  kept packed in the binary and unpacked the first time they are needed,
+  which no usual command does; and the machine code of the front end is
+  9% smaller, a drop of a value that is not the usual case now calling one
+  function of the runtime instead of repeating that code at every drop.
+  Every command and engine prints the same and is as fast as before. The
+  browser playground is unchanged.
 - The browser playground's module is 16% smaller (2.4 MB instead of 2.9;
   732 KB instead of 809 compressed with brotli), and a part of the front
   end written in prom that the playground never runs no longer makes it

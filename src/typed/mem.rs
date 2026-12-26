@@ -1070,19 +1070,17 @@ mod spare {
 /// §4.8, §6.20): its address (null when there is none), and where its
 /// lists are. A block of a size class the arena makes is taken from the
 /// head of its list (`heads[c]`, linked through the blocks' first words,
-/// `lens[c]` of them) and given back to it while it holds fewer than
-/// `most`; anything else goes through the kernel.
+/// `lens[c]` of them); anything else goes through the kernel, which also
+/// gives blocks back (spec/typed.md §6.67).
 #[cfg(prom_native)]
 pub(crate) struct Arena;
 
 #[cfg(prom_native)]
 impl Arena {
     pub(crate) const HEADS: usize = reuse::HEADS;
-    pub(crate) const TAILS: usize = reuse::TAILS;
     pub(crate) const LENS: usize = reuse::LENS;
     pub(crate) const BUMP: usize = reuse::BUMP;
     pub(crate) const END: usize = reuse::END;
-    pub(crate) const MOST: usize = reuse::MOST;
 
     /// This thread's arena, for native code: null when blocks are not kept
     /// (`PROM_BLOCK_CACHE=0`, Miri) or the thread is ending.
@@ -1344,13 +1342,10 @@ mod reuse {
         }
     }
 
-    /// Where native code finds a list's first block, its last, and how
-    /// many it holds: the offset of size class 0 in the arena, 8 bytes a
-    /// class.
+    /// Where native code finds a list's first block and how many it
+    /// holds: the offset of size class 0 in the arena, 8 bytes a class.
     #[cfg(prom_native)]
     pub(in crate::typed) const HEADS: usize = std::mem::offset_of!(Cache, heads);
-    #[cfg(prom_native)]
-    pub(in crate::typed) const TAILS: usize = std::mem::offset_of!(Cache, tails);
     #[cfg(prom_native)]
     pub(in crate::typed) const LENS: usize = std::mem::offset_of!(Cache, lens);
     /// Where native code finds the room left in the thread's chunk: from
@@ -1359,9 +1354,6 @@ mod reuse {
     pub(in crate::typed) const BUMP: usize = std::mem::offset_of!(Cache, bump);
     #[cfg(prom_native)]
     pub(in crate::typed) const END: usize = std::mem::offset_of!(Cache, end);
-    /// The most blocks a list holds before it goes to the pool.
-    #[cfg(prom_native)]
-    pub(in crate::typed) const MOST: usize = KEEP;
 
     /// [`class`] for native code.
     #[cfg(prom_native)]
