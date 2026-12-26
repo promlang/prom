@@ -219,7 +219,7 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         partial: an empty list
         comparing: no
         ty: "unknown"
-        typing: scene.symbols.typing
+        typing: typing of symbols of scene
         log: an empty list
         type_at: table of integer
         type_texts: an empty list

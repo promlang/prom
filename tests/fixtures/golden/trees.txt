@@ -133,7 +133,7 @@ tests/fixtures/typed/lowering.prom	c57d9eccca7ee70c1fa1320bc73f25ff
 tests/fixtures/typed/own.prom	6a773b1744829aab7f9135586aaf6e20
 tests/fixtures/typed/tir.prom	6f06c7eab7bb16ea736ad57a996f213e
 selfhost/calls.prom	b0ca309800ee7af96d676135a3e6c240
-selfhost/checker.prom	f37ff064fee11bb2b75d8f14e4aa4e0b
+selfhost/checker.prom	2188fdd953d3e23d1b0f0b9d8d780931
 selfhost/estimate.prom	ec093d1f4779feda927de3410e9aa307
 selfhost/fmt.prom	4cc44ebac15213c2ab590d181084f168
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
@@ -148,7 +148,7 @@ selfhost/samples/numbers.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/prompts.prom	0edbfc5d09695845abb832e3d61db86b
 selfhost/samples/symbols.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/texts.prom	02f959a6365ee1653dc946bc3368f824
-selfhost/statements.prom	efd5266e3706e6813148c8a1cd3b31c6
+selfhost/statements.prom	c2d2b48401ced7402111b0b7ac34048d
 selfhost/values.prom	97e01504c99c3a6a3eae58d974a52d80
 record blocks, nested, at the end of a file with no final newline	b2e42527253c19bff3823914ffc56a66
 add blocks with and without a type	fc21f4fb5d3bcb9a66e03833f94cd29f

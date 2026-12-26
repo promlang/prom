@@ -1,7 +1,7 @@
 bench	6c62272e07bb014262b821756295c58d
 editors	3fd6dd8df954c04568a88fd9361f11c8
 examples	6c62272e07bb014262b821756295c58d
-selfhost	3a64db3c759417c8078f02f7d8420ef9
+selfhost	6c62272e07bb014262b821756295c58d
 tests/fixtures	fc60031e9daa3f2903592fc6b17688dc
 old	8f63c83cbb899a1f7c111b790de035d6
 bench/programs/choices.prom	6c62272e07bb014262b821756295c58d
@@ -30,7 +30,7 @@ examples/support/billing.prom	6c62272e07bb014262b821756295c58d
 examples/support/bugs.prom	6c62272e07bb014262b821756295c58d
 examples/support/support.prom	6c62272e07bb014262b821756295c58d
 selfhost/calls.prom	6c62272e07bb014262b821756295c58d
-selfhost/checker.prom	63deb580bf2e362a8c709a21a519cd50
+selfhost/checker.prom	6c62272e07bb014262b821756295c58d
 selfhost/estimate.prom	6c62272e07bb014262b821756295c58d
 selfhost/fmt.prom	6c62272e07bb014262b821756295c58d
 selfhost/lexer.prom	6c62272e07bb014262b821756295c58d
@@ -45,7 +45,7 @@ selfhost/samples/numbers.prom	b4c0b583531a25411a191dfd0c518d01
 selfhost/samples/prompts.prom	3c5d7413db4545ef966a596c506c4d90
 selfhost/samples/symbols.prom	2169f8059fdfde703b78a53da641742a
 selfhost/samples/texts.prom	45329d50c5cdcc5d61d8ddf682ac3fe3
-selfhost/statements.prom	b804e0a9e64ccf1a4300a44381e7902a
+selfhost/statements.prom	6c62272e07bb014262b821756295c58d
 selfhost/values.prom	6c62272e07bb014262b821756295c58d
 old/old_0.prom	51155c64818c96fc7370806d4761b839
 old/old_1.prom	cbf25a004e326b31e9c7eb793984efde

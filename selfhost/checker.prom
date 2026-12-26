@@ -836,7 +836,7 @@ flow collect project as project and books as list of places.book, gives collecti
         variants: table of yes/no
         choice_order: choice_order
         models: models of project
-        typing: project.typing otherwise no
+        typing: typing of project otherwise no
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
