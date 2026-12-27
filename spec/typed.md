@@ -13864,6 +13864,124 @@ took back.
 **Next** (PROM-156): one lowering is left, from the Rust syntax tree to
 TIR; it moves into prom, and then the tree goes.
 
+### 6.75. Character codes and the integers as bits, as built (M12 S1 and S2, PROM-159)
+
+The first two steps of the system layer (spec/system.md §17): character
+codes and positions (§3 there) and the integers as bits (§4). The
+language side is in core.md §5.10 and §5.15; this is how each runs.
+
+**Names.** The parser (`selfhost/parser.prom`) reads each phrase as a
+`call` of a built-in named by the words of the phrase: `"character code
+of"`, `"character codes of"`, `"position of"` (two or three values),
+`"bit and"`, `"bit or"`, `"bit xor"`, `"bit not"`, `"shifted left by"`,
+`"shifted right by"`, `"rotated left by"`, `"rotated right by"`,
+`"wrapping plus"`, `"wrapping minus"`, `"wrapping times"`, `"as unsigned
+text"`, `"as hex"`. No old call (`f(x)`, W0120) can write such a name, so
+these built-ins never had, and never get, an old form; messages name them
+by their words with no table (`says::phrase_words` and `calls.prom`'s
+`shown_builtin` give a name they do not know back as it is). `calls.prom`
+types them (E0250 for a value of the wrong type, the arity checked as for
+the others: `position of` takes 2 or 3). `lsp.prom` knows their types
+for hovers and offers `position` and the two `character code` phrases;
+`fmt.prom` knows their levels for the parentheses it writes.
+
+Reading rules the design left open (system.md §3 records them):
+`position of x` is the built-in only when `in` follows `x` (else the
+field, as before); the start after `from` is a value with `+ - * /`;
+`bit not` is read at the level of `-a` (the fast paths of `expression`
+and `list_or_expression` send a value starting with `bit not` down the
+levels, as one starting with `not` or `-`).
+
+**The integers as bits are instructions.** `bit and` to `wrapping times`
+lower to `Inst::Int` with ten new `IntOp`s (`And`, `Or`, `Xor`, `Shl`,
+`Shr`, `Rotl`, `Rotr`, `WrapAdd`, `WrapSub`, `WrapMul`; kept as codes 6 to
+15 of the format, §6.10) and `bit not a` to `a bit xor -1`. They are not
+kernel functions, as system.md §16.1 has every primitive: a hash's inner
+loop is these operations, and a kernel call each would cost more than the
+operation. The rule's point is kept: one Rust function, `IntOp::bits`,
+gives every result and refusal, which the typed VM (`Op::IBits`, and
+`t_inst` for the slow path), the reference interpreter, the dynamic
+engines (`text_builtin`, `TextFn::Bits`) and the playground run, and which
+native code matches instruction for instruction (`band`, `bor`, `bxor`,
+`bnot` for `xor -1`, `ishl`, `ushr`, `rotl`, `rotr`, `iadd`, `isub`,
+`imul`; constants as immediates). A shift or rotation by a number outside
+0 to 63 fails, on native code through `k_fail` with the new code
+`fail::SHIFT`, everywhere with `says::shifted_by`'s message. Native code
+checks nothing for a shift by a constant from 0 to 63.
+`may_fail` (ownership's unwinds) counts the four shifts and rotations;
+the other six never fail.
+
+**The rest are kernel functions.** `KFn::CharacterCode`,
+`CharacterCodes`, `Position`, `UnsignedText` and `Hex` (codes 31 to 35),
+each a function of `runtime.rs` (`character_code`, `position`,
+`unsigned_text`, `hex`) that `t_kernel_on`, the dynamic engines and the
+reference interpreter call. `character codes of` writes its list of
+integers straight into a list block; `position of` gives an optional
+integer through `t_adopt_made`. Native code reaches them through
+`kernel_apart`, but for `character code of` of one ASCII character kept in
+place, which it reads inline (the two length bytes, then the byte, as
+`char_test` does), the kernel told only otherwise.
+
+**`for each code in character codes of t`** is stepped through as `for
+each c in characters of t` is (§6.21): no list, each character taken
+with `PartText` (`k` to `k`) and its code with `CharacterCode`, which
+native code then reads inline.
+
+**In selfhost.** `lsp.prom`'s `utf8_size` (the UTF-8 size of a span, for
+the shortest name at a place) took the size of each character by sorting
+it against `character of 128`, `2048` and `65536`: now one comparison of
+its code. On a 64-character line with accents, CJK and an emoji, 200,000
+times: native 0.91 → 0.13 s, `vm` 1.64 → 0.34 s. The lexer's character
+tests (`is a letter`, `is a digit`, comparisons of one-character texts)
+are already inlined by native code for ASCII (§6.15); rewriting them on
+codes is left for when the lowering in prom (PROM-156) needs it.
+
+**Tested.** `tests/fixtures/offline/codes.prom` (29 tests) and
+`bits.prom` (22) run alike on `vm`, `native`, `vm-dyn` and `native-dyn`
+(`tests/engines.rs`), among them the character numbered 0 and the largest
+(1114111), empty and two-character texts and an accent written apart
+(which fail, on purpose, with the same message everywhere), positions in
+empty texts, from before the start and past the end, non-ASCII positions,
+the field `position` kept, shifts by 0, 63, 64, -1 and by a constant 64,
+wrapping past both ends, `as unsigned text` and `as hex` of 0, -1 and the
+least integer, the levels of the phrases, and FNV-1a 64 against its known
+values. `tests/fixtures/errors/bits_args.prom` gives E0250 for each value
+of the wrong type and E0253 for `character_code(t)`. Unit tests check
+`IntOp::bits` at the edges and `position`. The goldens changed only for
+the four selfhost files changed and the three new fixtures. The seed is
+refreshed and `scripts/refresh-seed.sh --check` reaches the fixed point.
+
+**Speed and size.** Release builds of main (67661bf) and this change,
+alternated at random, 20 runs each (wall min / p10 / median, ms):
+
+| Command | main | this change |
+|---|---|---|
+| `--version` | 3.79 / 3.94 / 4.42 | 3.87 / 3.89 / 4.46 |
+| `check selfhost` | 30.94 / 31.02 / 31.97 | 30.75 / 31.14 / 32.16 |
+| `check examples/shop` | 4.61 / 4.66 / 5.29 | 4.66 / 4.69 / 5.29 |
+| `test examples/shop --offline` | 4.99 / 5.14 / 5.87 | 4.67 / 4.72 / 5.79 |
+| `run examples/reply --offline` (40 runs) | 4.50 / 4.92 / 5.39 | 4.37 / 4.71 / 5.44 |
+| `run bench/programs/text.prom`, n = 100,000 (40 runs) | 94.28 / 94.32 / 95.74 | 94.08 / 94.46 / 96.00 |
+| `ast selfhost/parser.prom` | 20.91 / 21.10 / 22.07 | 20.81 / 21.15 / 22.27 |
+| `check selfhost/parser.prom` | 13.23 / 13.54 / 14.52 | 13.33 / 13.48 / 14.47 |
+
+The same output for every command. FNV-1a 64 over the codes of a
+54-character text, 2,000,000 times (108 million characters): native
+0.18 s, `vm` 2.49 s.
+
+`prom` for aarch64-apple-darwin, stripped: 11,169,616 → 11,235,656 bytes
+(+66,040, +0.59%): the machine code and typed program of the larger
+parser, checker, formatter and language server (`__text` +31 KB,
+`__const` +21 KB), and about 10 KB of Rust. The seed: 2,817,995 →
+2,846,684 bytes. The browser playground's module (`wasm-opt -Oz`):
+2,393,785 → 2,416,850 bytes, gzip -9 944,652 → 952,743, brotli -q 11
+725,143 → 731,618 (+0.89%).
+
+**Version.** The selfhost sources changed, so the key of what
+`.prom-cache/selfhost/` keeps changed with their hash. The format of kept
+programs gained codes, not a version: a key names the build of prom, so no
+other build reads them.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
