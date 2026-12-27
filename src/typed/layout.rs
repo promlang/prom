@@ -53,6 +53,9 @@ pub enum Kind {
     YesNo,
     /// A [`Text`] (24 bytes, fixed layout).
     Text,
+    /// `bytes`: a [`crate::value::Bytes`], laid out as a [`Text`]
+    /// (spec/system.md §5.5).
+    Bytes,
     /// `missing` and `nothing`: no bytes, one value.
     Unit,
     /// Today's `Value`, 32 bytes.
@@ -558,7 +561,7 @@ impl Builder<'_> {
             Type::Integer => (8, 8),
             Type::Number => (16, 8),
             Type::YesNo => (1, 1),
-            Type::Text => (24, 8),
+            Type::Text | Type::Bytes => (24, 8),
             Type::Missing | Type::Nothing => (0, 1),
             Type::Dyn => (std::mem::size_of::<crate::value::Value>(), 8),
             Type::List(_) | Type::Table(_) => (8, 8),
@@ -640,7 +643,7 @@ impl Builder<'_> {
                 Niche::Flag { flag: size, at: 0 }
             }
             Type::List(_) | Type::Table(_) | Type::Choice { .. } => Niche::Null,
-            Type::Text => Niche::Text,
+            Type::Text | Type::Bytes => Niche::Text,
             Type::YesNo => Niche::Byte(YES_NO_MISSING),
             Type::Number => Niche::Byte(NUMBER_MISSING),
             Type::Integer => Niche::Flag { flag: 0, at: 8 },
@@ -659,7 +662,7 @@ impl Builder<'_> {
     fn pointers(&mut self, t: TypeId, at: usize, out: &mut Vec<Ptr>) {
         let types = self.types;
         match *types.get(t) {
-            Type::Text => out.push(Ptr::Text(at)),
+            Type::Text | Type::Bytes => out.push(Ptr::Text(at)),
             Type::Dyn => out.push(Ptr::Dyn(at)),
             Type::List(_) | Type::Table(_) => out.push(Ptr::Block(at, t)),
             Type::Choice { .. } if is_variant(self.types, t) => {
@@ -883,6 +886,7 @@ impl Builder<'_> {
             Type::Number => Kind::Number,
             Type::YesNo => Kind::YesNo,
             Type::Text => Kind::Text,
+            Type::Bytes => Kind::Bytes,
             Type::Missing | Type::Nothing => Kind::Unit,
             Type::Dyn => Kind::Dyn,
             Type::List(i) => Kind::List { item: i },
@@ -972,6 +976,7 @@ mod linked {
                     Kind::Number => w.u8(1),
                     Kind::YesNo => w.u8(2),
                     Kind::Text => w.u8(3),
+                    Kind::Bytes => w.u8(12),
                     Kind::Unit => w.u8(4),
                     Kind::Dyn => w.u8(5),
                     Kind::Choice { options } => {
@@ -1064,6 +1069,7 @@ mod linked {
                     1 => Kind::Number,
                     2 => Kind::YesNo,
                     3 => Kind::Text,
+                    12 => Kind::Bytes,
                     4 => Kind::Unit,
                     5 => Kind::Dyn,
                     6 => {

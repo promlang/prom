@@ -418,6 +418,7 @@ impl<'p> Replay<'p, '_> {
     fn ty_new(&mut self, text: &str) -> Result<TypeId, String> {
         let t = match text {
             "text" => Type::Text,
+            "bytes" => Type::Bytes,
             "number" => Type::Number,
             "integer" => Type::Integer,
             "yes/no" => Type::YesNo,

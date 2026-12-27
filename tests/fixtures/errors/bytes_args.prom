@@ -1,0 +1,24 @@
+# expect: E0250 E0254 E0404
+# Bytes (spec/system.md §5) check the type of each value they get, and an
+# integer of fixed width wider than 8 bits needs the order of its bytes
+# (E0404).
+flow bytes_args t as text and n as integer and l as list of text, gives integer:
+    set b to t as bytes
+    set c to n as bytes
+    set d to l as bytes
+    set e to byte t of b
+    set f to bytes 1 to "x" of b
+    set g to digest of t
+    set h to unsigned 32 bit at 1 of b
+    set j to b + t
+    set k to b starts with t
+    set m to position of t in b
+    set o to byte 1 of t
+    add t to b
+    add byte "x" to b
+    add unsigned 64 bit 1 to b
+    set unsigned 16 bit at 1 of b to 2
+    set float 32 bit little endian at 1 of b to "x"
+    for each x in n:
+        set b to b
+    finish with unsigned 8 bit at 1 of b

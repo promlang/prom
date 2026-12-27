@@ -14073,6 +14073,160 @@ checking a kept program against the declarations
 (`prom run`, `prom test`, `prom replay`, `prom serve`, `prom build`). They
 move to lowered declarations (`Decls`) instead of the `File` tree.
 
+### 6.77. Bytes, as built (M12 S3, PROM-163)
+
+The third step of the system layer (spec/system.md §17): the type `bytes`
+(§5 there). The language side is in core.md §5.16; this is how it runs.
+
+**Names.** As for S1 and S2 (§6.75), the parser names each built-in by
+the words of its phrase: `"empty bytes"`, `"as bytes"`, `"digest of"`,
+`"byte of"` (position, bytes), `"bytes of"` (from, to, bytes); a kind of
+integer of fixed width by its words, `"unsigned 32 bit little endian at"`
+for a read, `"set unsigned 32 bit little endian at"` for a write (`set
+<kind> at i of buf to n` is the statement `set buf to` that call on `i`,
+`buf` and `n`) and the words alone, and `"byte"`, for the bytes `add
+<kind> n to buf` and `add byte n to buf` append (an `add` of the call).
+`b as text`, `b as hex`, `starts with`, `ends with`, `contains`,
+`position of`, `count of`, `+` and `is` keep their names and take bytes
+by the type of their values. `calls.prom` types them, with E0404 at a
+kind wider than 8 bits written without its order; `statements.prom` lets
+`add` append bytes to bytes and `for each` step through bytes (each an
+integer); `checker.prom` reads the type name `bytes` when the project
+declares no type of that name. `lsp.prom` knows their types for hovers,
+and `fmt.prom` their levels.
+
+**The type and its layout.** `Type::Bytes` (`types.rs`), `Kind::Bytes`
+(`typed/layout.rs`) and `Value::Bytes` (`value.rs`) wrap the layout of
+`Text` (§3.3): 24 bytes, up to 14 bytes in place, else a view of a counted
+string, so the engines copy, count and drop bytes as text. What tells them
+apart is the type, not the string: the blocks made for bytes say each byte
+is one character (`Text::bytes_new`, `value/text.rs`), so the character
+count of a view is its byte count, `count of b` and native code's length
+of a text read it as they are, and nothing that counts characters looks
+into the bytes. Bytes are never read as a Rust `str`: `value::Bytes`
+(`value/bytes.rs`) compares, hashes and shows its bytes as `[u8]`. `t as
+bytes` is the text's own view (one count, no copy). `b as text` checks
+UTF-8 once; it shares the string when it is ASCII or a whole string made
+as text, and copies it otherwise. A part (`bytes a to b of data`) is a
+view of the same string, or bytes in place. The kept formats gained the
+type and kind codes 12 and 13 and the value code 10 (the cache's codec);
+images hold no bytes.
+
+**Kernel functions.** Sixteen new `KFn`s, codes 36 to 51 in `tir/keep.rs`:
+`BytesOfText`, `BytesOfList`, `BytesText`, `BytesHex`, `Digest`, `ByteAt`,
+`BytesPart`, `BytesConcat`, `BytesStartsWith`, `BytesEndsWith`,
+`BytesContains`, `BytesPosition`, and `IntAt(k)`, `IntBytes(k)`, `Byte`,
+`SetIntAt(k)`, where `k` is the kind as a number (`IntKind::code`: width,
+sign, float, order). Each is one function of `runtime/bytes.rs`, called by
+`t_kernel_on` (`kernel.rs`, `t_bytes_kernel`), by native code through
+`kernel_apart`, and, for flows run with every value `dyn` (§6.74), by
+`bytes::dyn_call` with the same values in the same order; so every engine
+gives the same result, the same failure and the same message by
+construction. `digest of` is BLAKE3 from the official `blake3` crate,
+its portable Rust code only (`default-features = false, features =
+["pure"]`: no C, no assembly, no `std`), which builds for both WebAssembly
+targets.
+
+**In place.** `add b to buf` is `buf = BytesConcat(buf, b)`, `add byte n`
+and `add <kind> n` the same with `Byte(n)` and `IntBytes(k)(n)`, and `set
+<kind> at` is `buf = SetIntAt(k)(buf, i, n)`. Ownership gives these two
+kernel functions their first value (`own::effects`), as it gives `add`
+its list: the flow owns `buf`, copies it first when it is still read, and
+drops it no more; the kernel takes it and appends to or writes over its
+string in place when it is the only view of a whole string held once
+(`Text::bytes_push`, room doubled, and `Text::bytes_write`), else copies.
+`SetIntAt` checks the place and the value before it takes anything, and
+drops what it was given when it fails, as an instruction that fails does.
+Building 1,000,000 records of 13 bytes with three `add`s each takes 0.08 s
+on native code and 0.09 s on the typed VM.
+
+**Native fast paths.** `count of b` is native code's length of a text.
+`byte i of b` is inline (`Gen::byte_at`): a bounds check and a byte read
+from the register's words when the bytes are in place, or from the string
+of a view; the kernel only to fail. `<kind> at i of b` for an integer kind
+is inline for a view (`Gen::int_at`): a bounds check and one load of the
+kind's width at any alignment, turned round for big endian, extended by
+its sign; the kernel for bytes in place, places outside the bytes and an
+`unsigned 64 bit` above the largest integer. Floats, writes, conversions,
+searches and `digest of` go through the kernel. Over 130 million bytes
+stepped through with `for each`, native code takes 0.11 s (the typed VM
+1.29 s); 10 million `unsigned 32 bit little endian at` reads, 0.02 s
+(the typed VM 0.21 s).
+
+**`for each n in b`** is a counted loop over `ByteAt`, as `for each` over
+the characters of a text is (§6.21): no list. A flow run with every value
+`dyn` steps through the list of the byte values.
+
+**Out of range.** `byte i of b` fails as `item i of l` does, in its own
+words; reads and writes past the end name the bytes they wanted
+(`` `unsigned 16 bit big endian at`: there are no bytes 4 to 5: there are
+4 bytes, numbered from 1 to 4 ``); a value that does not fit its kind,
+`add byte` of a number outside 0 to 255 and an item of `l as bytes`
+outside 0 to 255 stop the run (errors.md lists the messages). A float
+read that is infinite or not a number stops the run; a `float 32 bit`
+write rounds, and stops the run past the largest 32-bit float.
+
+**Elsewhere.** JSON and traces show bytes as the list of their numbers
+(`[104, 105] as bytes` in a trace). `Schema::Bytes` is the shape of
+`bytes` in an input, as a whole or a field: bytes as they are, or the JSON
+list of their numbers (each 0 to 255; else `expected bytes`), the same for
+`FromDyn` (§6.12) and the virtual machine's check; tests cannot write
+bytes. `count of (t as bytes)` is not folded: the
+view costs one count. `n random bytes` waits for S5.
+
+**Tested.** `tests/fixtures/offline/bytes.prom` (95 tests, 27 failing on
+purpose) runs alike on `vm` and `native`, and with every value `dyn`
+(`tests/engines.rs`): empty bytes, bytes 0, past the end and negative,
+text that is and is not UTF-8 (half a character included), parts in
+place and of a long string, every kind signed and unsigned at both ends
+of its range and one past, both orders, floats, reads inline in native
+code (from a long string, at odd places) and through the kernel, writes,
+a buffer built in a loop, records, lists, tables and optional values of
+bytes, bytes given to a flow, the example of system.md §5.4, and BLAKE3's
+known values (the empty input, `abc`, and the test vectors of 1, 1024,
+1025 and 8193 bytes). `tests/fixtures/errors/bytes_args.prom` gives E0250
+for each value of the wrong type, E0254 and E0404. Unit tests check the
+kinds, their numbers, the edges of every width, positions and the empty
+digest. The goldens changed for the selfhost files changed, the two new
+fixtures, and the note of E0211, which now names `bytes` among the
+built-in types. The seed is refreshed and `scripts/refresh-seed.sh
+--check` reaches the fixed point.
+
+**In selfhost.** Nothing in `selfhost/` handles bytes yet. The places
+that will: the lowered TIR's codec handed to Rust as one `bytes` (PROM-156
+step 6), the cache's codecs (`cache/bytes.rs`, `value_codec.rs`), and
+FNV-1a and `hash128` over bytes rather than character codes (§6.75).
+
+**Speed and size.** Programs without bytes run as before: release builds
+of main (b571bc5) and of this change, the commands alternated at random,
+30 runs each after 3 to warm up, wall time in ms (min / p10 / median) and
+CPU (p10 / median), on the machine of §6.75:
+
+| command | main | this change |
+|---|---|---|
+| `--version` | 4.16 / 4.28 / 4.91, cpu 2.60 / 2.88 | 4.13 / 4.37 / 5.16, cpu 2.58 / 3.00 |
+| `check selfhost` | 32.20 / 32.41 / 33.13, cpu 37.74 / 38.28 | 32.61 / 32.79 / 34.16, cpu 38.49 / 39.23 |
+| `check examples/shop` | 4.77 / 5.19 / 5.82, cpu 4.07 / 4.55 | 5.01 / 5.35 / 5.84, cpu 4.23 / 4.53 |
+| `test examples/shop --offline` | 5.16 / 5.62 / 6.50, cpu 4.80 / 5.40 | 5.46 / 5.80 / 6.43, cpu 4.97 / 5.44 |
+| `run examples/reply` | 4.89 / 5.14 / 5.66, cpu 3.88 / 4.55 | 4.78 / 5.56 / 6.16, cpu 4.38 / 4.87 |
+| `run text.prom` (n = 100000) | 99.37 / 100.09 / 101.80, cpu 100.37 / 101.80 | 96.08 / 96.30 / 97.57, cpu 96.64 / 97.87 |
+| `ast parser.prom` | 22.20 / 23.09 / 23.95, cpu 20.18 / 21.18 | 22.38 / 23.05 / 24.09, cpu 20.15 / 21.18 |
+| `check parser.prom` | 14.74 / 14.81 / 15.58, cpu 13.95 / 14.40 | 14.19 / 14.71 / 15.65, cpu 13.74 / 14.43 |
+
+`check selfhost` again, 40 runs: 32.10 / 32.24 / 32.71 against 31.55 /
+32.44 / 33.18 (the checker has more built-ins to tell apart; within a
+percent). The outputs are the same but for `check parser.prom`, whose
+notes of E0211 now name `bytes`. The stripped `prom` grows from 10,805,488
+to 10,970,760 bytes (+165 KB, 1.5%); the playground's module, after
+`wasm-opt -Oz` and brotli, from 690,780 to 710,495 bytes (+19.7 KB, 2.9%),
+of which BLAKE3 is about 4 KB, so `digest of` stays in the playground
+(system.md §16.3).
+
+**Version.** A new built-in type and new phrases: each word is a phrase
+only where the rest of it follows, so no program that ran changes meaning,
+and a project's own type named `bytes` stays its own (`calls.prom`,
+`checker.prom`). The kept formats only gained codes.
+
 ### 6.78. Run time reads declarations, not the syntax tree (PROM-164)
 
 The fourth step of PROM-156 (removing the Rust syntax tree,

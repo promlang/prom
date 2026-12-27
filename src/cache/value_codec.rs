@@ -86,6 +86,11 @@ impl Enc {
                 self.w.u8(8);
                 self.w.str(s.as_str());
             }
+            Value::Bytes(b) => {
+                self.w.u8(10);
+                self.w.len(b.len());
+                self.w.raw(b.as_slice());
+            }
             Value::Table(entries) => {
                 self.w.u8(9);
                 self.w.len(entries.len());
@@ -184,6 +189,10 @@ impl Dec<'_> {
                     }
                 }
                 Value::table_of(entries)
+            }
+            10 => {
+                let n = self.r.len()?;
+                Value::Bytes(crate::value::Bytes::of(self.r.bytes(n)?))
             }
             _ => return None,
         })

@@ -1398,6 +1398,13 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
 # table.
 flow set_statement cur as cursor and after as spot, gives statement_read:
     set start to run place_of with at: at of after
+    # `set unsigned 32 bit little endian at 5 of buf to n` (spec/system.md
+    # §5.4).
+    set kind to run int_kind_at with at: at of after + 1
+    if size of kind is more than 0:
+        set at_word to run word_is with at: at of after + 1 + size of kind, word: "at"
+        if at_word:
+            finish with run set_fixed_statement
     set name to run ident with after: { at: at of after + 1, errors: errors of after }
     if not ok of name:
         finish with run statement_failed with after: next of name
@@ -1423,6 +1430,69 @@ flow set_statement cur as cursor and after as spot, gives statement_read:
     if not ok of value:
         finish with run statement_failed with after: next of value
     finish with run statement_of with n: { kind: "set", line: line of start, col: col of start, end_line: end_line of value of value, end_col: end_col of value of value, name: text of name, value: value of value }, after: next of value
+
+# `set <kind> at i of buf to n` (spec/system.md §5.4): a `set` of `buf`
+# to a call of `set <kind> at` with the position, `buf` and the value, so
+# that the bytes are written over in place when `buf` is held once.
+flow set_fixed_statement cur as cursor and after as spot and kind as int_kind_read, gives statement_read:
+    set start to run place_of with at: at of after
+    set first to at of after + 1
+    set position to run additive with after: { at: first + size of kind + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+    if not ok of position:
+        finish with run statement_failed with after: next of position
+    set word_of to run expect_token with after: next of position, code: "of"
+    if not ok of word_of:
+        finish with run statement_failed with after: next of word_of
+    set name to run ident with after: next of word_of
+    if not ok of name:
+        finish with run statement_failed with after: next of name
+    set word to run expect_token with after: next of name, code: "to"
+    if not ok of word:
+        finish with run statement_failed with after: next of word
+    set value to run value_line with after: next of word
+    if not ok of value:
+        finish with run statement_failed with after: next of value
+    set name_start to run place_of with at: at of next of word_of
+    set name_end to run end_of with at: at of next of word_of
+    set buffer to values.expr.name { line: line of name_start, col: col of name_start, end_line: line of name_end, end_col: col of name_end, name: text of name }
+    set first_place to run place_of with at: first
+    set call to run builtin_call with name: "set " + words of kind + " at", word: first, from: first_place, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of position, buffer, value of value], after: next of value
+    finish with run statement_of with n: { kind: "set", line: line of start, col: col of start, end_line: end_line of value of value, end_col: end_col of value of value, name: text of name, value: value of call }, after: next of value
+
+# A kind of integer of fixed width (spec/system.md §5.4): its words, as the
+# names of the built-ins on it write them (`unsigned 32 bit little
+# endian`), and how many tokens they take; "" and 0 when there is none.
+int_kind_read has:
+    words: text
+    size: integer
+
+flow int_kind_at cur as cursor and at as integer, gives int_kind_read:
+    set none to { words: "", size: 0 }
+    set k to run peek with at: at
+    if k is not "name":
+        finish with none
+    set sign to run text_at with at: at
+    if sign is not one of "signed", "unsigned", "float":
+        finish with none
+    set k_2 to run peek with at: at + 1
+    if k_2 is not "integer":
+        finish with none
+    set width to run text_at with at: at + 1
+    if width is not one of "8", "16", "32", "64":
+        finish with none
+    if sign is "float" and width is one of "8", "16":
+        finish with none
+    set bit to run word_is with at: at + 2, word: "bit"
+    if not bit:
+        finish with none
+    set words to sign + " " + width + " bit"
+    set order to run text_at with at: at + 3
+    set k_4 to run peek with at: at + 3
+    if k_4 is "name" and order is one of "little", "big":
+        set endian to run word_is with at: at + 4, word: "endian"
+        if endian:
+            finish with { words: words + " " + order + " endian", size: 5 }
+    finish with { words: words, size: 3 }
 
 # `add x to seen`, or a record written as a block: `add to found:` or
 # `add token to found:` and the fields under it.
@@ -1459,7 +1529,31 @@ flow add_statement cur as cursor and after as spot, gives statement_read:
             finish with run statement_failed with after: next of fields
         set e to run last_end with at: at of next of fields
         finish with run statement_of with n: { kind: "add", line: line of start, col: col of start, end_line: line of e, end_col: col of e, value: { kind: "record", line: line of value_start, col: col of value_start, end_line: line of e, end_col: col of e, type: type, fields: values of fields otherwise an empty list }, list: text of list_name }, after: next of fields
-    set value to run expression with after: s, whole: "value", in_list: no
+    # `add byte n to buf` and `add <kind> n to buf` (spec/system.md §5.4):
+    # the bytes added, as a call of `byte` or of the kind's words.
+    set kind to run int_kind_at with at: at of s
+    set lead to size of kind
+    set lead_name to words of kind
+    if lead is more than 0:
+        # `add unsigned 8 bit at 1 of b to out` adds the integer read.
+        set at_word to run word_is with at: at of s + lead, word: "at"
+        if at_word:
+            set lead to 0
+    else:
+        set is_byte to run word_is with at: at of s, word: "byte"
+        if is_byte:
+            set starts to run value_starts with at: at of s + 1
+            if starts:
+                set lead to 1
+                set lead_name to "byte"
+    if lead is more than 0:
+        set inner to run expression with after: { at: at of s + lead, errors: errors of s }, whole: "value", in_list: no
+        if not ok of inner:
+            finish with run statement_failed with after: next of inner
+        set first_place to run place_of with at: at of s
+        set value to run builtin_call with name: lead_name, word: at of s, from: first_place, to: { line: end_line of value of inner, col: end_col of value of inner }, arguments: [value of inner], after: next of inner
+    else:
+        set value to run expression with after: s, whole: "value", in_list: no
     if not ok of value:
         finish with run statement_failed with after: next of value
     set word to run expect_token with after: next of value, code: "to"
@@ -2422,7 +2516,7 @@ flow phrase_after cur as cursor and first as value_read and in_list as yes/no an
     set name to run suffix_word with at: at
     repeat while name is not "":
         set words to 1
-        if name is one of "text_of", "number_of", "integer_of", "split", "join", "as hex":
+        if name is one of "text_of", "number_of", "integer_of", "split", "join", "as hex", "as bytes":
             set words to 2
         set bits to run bits_word with name: name
         if bits:
@@ -2476,6 +2570,8 @@ flow suffix_word cur as cursor and at as integer, gives text:
             finish with t + "_of"
         if t is "hex":
             finish with "as hex"
+        if t is "bytes":
+            finish with "as bytes"
         if t is "unsigned":
             set text_follows to run word_is with at: at + 2, word: "text"
             if text_follows:
@@ -2569,6 +2665,9 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
             set name to "character_of"
         else if w is "sum":
             finish with run sum_phrase
+        else if w is "digest":
+            # `digest of b` (spec/system.md §5.2).
+            set name to "digest of"
     if name is "" and w is "character" and k_2 is "name":
         # `character code of c`, `character codes of t` (spec/system.md §3).
         set w_2 to run text_at with at: at + 1
@@ -2585,10 +2684,28 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         set found to run position_phrase
         if ok of found:
             finish with found
-    if name is "" and w is one of "characters", "items":
+    if name is "" and w is one of "characters", "items", "bytes":
         set range to run range_follows
         if range:
             finish with run range_phrase
+    # `bytes` (spec/system.md §5): `empty bytes`, `byte i of b`, `<kind>
+    # at i of b`.
+    if name is "" and w is "empty" and k_2 is "name":
+        set bytes_word to run word_is with at: at + 1, word: "bytes"
+        if bytes_word:
+            set start_2 to run place_of with at: at
+            set end_2 to run end_of with at: at + 1
+            finish with run builtin_call with name: "empty bytes", word: at, from: start_2, to: end_2, arguments: an empty list, after: { at: at + 2, errors: errors of after }
+    if name is "" and w is "byte":
+        set item_2 to run item_follows
+        if item_2:
+            finish with run byte_phrase
+    if name is "" and w is one of "signed", "unsigned", "float" and k_2 is "integer":
+        set kind to run int_kind_at with at: at
+        if size of kind is more than 0:
+            set at_word to run word_is with at: at + size of kind, word: "at"
+            if at_word:
+                finish with run fixed_phrase
     if name is "" and w is "item":
         set item to run item_follows
         if item:
@@ -2676,6 +2793,40 @@ flow item_phrase cur as cursor and after as spot and fields as yes/no, gives val
     set start to run place_of with at: at
     finish with run value_of with n: { kind: "index", line: line of start, col: col of start, end_line: end_line of value of list, end_col: end_col of value of list, value: value of list, index: value of position }, after: next of list
 
+# `byte i of b` (spec/system.md §5.3): the built-in `byte of`, on the
+# position and the bytes. The position is a value with `+ - * /`, as in
+# `item i of l`.
+flow byte_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set position to run additive with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+    if not ok of position:
+        finish with position
+    set word_of to run expect_token with after: next of position, code: "of"
+    if not ok of word_of:
+        finish with run value_failed with after: next of word_of
+    set data to run of_phrase with after: next of word_of, whole: "", in_list: no
+    if not ok of data:
+        finish with data
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "byte of", word: at, from: start, to: { line: end_line of value of data, col: end_col of value of data }, arguments: [value of position, value of data], after: next of data
+
+# `unsigned 32 bit little endian at i of b` (spec/system.md §5.4): the
+# built-in named by the kind's words and `at`, on the position and the
+# bytes.
+flow fixed_phrase cur as cursor and after as spot and fields as yes/no and kind as int_kind_read, gives value_read:
+    set at to at of after
+    set position to run additive with after: { at: at + size of kind + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+    if not ok of position:
+        finish with position
+    set word_of to run expect_token with after: next of position, code: "of"
+    if not ok of word_of:
+        finish with run value_failed with after: next of word_of
+    set data to run of_phrase with after: next of word_of, whole: "", in_list: no
+    if not ok of data:
+        finish with data
+    set start to run place_of with at: at
+    finish with run builtin_call with name: words of kind + " at", word: at, from: start, to: { line: end_line of value of data, col: end_col of value of data }, arguments: [value of position, value of data], after: next of data
+
 # `sum of amount in lines`.
 flow sum_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
     set at to at of after
@@ -2714,6 +2865,11 @@ flow range_phrase cur as cursor and after as spot and fields as yes/no, gives va
     if not ok of value:
         finish with value
     set start to run place_of with at: at
+    set word to run text_at with at: at
+    if word is "bytes":
+        # `bytes a to b of data` (spec/system.md §5.3): the built-in
+        # `bytes of`, its values in the order they are written.
+        finish with run builtin_call with name: "bytes of", word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of from_value, value of to_value, value of value], after: next of value
     finish with run builtin_call with name: "part", word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value, value of from_value, value of to_value], after: next of value
 
 # Words that go on a value already read, or end one: right after

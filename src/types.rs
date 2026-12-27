@@ -37,6 +37,8 @@ pub enum Type {
     Number,
     YesNo,
     Text,
+    /// `bytes` (spec/system.md §5): laid out as `Text` is.
+    Bytes,
     /// The value `missing`.
     Missing,
     /// What a flow without `gives` returns.
@@ -324,6 +326,7 @@ impl Types {
             Type::Number => "number".into(),
             Type::YesNo => "yes/no".into(),
             Type::Text => "text".into(),
+            Type::Bytes => "bytes".into(),
             Type::Missing => "missing".into(),
             Type::Nothing => "nothing".into(),
             Type::List(t) => format!("list of {}", self.show(*t, p)),
@@ -454,7 +457,12 @@ impl Types {
         let scalar = |t: &Type| {
             matches!(
                 t,
-                Type::Integer | Type::Number | Type::YesNo | Type::Text | Type::Missing
+                Type::Integer
+                    | Type::Number
+                    | Type::YesNo
+                    | Type::Text
+                    | Type::Bytes
+                    | Type::Missing
             )
         };
         if a == b || self.widens(a, b) {
@@ -712,6 +720,9 @@ enum Given {
     /// `[]`: no items, so it takes the item type of the other lists the
     /// variable is given.
     EmptyList,
+    /// `add b to x`, `b` bytes: `x` is bytes when it is given bytes
+    /// otherwise (a buffer, spec/system.md §5.1), else a list of bytes.
+    AddBytes,
 }
 
 /// Fills the holes of the checker's types (`dyn`) in a flow with what the
@@ -830,7 +841,19 @@ impl<'t, 'v> Refine<'t, 'v> {
                     }
                     Given::Type(None) => any = true,
                     Given::EmptyList => empty_list = true,
+                    Given::AddBytes => {}
                 }
+            }
+            if given.iter().any(|g| matches!(g, Given::AddBytes))
+                && !t.is_some_and(|t| *self.types.get(t) == Type::Bytes)
+            {
+                any = true;
+                let bytes = self.types.intern(Type::Bytes);
+                let list = self.types.intern(Type::List(bytes));
+                t = Some(match t {
+                    None => list,
+                    Some(t) => self.types.join(t, list),
+                });
             }
             // Records only of one shape, which a declared type has exactly:
             // values of that type.
@@ -880,8 +903,13 @@ impl<'t, 'v> Refine<'t, 'v> {
             }
             // `add v to xs`: `xs` holds values of the type of `v`.
             Stmt::Add { value, list, .. } => {
-                let t = self.expr(value).map(|t| self.types.intern(Type::List(t)));
-                self.give(&list.name, Given::Type(t));
+                let t = self.expr(value);
+                if t.is_some_and(|t| *self.types.get(t) == Type::Bytes) {
+                    self.give(&list.name, Given::AddBytes);
+                } else {
+                    let t = t.map(|t| self.types.intern(Type::List(t)));
+                    self.give(&list.name, Given::Type(t));
+                }
             }
             Stmt::SetEntry { key, value, .. } => {
                 self.expr(key);
@@ -917,6 +945,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                     None => None,
                     Some(t) => match self.types.get(t) {
                         Type::List(i) => Some(*i),
+                        Type::Bytes => Some(self.types.intern(Type::Integer)),
                         _ => Some(self.types.dyn_type()),
                     },
                 };

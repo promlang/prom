@@ -46,6 +46,8 @@ pub fn phrase_words(name: &str) -> &str {
         "value_or" => "otherwise",
         "sort" => "sorted",
         "rem" => "mod",
+        "byte of" => "byte i of",
+        "bytes of" => "bytes a to b of",
         other => other,
     }
 }
@@ -61,6 +63,7 @@ pub fn a_kind(kind: &str) -> &str {
         "record" => "a record",
         "answer" => "an answer",
         "table" => "a table",
+        "bytes" => "bytes",
         other => other,
     }
 }
@@ -191,6 +194,68 @@ pub fn not_one_character(n: usize) -> String {
 #[inline(never)]
 pub fn shifted_by(name: &str, n: i64) -> String {
     format!("`a {name} n`: can't move the bits by {n} (the number after `by` must be 0 to 63)")
+}
+
+/// How many bytes there are, as the messages about bytes say it.
+fn there_are(n: usize) -> String {
+    match n {
+        0 => "the bytes are empty".to_string(),
+        1 => "there is 1 byte".to_string(),
+        n => format!("there are {n} bytes, numbered from 1 to {n}"),
+    }
+}
+
+/// `byte i of b` where `b` has `n` bytes and `i` is not one of them
+/// (spec/system.md §5.3): as `item i of l` says it.
+#[cold]
+#[inline(never)]
+pub fn no_byte(i: i64, n: usize) -> String {
+    format!("there is no byte {i}: {}", there_are(n))
+}
+
+/// `<kind> at i of b` (or `set <kind> at i of b to n`, `what` its words)
+/// where bytes `i` to `i + width - 1` are not all in `b`, of `n` bytes.
+#[cold]
+#[inline(never)]
+pub fn bytes_not_there(what: &str, i: i64, width: usize, n: usize) -> String {
+    let last = i.saturating_add(width as i64 - 1);
+    format!(
+        "`{what}`: there are no bytes {i} to {last}: {}",
+        there_are(n)
+    )
+}
+
+/// `unsigned 64 bit ... at i of b` (`what`) above the largest integer;
+/// `signed` is the same kind, signed.
+#[cold]
+#[inline(never)]
+pub fn unsigned_too_large(what: &str, signed: &str) -> String {
+    format!(
+        "`{what}`: the value is above the largest whole number (9223372036854775807); \
+         read it as `{signed}` to keep its bits"
+    )
+}
+
+/// `float ... at i of b` (`what`) whose bits are infinite or not a number.
+#[cold]
+#[inline(never)]
+pub fn not_a_float(what: &str) -> String {
+    format!("`{what}`: the bytes are not a number prom can hold (infinite, or not a number)")
+}
+
+/// `add <kind> n to buf` or `set <kind> at i of buf to n` with `n` outside
+/// what the kind holds (`kind` its words, `holds` what it holds).
+#[cold]
+#[inline(never)]
+pub fn does_not_fit(kind: &str, n: &dyn std::fmt::Display, holds: &str) -> String {
+    format!("{n} does not fit in `{kind}`, which holds {holds}")
+}
+
+/// `l as bytes` where item `k` of `l` is `n`, not a byte.
+#[cold]
+#[inline(never)]
+pub fn not_a_byte_item(k: usize, n: i64) -> String {
+    format!("`as bytes`: item {k} of the list is {n}, not a byte (0 to 255)")
 }
 
 /// `read file p` refused or failed, and why.

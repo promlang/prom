@@ -31,7 +31,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), lookup tables, `table of` (§5.12), choices whose options carry fields (§5.13), copies of records with `with` (§5.14), and `otherwise`, `sorted`, `div` and `mod` (§5.15).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), lookup tables, `table of` (§5.12), choices whose options carry fields (§5.13), copies of records with `with` (§5.14), `otherwise`, `sorted`, `div` and `mod` (§5.15), and bytes (§5.16).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -462,12 +462,12 @@ The phrases, from the ones that hold on tightest:
 
 | Level | Written | Reads as |
 |---|---|---|
-| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `character code of c`, `character codes of t`, `read file p` | the word, then **one value** after `of`: a name, a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
-| 1 | `name of customer`, `item i of l` | a field and an item, read the same way: `count of items of order` is `count of (items of order)`, `name of customer of order` is `name of (customer of order)` |
-| 1 | `sum of f in l`, `characters a to b of t`, `items a to b of l` | the same, with a field name after `sum of` and two positions, each a value with `+ - * /`, before `of`: `characters 2 to n - 1 of t` |
+| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `character code of c`, `character codes of t`, `read file p`, `digest of b`, `empty bytes` | the word, then **one value** after `of`: a name, a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
+| 1 | `name of customer`, `item i of l`, `byte i of b`, `<kind> at i of b` (§5.16) | a field and an item, read the same way: `count of items of order` is `count of (items of order)`, `name of customer of order` is `name of (customer of order)` |
+| 1 | `sum of f in l`, `characters a to b of t`, `items a to b of l`, `bytes a to b of b` | the same, with a field name after `sum of` and two positions, each a value with `+ - * /`, before `of`: `characters 2 to n - 1 of t` |
 | 1 | `position of p in t`, `position of p in t from i` | one value after `of` and one after `in`, as above; the start after `from` is a value with `+ - * /`, as a position is: `position of p in t from k + 1` |
 | 2 | `-x`, `bit not x` | minus; every bit flipped (§5.15) |
-| 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b`, and the integers as bits (§5.15): `a bit and b`, `a bit or b`, `a bit xor b`, `a shifted left by n`, `a shifted right by n`, `a rotated left by n`, `a rotated right by n`, `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b`, `a as unsigned text`, `a as hex` | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div`, `mod`, `bit and` and the others is a level 1 or 2 value, as on the left: `h bit xor c wrapping times p` is `(h bit xor c) wrapping times p` |
+| 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b`, and the integers as bits (§5.15): `a bit and b`, `a bit or b`, `a bit xor b`, `a shifted left by n`, `a shifted right by n`, `a rotated left by n`, `a rotated right by n`, `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b`, `a as unsigned text`, `a as hex`, and `x as bytes`, `b as hex` (§5.16) | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div`, `mod`, `bit and` and the others is a level 1 or 2 value, as on the left: `h bit xor c wrapping times p` is `(h bit xor c) wrapping times p` |
 | 4 | `* /`, then `+ -` | arithmetic, as usual |
 | 5 | `t starts with p`, `t ends with p`, `t contains p`, `c is a letter`, `c is a digit`, `c is a mark`, `c is not a letter`, ... | yes/no, at the level of a comparison: `t starts with "a" + b` is `t starts with ("a" + b)`. Like comparisons (§5.3), they do not chain (E0112) |
 | 6 | `x otherwise d` | the lowest, just above `not`, `and` and `or`, and read from the right: `a otherwise b otherwise 0` is `a otherwise (b otherwise 0)` |
@@ -912,6 +912,83 @@ flow fnv t as text, gives text:
   than `+`, looser than `-a`, read from the left.
 - prom has no hex literals: a constant is written in decimal, with a
   comment that says what it is.
+
+### 5.16. Bytes (advanced)
+
+`bytes` is a built-in type, like `text`: a sequence of whole numbers from 0
+to 255, any length. It is what files and protocols carry; `text` is bytes
+known to be UTF-8 and counted in characters (spec/system.md §5). Bytes are
+counted from 1, like characters and items.
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `empty bytes` | bytes | no bytes: the start of a buffer |
+| `t as bytes` | bytes | the UTF-8 of the text `t`: `"hé" as bytes` is the 3 bytes 104, 195, 169. It shares the text's memory |
+| `l as bytes` | bytes | a list of integers, each 0 to 255; any other stops the run |
+| `b as text` | text, optional | the bytes read as UTF-8, or `missing` when they are not UTF-8: check it with `is not missing`, as `t as number` |
+| `b as hex` | text | two lowercase hex digits per byte: `[1, 171] as bytes as hex` is `"01ab"` |
+| `digest of b` | bytes | the BLAKE3 hash of `b`, 32 bytes |
+| `count of b` | integer | how many bytes: `count of (t as bytes)` is the size of `t` in UTF-8 |
+| `byte i of b` | integer | byte number `i`, 0 to 255; a number outside stops the run, as `item i of l` does |
+| `bytes a to b of data` | bytes | bytes `a` to `b`, both included, clamped as `characters a to b of t`; shares memory |
+| `for each n in b:` | | each byte, as an integer |
+| `a + b` | bytes | the two joined |
+| `b starts with p`, `b ends with p`, `b contains p` | yes/no | as on text, `p` bytes too |
+| `position of p in b`, `position of p in b from i` | integer, optional | where `p` first starts, counted in bytes |
+| `a is b` | yes/no | the same bytes |
+
+A variable made with `set` grows with `add`, as a list does (§5.2), and is
+changed in place when nothing else holds it, so building bytes one piece
+at a time costs no copies:
+
+| Written | Meaning |
+|---|---|
+| `add b to buf` | appends the bytes `b` |
+| `add byte n to buf` | appends one byte; `n` must be 0 to 255, else the run stops |
+| `add <kind> n to buf` | appends `n` as an integer of fixed width (below); a value that does not fit stops the run |
+| `<kind> at i of b` | the integer (a number for `float`) kept in the bytes that start at byte `i`; bytes past the end stop the run |
+| `set <kind> at i of buf to n` | writes `n` over the bytes that start at byte `i`, which must be there |
+
+**Integers of fixed width.** Files and protocols keep numbers in a fixed
+number of bytes, in an order. The kind says the width and, past one byte,
+the order, which a program must always write (E0404): a file written on
+another machine says which order it uses.
+
+```
+<kind> ::= (signed | unsigned) (8 | 16 | 32 | 64) bit [little endian | big endian]
+         | float (32 | 64) bit [little endian | big endian]
+```
+
+`unsigned 32 bit little endian` holds 0 to 4294967295 in 4 bytes, the
+lowest first; `signed 16 bit big endian` holds -32768 to 32767 in 2 bytes,
+the highest first; `unsigned 8 bit` and `signed 8 bit` are one byte.
+`unsigned 64 bit` holds 0 to 9223372036854775807, the largest integer:
+reading a larger value stops the run (read it as `signed 64 bit` to keep
+its bits). `float 32 bit` and `float 64 bit` are IEEE 754 numbers; reading
+one that is infinite or not a number stops the run.
+
+```prom
+# A header: a magic word, a version, the size of what follows.
+flow header size as integer, gives bytes:
+    set h to "PROM" as bytes
+    add unsigned 16 bit little endian 3 to h
+    add unsigned 32 bit big endian size to h
+    finish with h
+
+flow size_of h as bytes, gives integer, optional:
+    if count of h is less than 10 or not (bytes 1 to 4 of h is "PROM" as bytes):
+        finish
+    finish with unsigned 32 bit big endian at 7 of h
+```
+
+- `byte i of`, `bytes a to b of` and `<kind> at i of` take an integer and
+  bytes (E0250), and read as `item i of l`; `as bytes` takes text or a
+  list of integers.
+- A value of type `bytes` shows as a list of its numbers in JSON and in
+  traces (`[104, 105] as bytes`). Tests cannot write bytes directly: give
+  a flow text or a list of integers and turn it into bytes there.
+- A project may still declare a type named `bytes`; it then means that
+  type in that project.
 
 ## 6. Execution semantics
 

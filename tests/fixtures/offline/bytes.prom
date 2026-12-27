@@ -1,0 +1,701 @@
+# Bytes (spec/system.md §5, spec/core.md §5.16): made from text and lists
+# of integers, read back as text, hex and integers of fixed width, cut,
+# joined, searched, changed in place, and hashed with BLAKE3. Reading or
+# writing past the end, or a value that does not fit, stops the run (on
+# purpose here: `tests/engines.rs` checks that every engine fails them
+# alike, message included).
+
+flow hex_of t as text, gives text:
+    finish with t as bytes as hex
+
+flow list_hex l as list of integer, gives text:
+    finish with l as bytes as hex
+
+flow sizes t as text, gives list of integer:
+    set b to t as bytes
+    finish with count of b, length of t
+
+flow round_trip t as text, gives text:
+    set b to t as bytes
+    finish with (b as text) otherwise "not UTF-8"
+
+# Bytes that are not UTF-8 read as text: `missing`.
+flow as_text l as list of integer, gives text:
+    set b to l as bytes
+    set t to b as text
+    if t is missing:
+        finish with "not UTF-8"
+    finish with t otherwise ""
+
+flow nothing, gives list of text:
+    set b to empty bytes
+    set t to (b as text) otherwise "missing"
+    finish with b as hex, t, count of b as text
+
+flow byte_of l as list of integer and i as integer, gives integer:
+    set b to l as bytes
+    finish with byte i of b
+
+flow each_byte t as text, gives list of integer:
+    set out to []
+    for each n in t as bytes:
+        add n to out
+    finish with out
+
+flow cut l as list of integer and a as integer and z as integer, gives text:
+    set b to l as bytes
+    finish with bytes a to z of b as hex
+
+# A part of a long string shares it; the parts read as text again.
+flow parts t as text, gives list of text:
+    set b to t as bytes
+    set head to bytes 1 to 20 of b
+    set tail to bytes 21 to count of b of b
+    set whole to head + tail
+    finish with (head as text) otherwise "?", (tail as text) otherwise "?", (whole as text) otherwise "?"
+
+flow joined a as text and c as text, gives text:
+    finish with ((a as bytes) + (c as bytes)) as hex
+
+flow tests t as text and p as text, gives list of yes/no:
+    set b to t as bytes
+    set q to p as bytes
+    finish with b starts with q, b ends with q, b contains q, b is q, b is not q
+
+flow where t as text and p as text and from as integer, gives list of text:
+    set b to t as bytes
+    set q to p as bytes
+    set first to position of q in b
+    set next to position of q in b from from
+    set shown to []
+    for each at in [first, next]:
+        if at is missing:
+            add "missing" to shown
+        else:
+            add (at otherwise 0) as text to shown
+    finish with shown
+
+flow same l as list of integer and m as list of integer, gives yes/no:
+    finish with l as bytes is m as bytes
+
+# Every kind of integer of fixed width, both orders: written with `add`,
+# read back with `at`.
+flow unsigned_kinds n as integer, gives list of text:
+    set b to empty bytes
+    add unsigned 8 bit n to b
+    set out to [b as hex, unsigned 8 bit at 1 of b as text]
+    set b to empty bytes
+    add unsigned 16 bit little endian n to b
+    add unsigned 16 bit big endian n to b
+    add b as hex to out
+    add unsigned 16 bit little endian at 1 of b as text to out
+    add unsigned 16 bit big endian at 3 of b as text to out
+    finish with out
+
+flow unsigned_16 n as integer, gives list of text:
+    set b to empty bytes
+    add unsigned 16 bit little endian n to b
+    add unsigned 16 bit big endian n to b
+    finish with b as hex, unsigned 16 bit little endian at 1 of b as text, unsigned 16 bit big endian at 3 of b as text
+
+flow unsigned_32 n as integer, gives list of text:
+    set b to empty bytes
+    add unsigned 32 bit little endian n to b
+    add unsigned 32 bit big endian n to b
+    finish with b as hex, unsigned 32 bit little endian at 1 of b as text, unsigned 32 bit big endian at 5 of b as text
+
+flow unsigned_64 n as integer, gives list of text:
+    set b to empty bytes
+    add unsigned 64 bit little endian n to b
+    add unsigned 64 bit big endian n to b
+    finish with b as hex, unsigned 64 bit little endian at 1 of b as text, unsigned 64 bit big endian at 9 of b as text
+
+flow signed_8 n as integer, gives list of text:
+    set b to empty bytes
+    add signed 8 bit n to b
+    finish with b as hex, signed 8 bit at 1 of b as text, unsigned 8 bit at 1 of b as text
+
+flow signed_16 n as integer, gives list of text:
+    set b to empty bytes
+    add signed 16 bit little endian n to b
+    add signed 16 bit big endian n to b
+    finish with b as hex, signed 16 bit little endian at 1 of b as text, signed 16 bit big endian at 3 of b as text
+
+flow signed_32 n as integer, gives list of text:
+    set b to empty bytes
+    add signed 32 bit little endian n to b
+    add signed 32 bit big endian n to b
+    finish with b as hex, signed 32 bit little endian at 1 of b as text, signed 32 bit big endian at 5 of b as text
+
+flow signed_64 n as integer, gives list of text:
+    set b to empty bytes
+    add signed 64 bit little endian n to b
+    add signed 64 bit big endian n to b
+    finish with b as hex, signed 64 bit little endian at 1 of b as text, signed 64 bit big endian at 9 of b as text
+
+flow signed_64_least, gives list of text:
+    set n to -9223372036854775807 - 1
+    finish with run signed_64 with n: n
+
+flow floats x as number, gives list of text:
+    set b to empty bytes
+    add float 32 bit little endian x to b
+    add float 32 bit big endian x to b
+    add float 64 bit little endian x to b
+    add float 64 bit big endian x to b
+    finish with b as hex, float 32 bit little endian at 1 of b as text, float 32 bit big endian at 5 of b as text, float 64 bit little endian at 9 of b as text, float 64 bit big endian at 17 of b as text
+
+# `set <kind> at` writes over the bytes; the bytes it was copied from are
+# not changed.
+flow written, gives list of text:
+    set b to [0, 0, 0, 0, 0, 0] as bytes
+    set kept to b
+    set unsigned 16 bit big endian at 2 of b to 258
+    set signed 8 bit at 6 of b to -1
+    set unsigned 8 bit at 1 of b to 255
+    finish with b as hex, kept as hex
+
+# A buffer built with `add` in a loop and changed in place.
+flow built n as integer, gives list of integer:
+    set out to empty bytes
+    for each i from 1 to n:
+        add byte (i mod 256) to out
+        add "ab" as bytes to out
+    set unsigned 32 bit little endian at 1 of out to n
+    set total to 0
+    for each b in out:
+        set total to total + b
+    finish with count of out, total, unsigned 32 bit little endian at 1 of out
+
+# A header of a file format: a magic number, a version, sizes.
+flow header, gives list of text:
+    set h to "PROM" as bytes
+    add unsigned 16 bit little endian 3 to h
+    add unsigned 32 bit big endian 1024 to h
+    add byte 10 to h
+    set magic to (bytes 1 to 4 of h as text) otherwise "?"
+    finish with h as hex, magic, unsigned 16 bit little endian at 5 of h as text, unsigned 32 bit big endian at 7 of h as text
+
+flow digest_hex t as text, gives text:
+    finish with digest of (t as bytes) as hex
+
+# The input of the BLAKE3 test vectors: byte i is i mod 251.
+flow digest_vector n as integer, gives text:
+    set b to empty bytes
+    for each i from 0 to n - 1:
+        add byte (i mod 251) to b
+    finish with digest of b as hex
+
+flow digest_size t as text, gives integer:
+    finish with count of digest of (t as bytes)
+
+flow one_byte n as integer, gives text:
+    set b to empty bytes
+    add byte n to b
+    finish with b as hex
+
+flow write_8 n as integer, gives text:
+    set b to [0, 0] as bytes
+    set unsigned 8 bit at 2 of b to n
+    finish with b as hex
+
+flow write_past i as integer, gives text:
+    set b to [0, 0, 0, 0] as bytes
+    set unsigned 32 bit little endian at i of b to 1
+    finish with b as hex
+
+flow read_past i as integer, gives integer:
+    set b to [1, 2, 3, 4] as bytes
+    finish with unsigned 16 bit big endian at i of b
+
+flow too_large, gives integer:
+    set b to [255, 255, 255, 255, 255, 255, 255, 255] as bytes
+    finish with unsigned 64 bit little endian at 1 of b
+
+flow not_a_float, gives number:
+    set b to [0, 0, 128, 127] as bytes
+    finish with float 32 bit little endian at 1 of b
+
+flow float_too_large x as number, gives text:
+    set b to empty bytes
+    add float 32 bit big endian x to b
+    finish with b as hex
+
+# Bytes given to a flow, kept in records, lists and tables, and given back
+# maybe missing (spec/system.md §5.4's example).
+flow packed_length data as bytes, gives integer, optional:
+    if count of data is less than 12 or not (bytes 1 to 4 of data is "prz" as bytes + [1] as bytes):
+        finish
+    finish with unsigned 64 bit little endian at 5 of data
+
+flow packed t as text and n as integer, gives text:
+    set b to t as bytes
+    add byte 1 to b
+    add unsigned 64 bit little endian n to b
+    set found to run packed_length with data: b
+    if found is missing:
+        finish with "none"
+    finish with (found otherwise 0) as text
+
+entry has:
+    name: text
+    data: bytes
+
+flow kept, gives list of text:
+    set e to entry:
+        name: "a"
+        data: "xyz" as bytes
+    set all to [e.data, "w" as bytes]
+    set by_name to table of bytes
+    set by_name["k"] to e.data + "!" as bytes
+    set out to []
+    for each b in all:
+        add b as hex to out
+    add (by_name["k"] otherwise empty bytes) as hex to out
+    add (e with data: empty bytes).data as hex to out
+    finish with out
+
+flow maybe_bytes t as text, gives bytes, optional:
+    if t is "":
+        finish
+    finish with t as bytes
+
+flow maybe t as text, gives text:
+    set b to run maybe_bytes with t: t
+    if b is missing:
+        finish with "missing"
+    finish with (b otherwise empty bytes) as hex
+
+# Bytes given to a flow from outside (`prom run --input`): in JSON, the list of
+# their numbers.
+flow given_hex data as bytes, gives text:
+    finish with data as hex
+
+flow given_entry e as entry, gives text:
+    finish with name of e + " " + data of e as hex
+
+# Reads from bytes longer than those kept in place (a view of a string,
+# which native code reads inline), at odd places.
+flow long_reads n as integer, gives list of text:
+    set b to "padding of 17 byte" as bytes
+    add signed 16 bit big endian n to b
+    add signed 32 bit little endian n to b
+    add signed 64 bit big endian n to b
+    add unsigned 8 bit (n bit and 255) to b
+    set out to [byte 19 of b as text]
+    add signed 16 bit big endian at 19 of b as text to out
+    add unsigned 16 bit big endian at 19 of b as text to out
+    add signed 32 bit little endian at 21 of b as text to out
+    add unsigned 32 bit little endian at 21 of b as text to out
+    add signed 64 bit big endian at 25 of b as text to out
+    add unsigned 8 bit at 33 of b as text to out
+    add signed 8 bit at 33 of b as text to out
+    finish with out
+
+flow long_read_at i as integer, gives integer:
+    set b to "a text longer than fourteen bytes" as bytes
+    finish with unsigned 32 bit big endian at i of b
+
+flow long_too_large, gives integer:
+    set b to "a text longer than fourteen bytes" as bytes
+    add unsigned 64 bit little endian 1 to b
+    set unsigned 8 bit at count of b of b to 128
+    finish with unsigned 64 bit little endian at count of b - 7 of b
+
+test "text as bytes" for hex_of:
+    t: "hé!"
+    expect result: "68c3a921"
+
+test "no text as bytes" for hex_of:
+    t: ""
+    expect result: ""
+
+test "a list as bytes" for list_hex:
+    l: [0, 1, 127, 128, 255]
+    expect result: "00017f80ff"
+
+test "an item that is not a byte (fails on purpose)" for list_hex:
+    l: [1, 256]
+    expect result: ""
+
+test "a negative item (fails on purpose)" for list_hex:
+    l: [-1]
+    expect result: ""
+
+test "bytes are counted, characters are not" for sizes:
+    t: "Việt"
+    expect result: [6, 4]
+
+test "UTF-8 read back" for round_trip:
+    t: "héllo, thế giới"
+    expect result: "héllo, thế giới"
+
+test "a long text read back" for round_trip:
+    t: "a text that is longer than the twenty-two bytes kept in place"
+    expect result: "a text that is longer than the twenty-two bytes kept in place"
+
+test "bytes that are UTF-8" for as_text:
+    l: [104, 105]
+    expect result: "hi"
+
+test "bytes that are not UTF-8" for as_text:
+    l: [104, 255, 105]
+    expect result: "not UTF-8"
+
+test "half a character" for as_text:
+    l: [195]
+    expect result: "not UTF-8"
+
+test "empty bytes" for nothing:
+    expect result: "", "" and "0"
+
+test "the first byte" for byte_of:
+    l: [10, 20, 30]
+    i: 1
+    expect result: 10
+
+test "the last byte" for byte_of:
+    l: [10, 20, 30]
+    i: 3
+    expect result: 30
+
+test "byte 0 (fails on purpose)" for byte_of:
+    l: [10, 20, 30]
+    i: 0
+    expect result: 0
+
+test "a byte past the end (fails on purpose)" for byte_of:
+    l: [10, 20, 30]
+    i: 4
+    expect result: 0
+
+test "a negative byte (fails on purpose)" for byte_of:
+    l: [10]
+    i: -1
+    expect result: 0
+
+test "a byte of empty bytes (fails on purpose)" for byte_of:
+    l: []
+    i: 1
+    expect result: 0
+
+test "each byte" for each_byte:
+    t: "aé"
+    expect result: [97, 195, 169]
+
+test "each byte of nothing" for each_byte:
+    t: ""
+    expect result: []
+
+test "bytes 2 to 3" for cut:
+    l: [1, 2, 3, 4]
+    a: 2
+    z: 3
+    expect result: "0203"
+
+test "bytes clamped" for cut:
+    l: [1, 2, 3, 4]
+    a: -5
+    z: 10
+    expect result: "01020304"
+
+test "bytes backwards" for cut:
+    l: [1, 2, 3, 4]
+    a: 3
+    z: 2
+    expect result: ""
+
+test "long parts" for parts:
+    t: "0123456789abcdefghijklmnopqrstuvwxyz"
+    expect result: "0123456789abcdefghij", "klmnopqrstuvwxyz" and "0123456789abcdefghijklmnopqrstuvwxyz"
+
+test "joined" for joined:
+    a: "ab"
+    c: "é"
+    expect result: "6162c3a9"
+
+test "tests that hold" for tests:
+    t: "abcabc"
+    p: "abc"
+    expect result: yes, yes, yes, no and yes
+
+test "tests of the same" for tests:
+    t: "xyz"
+    p: "xyz"
+    expect result: yes, yes, yes, yes and no
+
+test "tests of nothing" for tests:
+    t: "abc"
+    p: ""
+    expect result: yes, yes, yes, no and yes
+
+test "positions" for where:
+    t: "abcabc"
+    p: "bc"
+    from: 3
+    expect result: ["2", "5"]
+
+test "positions not found" for where:
+    t: "abcabc"
+    p: "cb"
+    from: 1
+    expect result: ["missing", "missing"]
+
+test "positions past the end" for where:
+    t: "abc"
+    p: "c"
+    from: 4
+    expect result: ["3", "missing"]
+
+test "the same bytes" for same:
+    l: [1, 2]
+    m: [1, 2]
+    expect result: yes
+
+test "other bytes" for same:
+    l: [1, 2]
+    m: [1, 2, 3]
+    expect result: no
+
+test "unsigned 0" for unsigned_kinds:
+    n: 0
+    expect result: ["00", "0", "00000000", "0", "0"]
+
+test "unsigned 255" for unsigned_kinds:
+    n: 255
+    expect result: ["ff", "255", "ff0000ff", "255", "255"]
+
+test "unsigned 256 in 8 bits (fails on purpose)" for unsigned_kinds:
+    n: 256
+    expect result: []
+
+test "unsigned 16 bit at most" for unsigned_16:
+    n: 65535
+    expect result: ["ffffffff", "65535", "65535"]
+
+test "unsigned 16 bit, one past (fails on purpose)" for unsigned_16:
+    n: 65536
+    expect result: []
+
+test "unsigned 32 bit at most" for unsigned_32:
+    n: 4294967295
+    expect result: "ffffffffffffffff", "4294967295" and "4294967295"
+
+test "unsigned 32 bit, one past (fails on purpose)" for unsigned_32:
+    n: 4294967296
+    expect result: "", "" and ""
+
+test "unsigned 32 bit, -1 (fails on purpose)" for unsigned_32:
+    n: -1
+    expect result: "", "" and ""
+
+test "unsigned 32 bit" for unsigned_32:
+    n: 305419896
+    expect result: "7856341212345678", "305419896" and "305419896"
+
+test "unsigned 64 bit at most" for unsigned_64:
+    n: 9223372036854775807
+    expect result: "ffffffffffffff7f7fffffffffffffff", "9223372036854775807" and "9223372036854775807"
+
+test "unsigned 64 bit, negative (fails on purpose)" for unsigned_64:
+    n: -1
+    expect result: "", "" and ""
+
+test "unsigned 64 bit read past the largest integer (fails on purpose)" for too_large:
+    expect result: 0
+
+test "signed 8 bit, -128" for signed_8:
+    n: -128
+    expect result: "80", "-128" and "128"
+
+test "signed 8 bit, 127" for signed_8:
+    n: 127
+    expect result: "7f", "127" and "127"
+
+test "signed 8 bit, -129 (fails on purpose)" for signed_8:
+    n: -129
+    expect result: "", "" and ""
+
+test "signed 16 bit, the least" for signed_16:
+    n: -32768
+    expect result: "00808000", "-32768" and "-32768"
+
+test "signed 16 bit, the largest" for signed_16:
+    n: 32767
+    expect result: "ff7f7fff", "32767" and "32767"
+
+test "signed 16 bit, 32768 (fails on purpose)" for signed_16:
+    n: 32768
+    expect result: "", "" and ""
+
+test "signed 32 bit, the least" for signed_32:
+    n: -2147483648
+    expect result: "0000008080000000", "-2147483648" and "-2147483648"
+
+test "signed 32 bit, -1" for signed_32:
+    n: -1
+    expect result: "ffffffffffffffff", "-1" and "-1"
+
+test "signed 32 bit, 2147483648 (fails on purpose)" for signed_32:
+    n: 2147483648
+    expect result: "", "" and ""
+
+test "signed 64 bit, one more than the least" for signed_64:
+    n: -9223372036854775807
+    expect result: "01000000000000808000000000000001", "-9223372036854775807" and "-9223372036854775807"
+
+test "signed 64 bit, the least" for signed_64_least:
+    expect result: "00000000000000808000000000000000", "-9223372036854775808" and "-9223372036854775808"
+
+test "signed 64 bit, the largest" for signed_64:
+    n: 9223372036854775807
+    expect result: "ffffffffffffff7f7fffffffffffffff", "9223372036854775807" and "9223372036854775807"
+
+test "floats" for floats:
+    x: 1.5
+    expect result: "0000c03f3fc00000000000000000f83f3ff8000000000000", "1.5", "1.5", "1.5" and "1.5"
+
+test "negative floats" for floats:
+    x: -2.25
+    expect result: "000010c0c010000000000000000002c0c002000000000000", "-2.25", "-2.25", "-2.25" and "-2.25"
+
+test "a whole number as a float" for floats:
+    x: 3
+    expect result: "000040404040000000000000000008404008000000000000", "3.0", "3.0", "3.0" and "3.0"
+
+test "a float that is not a number (fails on purpose)" for not_a_float:
+    expect result: 0
+
+test "a float too large for 32 bits (fails on purpose)" for float_too_large:
+    x: 1000000000000000000000000000000000000000.0
+    expect result: ""
+
+test "written in place" for written:
+    expect result: ["ff01020000ff", "000000000000"]
+
+test "built in a loop" for built:
+    n: 1000
+    expect result: [3000, 319985, 1000]
+
+test "built twice" for built:
+    n: 2
+    expect result: [6, 197, 2]
+
+test "a header" for header:
+    expect result: "50524f4d0300000004000a", "PROM", "3" and "1024"
+
+test "byte 255" for one_byte:
+    n: 255
+    expect result: "ff"
+
+test "byte 256 (fails on purpose)" for one_byte:
+    n: 256
+    expect result: ""
+
+test "byte -1 (fails on purpose)" for one_byte:
+    n: -1
+    expect result: ""
+
+test "writing 255" for write_8:
+    n: 255
+    expect result: "00ff"
+
+test "writing 256 (fails on purpose)" for write_8:
+    n: 256
+    expect result: ""
+
+test "writing at the last place" for write_past:
+    i: 1
+    expect result: "01000000"
+
+test "writing past the end (fails on purpose)" for write_past:
+    i: 2
+    expect result: ""
+
+test "writing at 0 (fails on purpose)" for write_past:
+    i: 0
+    expect result: ""
+
+test "reading at the last place" for read_past:
+    i: 3
+    expect result: 772
+
+test "reading past the end (fails on purpose)" for read_past:
+    i: 4
+    expect result: 0
+
+test "reading at a negative place (fails on purpose)" for read_past:
+    i: -9223372036854775807
+    expect result: 0
+
+test "BLAKE3 of nothing" for digest_hex:
+    t: ""
+    expect result: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+
+test "BLAKE3 of abc" for digest_hex:
+    t: "abc"
+    expect result: "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+
+test "BLAKE3 test vector 1" for digest_vector:
+    n: 1
+    expect result: "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"
+
+test "BLAKE3 test vector 1024" for digest_vector:
+    n: 1024
+    expect result: "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"
+
+test "BLAKE3 test vector 1025" for digest_vector:
+    n: 1025
+    expect result: "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"
+
+test "BLAKE3 test vector 8193" for digest_vector:
+    n: 8193
+    expect result: "bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b"
+
+test "a digest is 32 bytes" for digest_size:
+    t: "anything at all"
+    expect result: 32
+
+test "a packed entry" for packed:
+    t: "prz"
+    n: 77
+    expect result: "77"
+
+test "not a packed entry" for packed:
+    t: "prq"
+    n: 77
+    expect result: "none"
+
+test "kept in records, lists and tables" for kept:
+    expect result: ["78797a", "77", "78797a21", ""]
+
+test "bytes given back" for maybe:
+    t: "hi"
+    expect result: "6869"
+
+test "bytes missing" for maybe:
+    t: ""
+    expect result: "missing"
+
+test "long reads of -2" for long_reads:
+    n: -2
+    expect result: ["255", "-2", "65534", "-2", "4294967294", "-2", "254", "-2"]
+
+test "long reads of 300" for long_reads:
+    n: 300
+    expect result: ["1", "300", "300", "300", "300", "300", "44", "44"]
+
+test "a long read at the end" for long_read_at:
+    i: 30
+    expect result: 2037671283
+
+test "a long read one past the end (fails on purpose)" for long_read_at:
+    i: 31
+    expect result: 0
+
+test "a long read at 0 (fails on purpose)" for long_read_at:
+    i: 0
+    expect result: 0
+
+test "a long unsigned 64 bit read past the largest integer (fails on purpose)" for long_too_large:
+    expect result: 0

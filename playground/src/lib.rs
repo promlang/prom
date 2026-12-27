@@ -373,6 +373,7 @@ fn shape(schema: &Schema) -> Json {
                 .collect::<Vec<_>>(),
         }),
         Schema::List(_)
+        | Schema::Bytes
         | Schema::Table(_)
         | Schema::Record { .. }
         | Schema::Again { .. }
@@ -396,6 +397,8 @@ fn example(schema: &Schema) -> Json {
         Schema::Text | Schema::Any => json!(""),
         Schema::Number | Schema::Integer => json!(0),
         Schema::Bool => json!(false),
+        // Bytes are typed as the list of their numbers.
+        Schema::Bytes => json!([]),
         Schema::Choice { options, .. } => {
             options.first().map(|(n, _)| json!(n)).unwrap_or(json!(""))
         }

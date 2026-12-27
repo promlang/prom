@@ -16,6 +16,7 @@ use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+pub(crate) mod bytes;
 mod engine;
 mod native;
 pub(crate) mod says;
@@ -883,6 +884,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             .map(|o| (o.name.clone(), o.desc.clone()))
                             .collect(),
                     },
+                    // The built-in `bytes`, unless the project declares
+                    // a type of that name (spec/system.md §5).
+                    _ if matches!(q.as_slice(), [n] if n == "bytes") => Schema::Bytes,
                     _ => Schema::Any,
                 }
             }
@@ -1241,7 +1245,7 @@ fn div_rem(name: &str, a: i64, b: i64) -> Result<Value, Halt> {
     Ok(Value::Int(if name == "div" { q } else { r }))
 }
 
-/// `a + b`: joins texts and lists, adds numbers. Appends in place when `a`
+/// `a + b`: joins texts, lists and bytes, adds numbers. Appends in place when `a`
 /// is the only name for its text or list.
 fn add(a: Value, b: &Value) -> Result<Value, Halt> {
     match (a, b) {
@@ -1262,6 +1266,7 @@ fn add(a: Value, b: &Value) -> Result<Value, Halt> {
             }
             Ok(Value::List(x))
         }
+        (Value::Bytes(x), Value::Bytes(y)) => Ok(Value::Bytes(x.concat_taken(y))),
         (x, y) => arith(BinOp::Add, &x, y),
     }
 }

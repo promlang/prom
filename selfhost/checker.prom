@@ -1118,6 +1118,10 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
         if kind of r is "found":
             finish with { ty: value of r, diagnostics: an empty list }
+        # `bytes` (spec/system.md §5.1): a type a project declares by that
+        # name is still its own.
+        if name of type is "bytes" and kind of r is not "ambiguous":
+            finish with { ty: "bytes", diagnostics: an empty list }
         if quiet:
             finish with { ty: "unknown", diagnostics: an empty list }
         set at to run places.type_span with book: book, type: type
@@ -1125,7 +1129,7 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             set start to run places.token_at with book: book, line: line of type, col: col of type
             set d to run ambiguous_type with scene: scene, name: name of type, found_in: places of r, start: start, at: at
             finish with { ty: "unknown", diagnostics: [d] }
-        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + name of type + "`", notes: ["built-in types are text, number, integer and yes/no"]
+        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + name of type + "`", notes: ["built-in types are text, number, integer, yes/no and bytes"]
         finish with { ty: "unknown", diagnostics: [d] }
 
 # E0206 for a written type that names more than one declaration

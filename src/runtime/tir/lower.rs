@@ -699,6 +699,16 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                             once: false,
                         });
                     }
+                    // `add b to buf` on bytes (spec/system.md §5.1): `set
+                    // buf to buf + b`, appended in place when `buf` is
+                    // held once (`KFn::BytesConcat` handed `buf`).
+                    Type::Bytes => {
+                        let ty = self.ty(slot);
+                        let v = self.expr_as(value, ty, Why::Value);
+                        self.need_set(&list.name, &msg);
+                        let r = self.kernel(KFn::BytesConcat, vec![slot, v], ty);
+                        self.store(slot, r);
+                    }
                     _ => {
                         let v = self.expr(value);
                         let v = self.as_dyn(v, R_STATEMENT);
@@ -830,7 +840,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     }
                 } else {
                     let r = self.expr(iter);
-                    self.for_each_item(var, r, body);
+                    if let Type::Bytes = self.tyof(r) {
+                        self.for_each_byte(var, r, body);
+                    } else {
+                        self.for_each_item(var, r, body);
+                    }
                 }
             }
             Stmt::ForRange {
@@ -1119,6 +1133,52 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 args,
             });
         }
+        self.loops.push((&var.name, item));
+        self.block(body);
+        self.loops.pop();
+        self.place(head);
+        self.cur = exit;
+    }
+
+    /// `for each n in b`, `b` bytes (spec/system.md §5.3): each byte as an
+    /// integer, as `byte k of b` gives it, `k` from 1 to their count.
+    fn for_each_byte(&mut self, var: &'p crate::ast::Ident, b: Reg, body: &'p [Stmt]) {
+        // The bytes as they are now: the body may set the variable.
+        let b = self.snapshot(b);
+        let item = self.reg(self.b.int, Role::Item, Some(&var.name));
+        let n = self.temp(self.b.int);
+        self.emit(Inst::Len { dst: n, src: b });
+        let at = self.konst(Konst::Int(0), self.b.int);
+        let one = self.konst(Konst::Int(1), self.b.int);
+        self.reserve_for(&var.name, body, one, n);
+        let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.place(head);
+        let more = self.temp(self.b.bool_);
+        self.emit(Inst::ICmp {
+            op: CmpOp::Lt,
+            exact: true,
+            dst: more,
+            a: at,
+            b: n,
+        });
+        self.end(Term::Br {
+            cond: more,
+            t: round,
+            f: exit,
+        });
+        self.cur = round;
+        self.emit(Inst::Int {
+            op: IntOp::Step,
+            dst: at,
+            a: at,
+            b: one,
+        });
+        let args = self.list(vec![b, at]);
+        self.emit(Inst::Kernel {
+            f: KFn::ByteAt,
+            dst: item,
+            args,
+        });
         self.loops.push((&var.name, item));
         self.block(body);
         self.loops.pop();
@@ -2225,6 +2285,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 (Type::Text, Type::Text) => {
                     return self.kernel(KFn::Concat, vec![a, b], self.b.text);
                 }
+                (Type::Bytes, Type::Bytes) => {
+                    return self.kernel(KFn::BytesConcat, vec![a, b], ta);
+                }
                 (Type::List(_), Type::List(_)) => {
                     let (a, b) = if ta == tb {
                         (a, b)
@@ -2550,6 +2613,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
             _ => None,
         };
+        if let Some(r) = self.bytes_call(fname, args) {
+            return r;
+        }
         match (fname, args) {
             ("value_or", [x, d]) => return self.value_or(x, d),
             ("div" | "rem", [x, y]) => {
@@ -2608,13 +2674,17 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ("position of", [p, t]) => {
                 let (p, t) = (self.expr(p), self.expr(t));
                 let one = self.konst(Konst::Int(1), self.b.int);
-                return self.kernel_or_dyn(fname, KFn::Position, vec![p, t, one]);
+                let f = match self.tyof(t) {
+                    Type::Bytes => KFn::BytesPosition,
+                    _ => KFn::Position,
+                };
+                return self.kernel_or_dyn(fname, f, vec![p, t, one]);
             }
             ("count", [x]) | ("length", [x]) => {
                 let a = self.expr(x);
                 let ok = match self.tyof(a) {
                     Type::Text => true,
-                    Type::List(_) | Type::Table(_) => fname == "count",
+                    Type::List(_) | Type::Table(_) | Type::Bytes => fname == "count",
                     _ => false,
                 };
                 if ok {
@@ -2703,7 +2773,104 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             }
         };
         let regs: Vec<Reg> = args.iter().map(|a| self.expr(a)).collect();
+        // The built-ins of text that work on bytes too (spec/system.md
+        // §5.2, §5.3): by the type of their first value (the second for
+        // `position of`).
+        let on = if f == KFn::Position { 1 } else { 0 };
+        let f = match (f, regs.get(on).map(|&r| self.tyof(r))) {
+            (KFn::TextOf, Some(Type::Bytes)) => KFn::BytesText,
+            (KFn::Hex, Some(Type::Bytes)) => KFn::BytesHex,
+            (KFn::StartsWith, Some(Type::Bytes)) => KFn::BytesStartsWith,
+            (KFn::EndsWith, Some(Type::Bytes)) => KFn::BytesEndsWith,
+            (KFn::Contains, Some(Type::Bytes)) => KFn::BytesContains,
+            (KFn::Position, Some(Type::Bytes)) => KFn::BytesPosition,
+            (f, _) => f,
+        };
         self.kernel_or_dyn(fname, f, regs)
+    }
+
+    /// The built-ins of `bytes` (spec/system.md §5) that are not built-ins
+    /// of text too: `empty bytes`, `x as bytes`, `digest of b`, `byte i of
+    /// b`, `bytes a to b of data`, `<kind> at i of b`, the bytes `add
+    /// <kind> n` and `add byte n` add, and `set <kind> at i of buf to n`;
+    /// `None` for any other name.
+    fn bytes_call(&mut self, fname: &str, args: &'p [Expr]) -> Option<Reg> {
+        use crate::runtime::bytes::IntKind;
+        let kind = |words: &str| IntKind::of_words(words).map(IntKind::code);
+        Some(match (fname, args) {
+            ("empty bytes", []) => {
+                let Some(bytes) = self.find(Type::Bytes) else {
+                    return Some(self.dyn_builtin(fname, vec![], R_BUILTIN));
+                };
+                self.konst(Konst::Text(Text::from("")), bytes)
+            }
+            ("as bytes", [x]) => {
+                let a = self.expr(x);
+                let f = match self.tyof(a) {
+                    Type::List(_) => KFn::BytesOfList,
+                    _ => KFn::BytesOfText,
+                };
+                self.kernel_or_dyn(fname, f, vec![a])
+            }
+            ("digest of", [x]) => {
+                let a = self.expr(x);
+                self.kernel_or_dyn(fname, KFn::Digest, vec![a])
+            }
+            ("byte of", [i, b]) => {
+                let what = self.text(fname);
+                let i = self.expr(i);
+                let i = self.need_int(i, what);
+                let b = self.expr(b);
+                self.kernel_or_dyn(fname, KFn::ByteAt, vec![b, i])
+            }
+            ("bytes of", [from, to, b]) => {
+                let what = self.text(fname);
+                let from = self.expr(from);
+                let from = self.need_int(from, what);
+                let to = self.expr(to);
+                let to = self.need_int(to, what);
+                let b = self.expr(b);
+                self.kernel_or_dyn(fname, KFn::BytesPart, vec![b, from, to])
+            }
+            ("byte", [n]) => {
+                let n = self.expr(n);
+                self.kernel_or_dyn(fname, KFn::Byte, vec![n])
+            }
+            (name, [i, b]) if name.ends_with(" at") && !name.starts_with("set ") => {
+                let k = kind(name.strip_suffix(" at")?)?;
+                let what = self.text(fname);
+                let i = self.expr(i);
+                let i = self.need_int(i, what);
+                let b = self.expr(b);
+                self.kernel_or_dyn(fname, KFn::IntAt(k), vec![b, i])
+            }
+            (name, [i, buf, n]) if name.starts_with("set ") && name.ends_with(" at") => {
+                let k = kind(name.strip_prefix("set ")?.strip_suffix(" at")?)?;
+                let what = self.text(fname);
+                let i = self.expr(i);
+                let i = self.need_int(i, what);
+                let b = self.expr(buf);
+                let n = self.fixed_width_value(k, n);
+                self.kernel_or_dyn(fname, KFn::SetIntAt(k), vec![b, i, n])
+            }
+            (name, [n]) => {
+                let k = kind(name)?;
+                let n = self.fixed_width_value(k, n);
+                self.kernel_or_dyn(fname, KFn::IntBytes(k), vec![n])
+            }
+            _ => return None,
+        })
+    }
+
+    /// The value written as a fixed-width integer of kind `k`: a number
+    /// for `float` (an integer made one), an integer otherwise.
+    fn fixed_width_value(&mut self, k: u32, n: &'p Expr) -> Reg {
+        let float = crate::runtime::bytes::IntKind::of_code(k).is_some_and(|k| k.float);
+        let r = self.expr(n);
+        match (float, self.tyof(r)) {
+            (true, Type::Integer) => self.coerce(r, self.b.num, Why::Value),
+            _ => r,
+        }
     }
 
     /// `r` as an integer a built-in checks first, when it is `dyn`.

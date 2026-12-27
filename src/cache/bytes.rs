@@ -89,6 +89,11 @@ impl Writer {
         self.buf.extend_from_slice(s.as_bytes());
     }
 
+    /// Bytes as they are, their length written before by the caller.
+    pub fn raw(&mut self, b: &[u8]) {
+        self.buf.extend_from_slice(b);
+    }
+
     pub fn len(&mut self, n: usize) {
         self.uint(n as u64);
     }

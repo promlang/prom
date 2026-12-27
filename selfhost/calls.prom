@@ -9,7 +9,7 @@
 
 # The built-ins, by the names the parser gives them (spec/core.md §5.8).
 flow builtins, gives list of text:
-    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text" and "as hex"
+    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex", "empty bytes", "as bytes", "digest of", "byte of", "bytes of" and "byte"
 
 # How a message names a built-in: by the words of its phrase (src/check.rs,
 # `builtin_shown`). The built-ins of spec/system.md are named by those
@@ -59,18 +59,58 @@ flow shown_builtin name as text, gives text:
         finish with "sorted"
     when name is "rem":
         finish with "mod"
+    when name is "byte of":
+        finish with "byte i of"
+    when name is "bytes of":
+        finish with "bytes a to b of"
     otherwise:
         finish with name
 
 # How many values a built-in takes.
 flow arity name as text, gives integer:
-    if name is "part":
+    if name is one of "part", "bytes of":
         finish with 3
+    if name is "empty bytes":
+        finish with 0
+    if name is "byte of":
+        finish with 2
+    set fixed to run fixed_kind with name: name
+    if fixed is not "":
+        if name starts with "set ":
+            finish with 3
+        if name ends with " at":
+            finish with 2
     if name is one of "sum", "starts_with", "ends_with", "contains", "split", "join", "item", "value_or", "div", "rem", "sort", "position of":
         finish with 2
     if run is_bits with name: name:
         finish with 2
     finish with 1
+
+# The kind of integer of fixed width (spec/system.md §5.4) a built-in's
+# name holds: `unsigned 32 bit little endian` for `unsigned 32 bit little
+# endian at` (a read), `set unsigned 32 bit little endian at` (a write)
+# and the kind's words themselves (the bytes `add` adds); "" for any other
+# name.
+flow fixed_kind name as text, gives text:
+    set k to name
+    if k starts with "set ":
+        if not k ends with " at":
+            finish with ""
+        set k to characters 5 to (length of k - 3) of k
+    else if k ends with " at":
+        set k to characters 1 to (length of k - 3) of k
+    set words to k split by " "
+    set n to count of words
+    if n is not one of 3, 5:
+        finish with ""
+    if item 1 of words is not one of "signed", "unsigned", "float":
+        finish with ""
+    if item 2 of words is not one of "8", "16", "32", "64" or item 3 of words is not "bit":
+        finish with ""
+    if n is 5:
+        if item 4 of words is not one of "little", "big" or item 5 of words is not "endian":
+            finish with ""
+    finish with k
 
 # The built-ins on two integers as 64 bits (spec/system.md §4).
 flow is_bits name as text, gives yes/no:
@@ -87,7 +127,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
             set name to name of callee
         otherwise:
             set name to ""
-        if name is not one of all:
+        set fixed to run fixed_kind with name: name
+        if name is not one of all and fixed is "":
             set note to "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
             set span to run values.span_of with scene: scene, value: function of value
             set expr_text to run values.expr_text with value: function of value
@@ -118,7 +159,7 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         if name is "count":
             set now to run values.type_of with scene: scene, w: w, value: first of args
             set t to ty of now
-            if not (t starts with "list of " or t starts with "table of " or t is one of "text", "unknown"):
+            if not (t starts with "list of " or t starts with "table of " or t is one of "text", "bytes", "unknown"):
                 set span to run values.span_of with scene: scene, value: first of args
                 set shown to run values.shown with ty: t
                 set notes to run field_note with arg: first of args, got: t
@@ -137,6 +178,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
             finish with run type_of_sum with scene: scene, w: w, args: args
         if name is "sort":
             finish with run type_of_sort with scene: scene, w: w, args: args
+        if fixed is not "" or name is one of "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte":
+            finish with run type_of_bytes_call with scene: scene, w: w, name: name, args: args, fixed: fixed, value: value
         finish with run type_of_text_call with scene: scene, w: w, name: name, args: args
     otherwise:
         finish with w with ty: "unknown"
@@ -225,7 +268,12 @@ flow type_of_sort scene as checker.scene and w as statements.walk and args as li
 # One value given to a built-in, against the type it needs.
 flow builtin_arg scene as checker.scene and w as statements.walk and name as text and arg as values.expr and want as text, gives statements.walk:
     set now to run values.type_of with scene: scene, w: w, value: arg
-    set got to ty of now
+    finish with run builtin_check with scene: scene, w: now, name: name, arg: arg, got: ty of now, want: want
+
+# A value given to a built-in, already typed (`got`), against the type it
+# needs.
+flow builtin_check scene as checker.scene and w as statements.walk and name as text and arg as values.expr and got as text and want as text, gives statements.walk:
+    set now to w with ty: got
     if run values.assignable with expected: want, actual: got:
         finish with now
     set notes to an empty list
@@ -277,6 +325,60 @@ flow list_arg scene as checker.scene and w as statements.walk and name as text a
         set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`" + words + "` needs a list, found " + shown, notes: notes
     finish with now with ty: "unknown"
 
+# The built-ins of `bytes` (spec/system.md §5) named by words of their
+# own; `fixed` is the kind of integer of fixed width a name holds (see
+# `fixed_kind`), or "".
+flow type_of_bytes_call scene as checker.scene and w as statements.walk and name as text and args as list of values.expr and fixed as text and value as values.expr, gives statements.walk:
+    if name is "empty bytes":
+        finish with w with ty: "bytes"
+    set a to first of args
+    if name is "as bytes":
+        set now to run values.type_of with scene: scene, w: w, value: a
+        set t to ty of now
+        if t is one of "text", "unknown", "list of integer", "list of unknown":
+            finish with now with ty: "bytes"
+        set span to run values.span_of with scene: scene, value: a
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`as bytes` needs text or a list of integers, found " + shown, notes: an empty list
+        finish with now with ty: "bytes"
+    if name is "digest of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "bytes"
+        finish with now with ty: "bytes"
+    if name is "byte":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
+        finish with now with ty: "bytes"
+    if name is "byte of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "bytes"
+        finish with now with ty: "integer"
+    if name is "bytes of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "integer"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 3 of args, want: "bytes"
+        finish with now with ty: "bytes"
+    # An integer of fixed width (spec/system.md §5.4): a number for `float`.
+    set held to "integer"
+    if fixed starts with "float ":
+        set held to "number"
+    set now to w
+    set words to fixed split by " "
+    if count of words is 3 and item 2 of words is not "8":
+        set span to run values.span_of with scene: scene, value: value
+        set message to "`" + fixed + "` needs the order of its bytes"
+        set note to "write `" + fixed + " little endian` or `" + fixed + " big endian`: a file or a protocol says which"
+        set now to run values.err with scene: scene, w: now, code: "E0404", at: span, message: message, notes: [note]
+    if name starts with "set ":
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: a, want: "integer"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "bytes"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 3 of args, want: held
+        finish with now with ty: "bytes"
+    if name ends with " at":
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: a, want: "integer"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "bytes"
+        finish with now with ty: held
+    set now to run builtin_arg with scene: scene, w: now, name: name, arg: a, want: held
+    finish with now with ty: "bytes"
+
 # The text, list and file built-ins (advanced, spec/core.md §5.10).
 flow type_of_text_call scene as checker.scene and w as statements.walk and name as text and args as list of values.expr, gives statements.walk:
     set a to first of args
@@ -309,8 +411,13 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is one of "first", "last":
         finish with run list_arg with scene: scene, w: w, name: name, arg: a
     if name is one of "starts_with", "ends_with", "contains":
-        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
-        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "text"
+        # On text, or on bytes (spec/system.md §5.3).
+        set now to run values.type_of with scene: scene, w: w, value: a
+        set want to "text"
+        if ty of now is "bytes":
+            set want to "bytes"
+        set now to run builtin_check with scene: scene, w: now, name: name, arg: a, got: ty of now, want: want
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: want
         finish with now with ty: "yes/no"
     if name is "split":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
@@ -323,6 +430,9 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is "text_of":
         set now to run values.type_of with scene: scene, w: w, value: a
         set t to ty of now
+        if t is "bytes":
+            # The bytes read as UTF-8, or `missing` (spec/system.md §5.2).
+            finish with now with ty: "optional text"
         set ok to yes
         if not (t is one of "text", "number", "integer", "yes/no", "unknown"):
             set ok to run values.is_choice with ty: t
@@ -354,15 +464,31 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
         finish with now with ty: "list of integer"
     if name is "position of":
-        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
-        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "text"
+        # In text, or in bytes (spec/system.md §5.3): told by the value
+        # looked in.
+        set now to run values.type_of with scene: scene, w: w, value: a
+        set got to ty of now
+        set now to run values.type_of with scene: scene, w: now, value: item 2 of args
+        set want to "text"
+        if ty of now is "bytes":
+            set want to "bytes"
+        set got_2 to ty of now
+        set now to run builtin_check with scene: scene, w: now, name: name, arg: a, got: got, want: want
+        set now to run builtin_check with scene: scene, w: now, name: name, arg: item 2 of args, got: got_2, want: want
         if count of args is 3:
             set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 3 of args, want: "integer"
         finish with now with ty: "optional integer"
     if name is "bit not":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
         finish with now with ty: "integer"
-    if name is one of "as unsigned text", "as hex":
+    if name is "as hex":
+        # An integer's 64 bits, or bytes (spec/system.md §5.2).
+        set now to run values.type_of with scene: scene, w: w, value: a
+        if ty of now is "bytes":
+            finish with now with ty: "text"
+        set now to run builtin_check with scene: scene, w: now, name: name, arg: a, got: ty of now, want: "integer"
+        finish with now with ty: "text"
+    if name is "as unsigned text":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
         finish with now with ty: "text"
     if name is "value_or":

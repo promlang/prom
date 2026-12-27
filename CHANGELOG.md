@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- `bytes` (PROM-163, M12 S3; spec/core.md §5.16, spec/system.md §5,
+  spec/typed.md §6.77), a built-in type for what files and protocols
+  carry: `empty bytes`, `t as bytes` (the UTF-8 of a text, sharing its
+  memory), `l as bytes` (a list of 0 to 255), `b as text` (UTF-8, or
+  `missing`), `b as hex`, `digest of b` (BLAKE3, 32 bytes), `count of b`,
+  `byte i of b` (from 1), `bytes a to b of data`, `for each n in b`, `+`,
+  `starts with`, `ends with`, `contains`, `position of p in b`, `is`; `add
+  b to buf`, `add byte n to buf` and `add <kind> n to buf`, which grow the
+  bytes in place; and integers of fixed width, `<kind> at i of b` and `set
+  <kind> at i of buf to n`, where a kind is `signed`, `unsigned` (8, 16, 32,
+  64 bit) or `float` (32, 64 bit), and the order, `little endian` or `big
+  endian`, is required past 8 bits (E0404). The same results and messages
+  on every engine and in the playground. Each word is a phrase only where
+  the rest of it follows, so no program changes meaning, and a project's own
+  type named `bytes` stays its own.
 - Character codes and positions, and the integers as bits (PROM-159, M12
   S1 and S2; spec/core.md §5.10 and §5.15, spec/typed.md §6.75):
   `character code of c` (the Unicode number of one character),

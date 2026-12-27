@@ -103,6 +103,12 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0296 | Cannot tell which flow the test is for |
 | E0297 | A test has both `expect stop` and `expect result`: a flow that stops has no result |
 
+## System (E04xx)
+
+| Code | Meaning |
+|---|---|
+| E0404 | An integer of fixed width above 8 bits without its order: write `unsigned 32 bit little endian` or `unsigned 32 bit big endian` (spec/system.md §5.4) |
+
 ## Warnings
 
 | Code | Meaning |
@@ -129,6 +135,12 @@ Some problems can only be seen while a flow runs: a number that is 0, a list tha
 | `character of n` where `n` is no character's number | `` `character of`: 1114112 is not the number of any Unicode character `` |
 | `character code of c` where `c` is not one character | `` `character code of` needs one character, but the text has 2 `` (or `` ... but the text is empty ``) |
 | `a shifted left by n`, `shifted right`, `rotated left`, `rotated right` with `n` outside 0 to 63 | `` `a shifted left by n`: can't move the bits by 64 (the number after `by` must be 0 to 63) `` |
+| `byte i of b` with no byte `i` | `there is no byte 4: there are 3 bytes, numbered from 1 to 3` (or `there is 1 byte`, `the bytes are empty`) |
+| `<kind> at i of b` or `set <kind> at i of b to n` past the end | `` `unsigned 16 bit big endian at`: there are no bytes 4 to 5: there are 4 bytes, numbered from 1 to 4 `` |
+| A value that does not fit its kind (`add byte n`, `add <kind> n`, `set <kind> at`) | `` 256 does not fit in `unsigned 8 bit`, which holds 0 to 255 `` |
+| `l as bytes` with an item that is not 0 to 255 | `` `as bytes`: item 2 of the list is 256, not a byte (0 to 255) `` |
+| `unsigned 64 bit ... at` on a value above the largest integer | `` `unsigned 64 bit little endian at`: the value is above the largest whole number (9223372036854775807); read it as `signed 64 bit little endian` to keep its bits `` |
+| `float ... at` on bytes that are infinite or not a number | `` `float 32 bit little endian at`: the bytes are not a number prom can hold (infinite, or not a number) `` |
 | `read file p` refused or failed | `` `read file "notes.txt"`: no such file in the project ``, also `the path is empty`, `the path must be relative to the project root, not absolute`, ``the path must stay inside the project (no `..`)``, `the path leads outside the project`, `the file is not text in UTF-8`, `can't read it: ...` |
 | A field of a value that is missing | `` can't read the field `total`: the value is missing; check it with `is not missing` first `` |
 | A field of an option of a choice with fields, on a value of another option | `` can't read the field `name`: the value is not `question` `` |
@@ -137,4 +149,4 @@ Some problems can only be seen while a flow runs: a number that is 0, a list tha
 | Flows that run each other too deep (core.md §5.10) | `flows ran each other more than 1000 levels deep; check that each flow that runs itself has a case that finishes without running itself again` |
 | A `repeat while` past its limit (core.md §5.11) | ``the `repeat while` loop on line 12 of main.prom ran 1000000 times and was stopped; ...`` |
 
-A program `prom check` accepts never meets a value of the wrong type while it runs. The engines still say it plainly if one does (a flow the typed engines do not run typed runs with every value `dyn`, and runs what it is given), in the same words as the checker: `` `sorted` works on a list, but this is a whole number ``, `` `count of` works on a list, text or a table, but this is a number ``, `` `as text` works on text, a number, yes/no or an answer, but this is a list ``, `` `characters a to b of` needs a whole number here, but this is text ``, ``can't add text and a whole number; to put a number in text, turn it into text first, like `"Total: " + n as text` ``, `can't compare text with a number: only numbers are more or less than each other`, `a condition must be yes/no, but this is text`.
+A program `prom check` accepts never meets a value of the wrong type while it runs. The engines still say it plainly if one does (a flow the typed engines do not run typed runs with every value `dyn`, and runs what it is given), in the same words as the checker: `` `sorted` works on a list, but this is a whole number ``, `` `count of` works on a list, text, bytes or a table, but this is a number ``, `` `as text` works on text, a number, yes/no or an answer, but this is a list ``, `` `characters a to b of` needs a whole number here, but this is text ``, ``can't add text and a whole number; to put a number in text, turn it into text first, like `"Total: " + n as text` ``, `can't compare text with a number: only numbers are more or less than each other`, `a condition must be yes/no, but this is text`.

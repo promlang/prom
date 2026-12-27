@@ -672,6 +672,10 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
                     set now to run with_var with w: now, name: list of s, var: { kind: "set", ty: "list of " + ty of now }
                 finish with now
             finish with run values.check_expr with scene: scene, w: now, value: value of s, expected: inner
+        else if ty of v is "bytes":
+            # `add b to buf`, `add byte n to buf`, `add <kind> n to buf`
+            # (spec/system.md §5.4).
+            finish with run values.check_expr with scene: scene, w: now, value: value of s, expected: "bytes"
         else if ty of v is not "unknown":
             set at to run places.last_word_span with book: book, line: line of s, col: col of s
             set shown to run values.shown with ty: ty of v
@@ -750,6 +754,9 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         set item to "unknown"
         if it starts with "list of ":
             set item to characters 9 to (length of it) of it
+        else if it is "bytes":
+            # Each byte, as an integer (spec/system.md §5.3).
+            set item to "integer"
         else if it is not "unknown":
             set notes to an empty list
             if it starts with "table of ":

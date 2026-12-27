@@ -1278,6 +1278,8 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
         if op is "+":
             if lt is "text" and rt is "text":
                 finish with now with ty: "text"
+            if lt is "bytes" and rt is "bytes":
+                finish with now with ty: "bytes"
             if lt starts with "list of " and rt starts with "list of ":
                 set a to characters 9 to (length of lt) of lt
                 set b to characters 9 to (length of rt) of rt

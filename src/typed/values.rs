@@ -150,6 +150,7 @@ impl Gen {
             Kind::Number => self.number(),
             Kind::YesNo => Value::Bool(self.one_in(2)),
             Kind::Text => Value::Text(self.text()),
+            Kind::Bytes => Value::Bytes(crate::value::Bytes::new(self.text().as_bytes().to_vec())),
             Kind::Unit => Value::Missing,
             Kind::Dyn => self.dynamic(depth),
             Kind::Choice { options } => {

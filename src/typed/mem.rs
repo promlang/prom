@@ -18,7 +18,7 @@
 use super::layout::{Direct, Kind, Layouts, Niche, Ptr, Variant};
 use crate::types::TypeId;
 use crate::value::count;
-use crate::value::{Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
+use crate::value::{Bytes, Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::atomic::AtomicIsize;
@@ -2595,6 +2595,7 @@ impl Layouts {
         unsafe {
             match kind {
                 Kind::Text => return Value::Text(ptr::read(p as *const Text)),
+                Kind::Bytes => return Value::Bytes(ptr::read(p as *const Bytes)),
                 Kind::Dyn => return ptr::read(p as *const Value),
                 Kind::Optional { inner, niche } => {
                     if !self.is_missing(t, p) {
@@ -2750,6 +2751,7 @@ impl Layouts {
                 },
                 Kind::YesNo => Value::Bool(*p != 0),
                 Kind::Text => Value::Text((*(p as *const Text)).clone()),
+                Kind::Bytes => Value::Bytes((*(p as *const Bytes)).clone()),
                 Kind::Unit => Value::Missing,
                 Kind::Dyn => (*(p as *const Value)).clone(),
                 Kind::Choice { options } => match self.choice_text(options, rd_ptr(p)) {
@@ -3188,6 +3190,7 @@ impl Layouts {
                 }
                 (Kind::YesNo, Value::Bool(b)) => *dst = u8::from(*b),
                 (Kind::Text, Value::Text(s)) => ptr::write(dst as *mut Text, s.clone()),
+                (Kind::Bytes, Value::Bytes(b)) => ptr::write(dst as *mut Bytes, b.clone()),
                 (Kind::Unit, Value::Missing) => {}
                 (Kind::Dyn, v) => ptr::write(dst as *mut Value, v.clone()),
                 (Kind::Choice { options }, Value::Choice(s)) => {
@@ -3539,6 +3542,7 @@ impl Layouts {
             Kind::Number => "a number",
             Kind::YesNo => "yes/no",
             Kind::Text => "text",
+            Kind::Bytes => "bytes",
             Kind::Unit => "missing",
             Kind::Dyn => "a value",
             Kind::Choice { .. } => "an answer",
@@ -3579,6 +3583,7 @@ impl Layouts {
                 }
                 Kind::YesNo => *a == *b,
                 Kind::Text => (*(a as *const Text)).as_str() == (*(b as *const Text)).as_str(),
+                Kind::Bytes => *(a as *const Bytes) == *(b as *const Bytes),
                 Kind::Unit => true,
                 Kind::Dyn => {
                     let (x, y) = (&*(a as *const Value), &*(b as *const Value));
@@ -3796,6 +3801,7 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Text(x), Value::Text(y)) | (Value::Choice(x), Value::Choice(y)) => {
             x.as_str() == y.as_str()
         }
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
         (Value::Bool(x), Value::Bool(y)) => x == y,

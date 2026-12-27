@@ -871,6 +871,197 @@ impl Text {
     }
 }
 
+// ----- bytes (spec/system.md §5.5) -----
+//
+// `bytes` has the layout of a text, a character a byte: kept in the value
+// when at most `INLINE` long (its two lengths equal), else a view whose
+// character range is its byte range. A string made for bytes is marked
+// `ascii` (a character is a byte), whatever its bytes are, so that
+// nothing that counts characters in it ever looks for where they start;
+// a view of a text's string (`t as bytes`) keeps that string's mark, and
+// is read by its byte range alone. Bytes are never read as `str`: these
+// functions, and `super::Bytes` around them, read them as `[u8]`.
+impl Text {
+    /// The bytes of the value, read without taking them for UTF-8.
+    #[inline(always)]
+    pub(super) fn raw_bytes(&self) -> &[u8] {
+        match self.view() {
+            // SAFETY: `bytes` and `size` are those of the string (see
+            // `TextData::str`), and `start..end` is inside it.
+            Some(v) => unsafe {
+                std::slice::from_raw_parts(
+                    v.data.bytes.add(v.start as usize),
+                    (v.end - v.start) as usize,
+                )
+            },
+            // SAFETY: at most `INLINE` bytes, after the two lengths.
+            None => unsafe {
+                std::slice::from_raw_parts(
+                    self.head.as_ptr().add(2),
+                    (self.head[0] as usize).min(INLINE),
+                )
+            },
+        }
+    }
+
+    /// Bytes `b`, at most [`INLINE`], kept in the value.
+    #[inline]
+    fn bytes_inline(b: &[u8]) -> Text {
+        debug_assert!(b.len() <= INLINE);
+        let mut head = [0u8; 16];
+        head[0] = b.len() as u8;
+        head[1] = b.len() as u8;
+        copy_short(&mut head[2..], b);
+        Text::raw(head, std::ptr::null())
+    }
+
+    /// Bytes `b`, owned.
+    pub(super) fn bytes_new(b: Vec<u8>) -> Text {
+        if b.len() <= INLINE {
+            return Text::bytes_inline(&b);
+        }
+        let n = offset(b.len());
+        // SAFETY: never read as `str` (see above): the string only holds
+        // the bytes, and `TextData::str` is never called on bytes.
+        let s = unsafe { String::from_utf8_unchecked(b) };
+        Text::view_of(
+            Text::view_of_new(TextData {
+                count: AtomicIsize::new(-1),
+                bytes: s.as_ptr(),
+                size: s.len(),
+                s,
+                ascii: true,
+                index: OnceLock::new(),
+            }),
+            [0, n, 0, n],
+        )
+    }
+
+    /// Bytes `b`, copied.
+    pub(super) fn bytes_of(b: &[u8]) -> Text {
+        if b.len() <= INLINE {
+            return Text::bytes_inline(b);
+        }
+        Text::bytes_new(b.to_vec())
+    }
+
+    /// The UTF-8 of this text as bytes (`t as bytes`): the same string.
+    pub(super) fn bytes_of_text(&self) -> Text {
+        match self.view() {
+            Some(v) => Text::view_of(self.data_counted(), [v.start, v.end, v.start, v.end]),
+            None => {
+                let mut head = self.head;
+                head[1] = head[0];
+                Text::raw(head, std::ptr::null())
+            }
+        }
+    }
+
+    /// These bytes as a text (`b as text`), or `None` when they are not
+    /// UTF-8. The same string when the bytes are all ASCII and their
+    /// string was made for bytes, or are the whole string of a text;
+    /// else a copy.
+    pub(super) fn text_of_bytes(&self) -> Option<Text> {
+        let s = std::str::from_utf8(self.raw_bytes()).ok()?;
+        let Some(v) = self.view() else {
+            return Some(Text::inline(s, char_count(s)));
+        };
+        if v.data.ascii && s.is_ascii() {
+            // A character is a byte, in the view and in its string alike.
+            return Some(self.clone());
+        }
+        if !v.data.ascii && v.start == 0 && v.end as usize == v.data.size {
+            let chars = offset(char_count(s));
+            return Some(Text::view_of(self.data_counted(), [0, v.end, 0, chars]));
+        }
+        Some(Text::new(s.to_string()))
+    }
+
+    /// Bytes `from..to` (from 0, `to` excluded), clamped: shares the
+    /// string, or copies a short part.
+    pub(super) fn bytes_range(&self, from: usize, to: usize) -> Text {
+        let b = self.raw_bytes();
+        let to = to.min(b.len());
+        let from = from.min(to);
+        if to - from <= INLINE {
+            return Text::bytes_inline(&b[from..to]);
+        }
+        let v = self.view().expect("longer than INLINE: a view");
+        let (s, e) = (v.start + offset(from), v.start + offset(to));
+        Text::view_of(self.data_counted(), [s, e, s, e])
+    }
+
+    /// Whether this view is the only one of its string and covers all of
+    /// it: then the string may be changed in place.
+    fn whole_and_held_once(&self) -> bool {
+        match self.view() {
+            // SAFETY: as in `view`.
+            Some(v) => {
+                v.start == 0
+                    && v.end as usize == v.data.size
+                    && count::held_once(unsafe { &(*self.data).count })
+            }
+            None => false,
+        }
+    }
+
+    /// Appends the bytes `more`: in place when this view is the only one
+    /// of its string and covers all of it, or when the whole is still
+    /// short; otherwise into a new string, with room to grow.
+    pub(super) fn bytes_push(&mut self, more: &[u8]) {
+        if more.is_empty() {
+            return;
+        }
+        if self.whole_and_held_once() {
+            // SAFETY: held once (no other view sees the string), so it
+            // may be changed; its bytes are never read as `str`.
+            let data = unsafe { &mut *(self.data as *mut TextData) };
+            unsafe { data.s.as_mut_vec().extend_from_slice(more) };
+            data.bytes = data.s.as_ptr();
+            data.size = data.s.len();
+            data.index = OnceLock::new();
+            let end = offset(data.s.len());
+            self.head[4..8].copy_from_slice(&end.to_ne_bytes());
+            self.head[12..16].copy_from_slice(&end.to_ne_bytes());
+            return;
+        }
+        let have = self.raw_bytes();
+        if self.data.is_null() && have.len() + more.len() <= INLINE {
+            let at = 2 + have.len();
+            self.head[at..at + more.len()].copy_from_slice(more);
+            self.head[0] += more.len() as u8;
+            self.head[1] = self.head[0];
+            return;
+        }
+        let len = have.len() + more.len();
+        let mut b = Vec::with_capacity(len.max(2 * have.len()).max(32));
+        b.extend_from_slice(have);
+        b.extend_from_slice(more);
+        *self = Text::bytes_new(b);
+    }
+
+    /// Writes `b` over the bytes from `at` (from 0), which must be there:
+    /// in place when this view is the only one of its string and covers
+    /// all of it, or is kept in the value; otherwise into a new string.
+    pub(super) fn bytes_write(&mut self, at: usize, b: &[u8]) {
+        debug_assert!(at + b.len() <= self.raw_bytes().len());
+        if self.data.is_null() {
+            self.head[2 + at..2 + at + b.len()].copy_from_slice(b);
+            return;
+        }
+        if self.whole_and_held_once() {
+            // SAFETY: as in `bytes_push`.
+            let data = unsafe { &mut *(self.data as *mut TextData) };
+            unsafe { data.s.as_mut_vec()[at..at + b.len()].copy_from_slice(b) };
+            data.index = OnceLock::new();
+            return;
+        }
+        let mut all = self.raw_bytes().to_vec();
+        all[at..at + b.len()].copy_from_slice(b);
+        *self = Text::bytes_new(all);
+    }
+}
+
 /// A string that views of it, written into typed memory word by word,
 /// share and never count: made by `crate::typed::image` when it loads an
 /// image, and kept for the rest of the process once the image is sound

@@ -2364,7 +2364,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                     let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
                     self.set(dst, n);
                 }
-                Kind::Text => {
+                // Bytes are laid out as text with one character a byte
+                // (spec/system.md §5.5).
+                Kind::Text | Kind::Bytes => {
                     let n = self.text_len(src);
                     self.set(dst, n);
                 }
@@ -2612,6 +2614,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.b.switch_to_block(done);
                     }
                     KFn::CharacterCode => self.character_code(i, dst, a[0], args),
+                    KFn::ByteAt => self.byte_at(i, dst, a[0], a[1], args),
+                    KFn::IntAt(k)
+                        if crate::runtime::bytes::IntKind::of_code(k).is_some_and(|k| !k.float) =>
+                    {
+                        self.int_at(i, dst, k, a[0], a[1], args)
+                    }
                     KFn::ListConcat => self.list_concat(i, dst, a[0], a[1]),
                     KFn::First | KFn::Last => self.end_item(i, f, dst, a[0]),
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
@@ -3813,6 +3821,130 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.counts.inline += 1;
     }
 
+    /// `byte k of b` (spec/system.md §5.3, typed.md §6.77): a bounds check
+    /// and a load, from the bytes kept in place (in the register's first
+    /// two words) or from the string a view shows; the kernel only for a
+    /// byte that is not there, to fail with its message.
+    fn byte_at(&mut self, i: &Inst, dst: Reg, b: Reg, at: Reg, args: u32) {
+        let w0 = self.fload(I64, b, 0);
+        let data = self.fload(I64, b, TEXT_DATA_AT as i32);
+        let k = self.get(at);
+        let k = self.b.ins().iadd_imm_s(k, -1);
+        let inline = self.b.create_block();
+        let inline_read = self.b.create_block();
+        let view = self.b.create_block();
+        let view_read = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(data, view, &[], inline, &[]);
+        // In place: the length in the first byte, the bytes from the third.
+        self.b.switch_to_block(inline);
+        let len = self.b.ins().band_imm_s(w0, 0xff);
+        let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+        self.b.ins().brif(ok, inline_read, &[], slow, &[]);
+        self.b.switch_to_block(inline_read);
+        let w1 = self.fload(I64, b, 8);
+        let place = self.b.ins().iadd_imm_s(k, 2);
+        let high = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, place, 8);
+        let word = self.b.ins().select(high, w1, w0);
+        let bit = self.b.ins().band_imm_s(place, 7);
+        let bit = self.b.ins().ishl_imm_u(bit, 3);
+        let x = self.b.ins().ushr(word, bit);
+        let x = self.b.ins().band_imm_s(x, 0xff);
+        self.set(dst, x);
+        self.b.ins().jump(done, &[]);
+        // A view: bytes `start..end` (the two `u32`s of the first word) of
+        // the string.
+        self.b.switch_to_block(view);
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let end = self.b.ins().ushr_imm_u(w0, 32);
+        let len = self.b.ins().isub(end, start);
+        let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+        self.b.ins().brif(ok, view_read, &[], slow, &[]);
+        self.b.switch_to_block(view_read);
+        let bytes = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let p = self.b.ins().iadd(bytes, start);
+        let p = self.b.ins().iadd(p, k);
+        let x = self.b.ins().uload8(I64, mem(), p, 0);
+        self.set(dst, x);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::ByteAt, dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
+    /// `<kind> at k of b` for an integer kind (spec/system.md §5.4,
+    /// typed.md §6.77): from a view, a bounds check and one load of the
+    /// kind's width (any alignment), its bytes turned round for big
+    /// endian, extended by its sign; the kernel for bytes kept in place,
+    /// bytes that are not there and an `unsigned 64 bit` above the largest
+    /// integer.
+    fn int_at(&mut self, i: &Inst, dst: Reg, code: u32, b: Reg, at: Reg, args: u32) {
+        let k = crate::runtime::bytes::IntKind::of_code(code).expect("a kind the TIR names");
+        let w = i64::from(k.width);
+        let w0 = self.fload(I64, b, 0);
+        let data = self.fload(I64, b, TEXT_DATA_AT as i32);
+        let at = self.get(at);
+        let at = self.b.ins().iadd_imm_s(at, -1);
+        let view = self.b.create_block();
+        let read = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(data, view, &[], slow, &[]);
+        self.b.switch_to_block(view);
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let end = self.b.ins().ushr_imm_u(w0, 32);
+        let len = self.b.ins().isub(end, start);
+        // `at` from 0 and its last byte inside: `at < len` (which a
+        // negative `at` fails, unsigned) and `at + w <= len`.
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
+        let last = self.b.ins().iadd_imm_s(at, w);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, last, len);
+        let ok = self.b.ins().band(inside, fits);
+        self.b.ins().brif(ok, read, &[], slow, &[]);
+        self.b.switch_to_block(read);
+        let bytes = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let p = self.b.ins().iadd(bytes, start);
+        let p = self.b.ins().iadd(p, at);
+        let loose = MemFlagsData::new().with_notrap();
+        let ty = match k.width {
+            1 => I8,
+            2 => types::I16,
+            4 => types::I32,
+            _ => I64,
+        };
+        let mut x = self.b.ins().load(ty, loose, p, 0);
+        if k.big && k.width > 1 {
+            x = self.b.ins().bswap(x);
+        }
+        if k.width < 8 {
+            x = match k.signed {
+                true => self.b.ins().sextend(I64, x),
+                false => self.b.ins().uextend(I64, x),
+            };
+        } else if !k.signed {
+            // Above the largest integer: the kernel says so.
+            let read_ok = self.b.create_block();
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);
+            self.b.ins().brif(neg, slow, &[], read_ok, &[]);
+            self.b.switch_to_block(read_ok);
+        }
+        self.set(dst, x);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::IntAt(code), dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
     /// Whether loop `k` of [`Gen::roomy`] can run its copy whose `add`s
     /// check nothing: each of its lists held once, with room for the most
     /// items the loop can add to it. The loop goes on while its counter
@@ -4699,7 +4831,9 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
                     ..
                 }
             ),
-            Inst::Len { src, .. } => matches!(kind(src), Kind::Text | Kind::List { .. }),
+            Inst::Len { src, .. } => {
+                matches!(kind(src), Kind::Text | Kind::Bytes | Kind::List { .. })
+            }
             Inst::With { src, .. } => matches!(kind(src), Kind::Record { .. }),
             Inst::Kernel { f, .. } => matches!(
                 f,
@@ -4709,6 +4843,8 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
                     | KFn::IsNumeric
                     | KFn::IsMark
                     | KFn::CharacterCode
+                    | KFn::ByteAt
+                    | KFn::IntAt(_)
             ),
             _ => false,
         };

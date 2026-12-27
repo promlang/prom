@@ -536,6 +536,16 @@ pub fn literal(v: &Value) -> String {
         Value::Table(entries) if entries.is_empty() => "{}".into(),
         Value::Record(fields) => entries(fields.iter().map(|(k, v)| (&**k, v))),
         Value::Table(entries) => self::entries(entries.iter().map(|(k, v)| (k.as_str(), v))),
+        // No literal is bytes: the list of their numbers, as `as bytes`
+        // takes it.
+        Value::Bytes(b) => format!(
+            "[{}] as bytes",
+            b.as_slice()
+                .iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 

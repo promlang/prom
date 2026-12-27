@@ -7,8 +7,10 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+mod bytes;
 pub(crate) mod count;
 mod text;
+pub use bytes::{Bytes, hex_of};
 pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
@@ -43,6 +45,9 @@ pub enum Value {
     /// UTF-8), so `keys(t)` and the JSON form are always in the same order.
     /// Never holds `missing`.
     Table(Arc<Payload<Entries>>),
+    /// `bytes` (spec/system.md §5): its JSON form is the list of its
+    /// numbers, as `l as bytes` takes them.
+    Bytes(Bytes),
 }
 
 // A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
@@ -1337,6 +1342,7 @@ impl Value {
             Value::Record(_) => "record",
             Value::Choice(_) => "answer",
             Value::Table(_) => "table",
+            Value::Bytes(_) => "bytes",
         }
     }
 
@@ -1360,6 +1366,7 @@ impl Value {
                     .map(|(k, v)| (k.to_string(), v.to_json()))
                     .collect(),
             ),
+            Value::Bytes(b) => Json::Array(b.as_slice().iter().map(|&x| json!(x)).collect()),
         }
     }
 
@@ -1456,6 +1463,7 @@ impl PartialEq for Value {
             (List(a), List(b)) => a == b,
             (Record(a), Record(b)) => a == b,
             (Table(a), Table(b)) => a == b,
+            (Bytes(a), Bytes(b)) => a == b,
             _ => false,
         }
     }
@@ -1489,6 +1497,9 @@ pub enum Schema {
     Number,
     Integer,
     Bool,
+    /// `bytes` (spec/system.md §5): bytes as they are, or in JSON the list
+    /// of their numbers, each 0 to 255.
+    Bytes,
     List(Box<Schema>),
     /// `table of T`: a JSON object whose values all have the shape T.
     Table(Box<Schema>),
@@ -1732,6 +1743,9 @@ impl Schema {
             Schema::Number => json!({"type": "number"}),
             Schema::Integer => json!({"type": "integer"}),
             Schema::Bool => json!({"type": "boolean"}),
+            Schema::Bytes => {
+                json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}})
+            }
             Schema::List(inner) => json!({"type": "array", "items": inner.json_schema(defs)}),
             // Structured outputs only take `additionalProperties: false`, so
             // `prom check` never lets a table be (part of) an answer (E0257).
@@ -1958,6 +1972,9 @@ impl Schema {
             // finite into `missing`.
             (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
             (Schema::Any, Value::Num(n)) => n.is_finite(),
+            // Bytes (spec/system.md §5): an input `data as bytes` is given
+            // them as they are; they never reach the AI.
+            (Schema::Any, Value::Bytes(_)) => true,
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
             (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
             (Schema::Any, Value::Table(t)) => t.values_unordered().all(|i| self.fits(i)),
@@ -1966,6 +1983,7 @@ impl Schema {
             (Schema::Number, Value::Int(_)) => true,
             (Schema::Number, Value::Num(n)) => n.is_finite(),
             (Schema::Bool, Value::Bool(_)) => true,
+            (Schema::Bytes, Value::Bytes(_)) => true,
             (Schema::List(inner), Value::List(items)) => {
                 let key = inner.key();
                 items.iter().all(|i| inner.fits_keyed(key, i))
@@ -2010,6 +2028,7 @@ impl Schema {
             Schema::Integer => base(2),
             Schema::Number => base(3),
             Schema::Bool => base(4),
+            Schema::Bytes => base(5),
             Schema::Record { id, .. }
             | Schema::Again { id, .. }
             | Schema::Variant { id, .. }
@@ -2035,6 +2054,14 @@ impl Schema {
                 .map(Value::Int)
                 .unwrap_or_else(|| Value::Num(n.as_f64().unwrap_or(0.0)))),
             (Schema::Bool, Json::Bool(b)) => Ok(Value::Bool(*b)),
+            (Schema::Bytes, Json::Array(items)) => items
+                .iter()
+                .map(|i| match i.as_u64() {
+                    Some(n) if n <= 255 => Ok(n as u8),
+                    _ => Err(format!("expected bytes (numbers 0 to 255), got {i}")),
+                })
+                .collect::<Result<Vec<u8>, _>>()
+                .map(|b| Value::Bytes(Bytes::new(b))),
             (Schema::List(inner), Json::Array(items)) => items
                 .iter()
                 .map(|i| inner.read(i))
@@ -2123,6 +2150,7 @@ impl Schema {
             Schema::Number => "number".into(),
             Schema::Integer => "integer".into(),
             Schema::Bool => "yes/no".into(),
+            Schema::Bytes => "bytes".into(),
             Schema::List(i) => format!("list of {}", i.describe()),
             Schema::Table(i) => format!("table of {}", i.describe()),
             Schema::Choice { name: Some(n), .. } => n.clone(),
@@ -2341,6 +2369,25 @@ pub(crate) mod tests {
             ),
             _ => v.clone(),
         }
+    }
+
+    #[test]
+    fn bytes_are_given_as_their_numbers() {
+        let b = Value::Bytes(Bytes::new(vec![0, 104, 255]));
+        assert_eq!(Schema::Bytes.conform(&b), Ok(b.clone()));
+        assert_eq!(
+            Schema::Bytes.conform(&Value::from_json(&b.to_json())),
+            Ok(b)
+        );
+        assert_eq!(
+            Schema::Bytes.conform(&Value::from_json(&json!([1, 256]))),
+            Err("expected bytes (numbers 0 to 255), got 256".into())
+        );
+        assert_eq!(
+            Schema::Bytes.conform(&Value::text("ab")),
+            Err("expected bytes, got \"ab\"".into())
+        );
+        assert_eq!(Schema::Bytes.describe(), "bytes");
     }
 
     /// `conform` gives what reading the JSON form gives, the same kinds all

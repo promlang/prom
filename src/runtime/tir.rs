@@ -387,6 +387,42 @@ pub enum KFn {
     UnsignedText,
     /// `a as hex`.
     Hex,
+    /// `t as bytes` (spec/system.md §5.2): the same memory.
+    BytesOfText,
+    /// `l as bytes`, `l` a list of integers.
+    BytesOfList,
+    /// `b as text`: the text, or `missing` when the bytes are not UTF-8.
+    BytesText,
+    /// `b as hex`.
+    BytesHex,
+    /// `digest of b`: BLAKE3, 32 bytes.
+    Digest,
+    /// `byte i of b`, on (bytes, integer).
+    ByteAt,
+    /// `bytes a to b of data`, on (bytes, integer, integer).
+    BytesPart,
+    /// `a + b` on bytes.
+    BytesConcat,
+    /// `b starts with p`, `b ends with p`, `b contains p` on bytes.
+    BytesStartsWith,
+    BytesEndsWith,
+    BytesContains,
+    /// `position of p in b from i` on bytes, on (bytes, bytes, integer).
+    BytesPosition,
+    /// `<kind> at i of b` (spec/system.md §5.4; the kind's
+    /// `bytes::IntKind::code`), on (bytes, integer): an integer, or a
+    /// number for `float`.
+    IntAt(u32),
+    /// The bytes `add <kind> n to buf` adds, on an integer (a number for
+    /// `float`).
+    IntBytes(u32),
+    /// The byte `add byte n to buf` adds.
+    Byte,
+    /// `set <kind> at i of buf to n`, on (bytes, integer, integer or
+    /// number): the bytes with `n` written over; in place when the first
+    /// value is handed over (`Inst::Kernel` followed by its drop) and
+    /// held once.
+    SetIntAt(u32),
 }
 
 /// The operations on `dyn` values: today's runtime operations, with their
@@ -1074,6 +1110,63 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 None
             }
         }
+        // `bytes` (spec/system.md §5): a type of its own, interned when
+        // the program has a value of it.
+        _ => {
+            let bytes = find(Type::Bytes)?;
+            let num = || find(Type::Number);
+            let yes_no = || find(Type::YesNo);
+            let int_kind = |k: u32| crate::runtime::bytes::IntKind::of_code(k);
+            let fits = match f {
+                KFn::BytesOfText => n == 1 && is(0, text),
+                KFn::BytesOfList => n == 1 && list(0) == Some(int),
+                KFn::BytesHex => return (n == 1 && is(0, bytes)).then_some(text),
+                KFn::BytesText => {
+                    return (n == 1 && is(0, bytes)).then(|| find(Type::Optional(text)))?;
+                }
+                KFn::Digest => n == 1 && is(0, bytes),
+                KFn::ByteAt => return (n == 2 && is(0, bytes) && is(1, int)).then_some(int),
+                KFn::BytesPart => n == 3 && is(0, bytes) && is(1, int) && is(2, int),
+                KFn::BytesConcat => n == 2 && is(0, bytes) && is(1, bytes),
+                KFn::BytesStartsWith | KFn::BytesEndsWith | KFn::BytesContains => {
+                    return (n == 2 && is(0, bytes) && is(1, bytes)).then(yes_no)?;
+                }
+                KFn::BytesPosition => {
+                    return (n == 3 && is(0, bytes) && is(1, bytes) && is(2, int))
+                        .then(|| find(Type::Optional(int)))?;
+                }
+                KFn::IntAt(k) => {
+                    let k = int_kind(k)?;
+                    if n != 2 || !is(0, bytes) || !is(1, int) {
+                        return None;
+                    }
+                    return if k.float { num() } else { Some(int) };
+                }
+                KFn::IntBytes(k) => {
+                    let k = int_kind(k)?;
+                    n == 1
+                        && if k.float {
+                            Some(args[0]) == num()
+                        } else {
+                            is(0, int)
+                        }
+                }
+                KFn::Byte => n == 1 && is(0, int),
+                KFn::SetIntAt(k) => {
+                    let k = int_kind(k)?;
+                    n == 3
+                        && is(0, bytes)
+                        && is(1, int)
+                        && if k.float {
+                            Some(args[2]) == num()
+                        } else {
+                            is(2, int)
+                        }
+                }
+                _ => unreachable!("every other kernel function is above"),
+            };
+            fits.then_some(bytes)
+        }
     }
 }
 
@@ -1498,6 +1591,8 @@ impl Verifier<'_> {
                     (Konst::Num(_), Type::Number) => true,
                     (Konst::Bool(_), Type::YesNo) => true,
                     (Konst::Text(_), Type::Text) => true,
+                    // `empty bytes` (spec/system.md §5.2).
+                    (Konst::Text(t), Type::Bytes) => t.is_empty(),
                     (Konst::Missing, Type::Missing | Type::Optional(_)) => true,
                     (Konst::Nothing, Type::Nothing) => true,
                     (Konst::Option(o), Type::Choice { options, .. }) => {
@@ -1612,8 +1707,11 @@ impl Verifier<'_> {
             Inst::Len { dst, src } => {
                 self.is(dst, self.scalar(Type::Integer)?)?;
                 self.need(
-                    matches!(self.get(src)?, Type::List(_) | Type::Table(_) | Type::Text),
-                    "the length of a value that is not a list, table or text",
+                    matches!(
+                        self.get(src)?,
+                        Type::List(_) | Type::Table(_) | Type::Text | Type::Bytes
+                    ),
+                    "the length of a value that is not a list, table, text or bytes",
                 )
             }
             Inst::Kernel { f, dst, args } => {

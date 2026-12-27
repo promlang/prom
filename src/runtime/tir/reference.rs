@@ -538,7 +538,9 @@ impl<'t> Interp<'t> {
                             let b = (frame.at(tir, src) as *const *mut u8).read();
                             Layouts::table_len(b)
                         }
-                        Kind::Text => (*(frame.at(tir, src) as *const Text)).char_len(),
+                        Kind::Text | Kind::Bytes => {
+                            (*(frame.at(tir, src) as *const Text)).char_len()
+                        }
                         _ => panic!("a length"),
                     };
                     self.set_int(tir, frame, dst, n as i64);

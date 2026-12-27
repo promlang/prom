@@ -84,6 +84,7 @@ pub fn fingerprint(l: &Layouts, t: TypeId) -> u64 {
             Kind::Number => f.put(1),
             Kind::YesNo => f.put(2),
             Kind::Text => f.put(3),
+            Kind::Bytes => f.put(12),
             Kind::Unit => f.put(4),
             Kind::Dyn => f.put(5),
             Kind::Choice { options } => {
@@ -276,7 +277,8 @@ impl Enc<'_> {
             match &l.get(t).kind {
                 Kind::Integer | Kind::Number | Kind::YesNo | Kind::Unit => true,
                 Kind::Text => self.text(src, dst),
-                Kind::Dyn | Kind::Table { .. } => false,
+                // Not kept in images: nothing that is kept holds bytes.
+                Kind::Bytes | Kind::Dyn | Kind::Table { .. } => false,
                 Kind::Choice { .. } => {
                     let w = rd_ptr(src);
                     if w.is_null() {
@@ -622,7 +624,7 @@ impl Fix<'_> {
                 Kind::Integer | Kind::Unit => true,
                 Kind::Number | Kind::YesNo => *p <= 1,
                 Kind::Text => self.text(p),
-                Kind::Dyn | Kind::Table { .. } => false,
+                Kind::Bytes | Kind::Dyn | Kind::Table { .. } => false,
                 Kind::Choice { options } => {
                     let w = (p as *const u64).read();
                     if w & 1 == 1 {

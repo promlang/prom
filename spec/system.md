@@ -1,7 +1,8 @@
 # Prom: the system layer (design)
 
 Status: **design** (PROM-158, M12 T1); steps S1 and S2 (§3, §4) are built
-(PROM-159, [typed.md](typed.md) §6.75), the rest is not. It is the contract
+(PROM-159, [typed.md](typed.md) §6.75), and S3 (§5, PROM-163, typed.md
+§6.77); the rest is not. It is the contract
 for M12 (PROM-126): a low-level layer
 in prom good enough to write prom's own runtime, so that the last Rust
 (about 83,000 lines today, most of it the runtime and its two engines) can
@@ -347,6 +348,55 @@ shares them. The character index of a text is built lazily, as today, and
 bytes never build one. `add` grows the block in place when it is held once
 (the `push_str` path), and reads of fixed-width integers compile to a
 bounds check and a load (§16).
+
+*As built (S3)*, where the design left a choice or was changed
+(typed.md §6.77 has the rest):
+
+- **Names.** As in S1 and S2, the parser names each built-in by its
+  words: `"empty bytes"`, `"as bytes"`, `"digest of"`, `"byte of"` (the
+  position, then the bytes), `"bytes of"` (from, to, the bytes), and for
+  a kind the kind's words: `"unsigned 32 bit little endian at"` (a read),
+  `"set unsigned 32 bit little endian at"` (a write: `set <kind> at i of
+  buf to n` is `set buf to` a call of it on `i`, `buf` and `n`), and
+  `"unsigned 32 bit little endian"` and `"byte"` (the bytes `add <kind> n`
+  and `add byte n` append: `add` of a call). `<kind> n` and `byte n` are
+  not values anywhere else; `add unsigned 8 bit at 1 of b to l` adds the
+  integer read, as `at` follows the kind.
+- **E0404** is reported by the checker at the phrase, with the two orders
+  to write in its note.
+- **The representation.** The static type tells bytes from text, not a
+  flag of the block: a block made for bytes (by `l as bytes`, `add`,
+  `digest of`, ...) says each byte is one character, so that nothing that
+  counts characters ever looks into it, and engines never read bytes as a
+  Rust `str`. `t as bytes` is the text's own view (a count, no copy). `b
+  as text` checks the bytes once; it shares them when they are a whole
+  block that was made as text, or ASCII, and copies them otherwise. Up to
+  14 bytes are kept in place, as for text.
+- **`count of (t as bytes)`** is not folded: `t as bytes` shares the
+  text's memory (a count, no copy), then its length is read.
+- **Native code** inlines `count of b`, `byte i of b` and the reads of
+  integer kinds from bytes longer than 14 (a bounds check and a load; the
+  kernel for bytes kept in place). Float reads, writes and `add` go
+  through the kernel (§16.1 meant to inline writes and `add byte` too):
+  `add b to buf`, `add byte n to buf`, `add <kind> n to buf` and `set
+  <kind> at i of buf to n` hand `buf` to the kernel (the ownership pass
+  gives it, as it gives `add` its list), so it grows or is written over
+  in place when held once, on both engines; building 1,000,000 records
+  of 13 bytes with three `add`s each takes under 0.1 s (typed.md §6.77 has the
+  measurements).
+- **Out of range.** `byte i of b` fails as `item i of l` does, in its own
+  words (`there is no byte 4: there are 3 bytes, numbered from 1 to 3`).
+  A float read that is infinite or not a number stops the run, as prom
+  holds no such numbers; a `float 32 bit` write rounds to the nearest
+  32-bit float and stops the run when the number is too large for one.
+  `unsigned 64 bit` holds 0 to 9223372036854775807 when written as well.
+- **Elsewhere.** A value of type `bytes` is a list of its numbers in JSON
+  and in traces (`[104, 105] as bytes`); an input `data as bytes`, or a field
+  of type `bytes` in an input, takes the same list from outside (`prom run
+  --input`, `prom serve`: each number 0 to 255, else the run is refused
+  with `expected bytes`); tests cannot write bytes, as they give text or a
+  list of integers. A project that declares a type named `bytes` keeps
+  it. `n random bytes` comes with S5 (§9.5).
 
 Grammar:
 
@@ -1486,7 +1536,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 |---|---|---|
 | **S1** (built, PROM-159) | Character codes and positions (§3): `character code of`, `character codes of` (fused in `for each`), `position of ... in ...` | `utf8_size` in `selfhost/lsp.prom` becomes one comparison; UTF-16 positions in prom move `src/lsp/pos.rs` (118 lines) into `lsp.prom`; the lowering in prom (PROM-156 step 7) reads names by code |
 | **S2** (built, PROM-159) | Integers as bits (§4) | FNV-1a, `hash128` and the 4-lane checksum in prom (`cache/bytes.rs` `fnv`, `sum`; `cache/mod.rs` `hash128`), compared with Rust on every cache entry of the test corpus |
-| **S3** | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
+| **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
 | **S4** | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
 | **S5** | Files and folders (§8.1 to §8.4); `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** | The user store (§15) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |

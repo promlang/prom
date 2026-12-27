@@ -528,14 +528,14 @@ flow phrase_words, gives list of text:
     finish with "count", "sum", "length", "characters", "items", "lines", "keys", "first", "last", "character", "read", "position"
 
 flow phrases, gives list of text:
-    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n, character code of c, character codes of t", "read file path", "position of p in t, position of p in t from i"
+    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n, character code of c, character codes of t", "read file path", "position of p in t, position of p in t from i", "empty bytes", "byte i of b, bytes a to b of b", "digest of b"
 
 # Words offered anywhere (spec/core.md §9), reserved words left out.
 flow keywords, gives list of text:
     finish with "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for each", "finish", "finish with", "stop with", "test", "pretend", "expect steps:", "expect stop:", "expect result:", "knowledge", "and", "or", "not", "is", "yes", "no", "missing", "together", "repeat while", "run", "hand over to", "about", "answer is", "one of", "using", "with", "gives", "has", "list of", "table of", "remove", "optional"
 
 flow builtin_types, gives list of text:
-    finish with "text", "number", "integer", "yes/no"
+    finish with "text", "number", "integer", "yes/no", "bytes"
 
 # The flows of module `m`, then the other modules that have flows.
 flow with_flows w as workspace and m as integer and out as list of item, gives list of item:
@@ -971,6 +971,9 @@ flow dotted_hover w as workspace and f as file and o as occurrence, gives list o
             finish with ["built-in type `" + first of parts + "`"]
         set at to run type_named with w: w, m: m, parts: parts
         if module of at is 0:
+            # `bytes`, unless the project declares a type of that name.
+            if parts is ["bytes"]:
+                finish with ["built-in type `bytes`"]
             finish with none
         set d to run declaration with w: w, m: module of at, d: decl of at
         if d is record_type:
@@ -1885,6 +1888,17 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             set called to name of fn
         otherwise:
             finish with unknown
+        # Bytes (spec/system.md §5).
+        if called is one of "empty bytes", "as bytes", "digest of", "bytes of", "byte":
+            finish with run plain with kind: "bytes"
+        if called is "byte of":
+            finish with run plain with kind: "integer"
+        if called ends with " at" and (called starts with "signed " or called starts with "unsigned " or called starts with "float " or called starts with "set "):
+            if called starts with "set ":
+                finish with run plain with kind: "bytes"
+            if called starts with "float ":
+                finish with run plain with kind: "number"
+            finish with run plain with kind: "integer"
         if called is one of "count", "length", "div", "rem", "character code of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times":
             finish with run plain with kind: "integer"
         if called is "character codes of":

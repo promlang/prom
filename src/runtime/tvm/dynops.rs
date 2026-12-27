@@ -159,6 +159,18 @@ impl<'p> Runtime<'p, '_> {
                         Arc::make_mut(&mut items).push(v);
                         put(Value::List(items));
                     }
+                    // `add b to buf` (spec/system.md §5.4): in place when
+                    // `buf` is held once.
+                    Value::Bytes(b) => match &v {
+                        Value::Bytes(more) => put(Value::Bytes(b.concat_taken(more))),
+                        other => {
+                            return Err(Halt::Error(says::works_on(
+                                "add ... to",
+                                "bytes",
+                                other.kind(),
+                            )));
+                        }
+                    },
                     _ => return Err(Halt::Error(format!("`{}` is not a list", text(k)))),
                 }
             }
@@ -188,7 +200,8 @@ impl<'p> Runtime<'p, '_> {
                 let as_is = match (schema, &v) {
                     (Schema::Text, Value::Text(_))
                     | (Schema::Integer, Value::Int(_))
-                    | (Schema::Bool, Value::Bool(_)) => true,
+                    | (Schema::Bool, Value::Bool(_))
+                    | (Schema::Bytes, Value::Bytes(_)) => true,
                     (_, v) => key.is_some_and(|k| v.has_shape(k)),
                 };
                 if as_is {
@@ -231,9 +244,10 @@ impl<'p> Runtime<'p, '_> {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
                 Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Table(t) => Ok(Value::Int(t.len() as i64)),
+                Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
                 other => Err(Halt::Error(says::works_on(
                     "count",
-                    "a list, text or a table",
+                    "a list, text, bytes or a table",
                     other.kind(),
                 ))),
             },
@@ -304,7 +318,10 @@ impl<'p> Runtime<'p, '_> {
                 let y = int_ref(name, y)?;
                 div_rem(name, x, y)
             }
-            _ => text_builtin(name, TextFn::of(name), args),
+            _ => match crate::runtime::bytes::dyn_call(name, args) {
+                Some(r) => r.map_err(Halt::Error),
+                None => text_builtin(name, TextFn::of(name), args),
+            },
         }
     }
 }

@@ -15,6 +15,9 @@ path = "src/main.rs"
 serde_json = "1.0.154"
 toml = "0.9"
 unicode-normalization = "0.1.26"
+# `digest of b` (spec/system.md §5.2, §18 Q5): BLAKE3, the portable Rust
+# code only (no C, no assembly, no `std`).
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 
 # `prom lsp` (src/lsp/). Not built for the browser playground.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

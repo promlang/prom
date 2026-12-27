@@ -1570,6 +1570,25 @@ impl Flow {
     }
 
     #[inline(always)]
+    fn bytes<'f>(&self, fr: *mut u8, r: Reg) -> &'f crate::value::Bytes {
+        // SAFETY: a register of bytes, alive while the instruction runs.
+        unsafe { &*(self.at(fr, r) as *const crate::value::Bytes) }
+    }
+
+    /// A number register as a `Value` (whole or not).
+    #[inline(always)]
+    fn number_value(&self, fr: *mut u8, r: Reg) -> Value {
+        let p = self.at(fr, r);
+        // SAFETY: a number register: its tag, then an `i64` or an `f64`.
+        unsafe {
+            match *p {
+                crate::typed::layout::NUMBER_WHOLE => Value::Int((p.add(8) as *const i64).read()),
+                _ => Value::Num((p.add(8) as *const f64).read()),
+            }
+        }
+    }
+
+    #[inline(always)]
     fn value<'f>(&self, fr: *mut u8, r: Reg) -> &'f Value {
         // SAFETY: a `dyn` register, alive while the instruction runs.
         unsafe { &*(self.at(fr, r) as *const Value) }
@@ -4527,6 +4546,13 @@ impl<'p> Runtime<'p, '_> {
                     (Kind::Text, Value::Text(_)) => None,
                     (Kind::Text, other) => Some(says::needs_text(name, other.kind())),
                     (Kind::List { .. }, Value::List(_)) => None,
+                    // `for each n in b` on `dyn` bytes: each byte, an
+                    // integer (spec/system.md §5.3).
+                    (Kind::List { .. }, Value::Bytes(b)) if name == "for each" => {
+                        let items = b.as_slice().iter().map(|&x| Value::Int(i64::from(x)));
+                        let v = Value::list(items.collect());
+                        return self.t_adopt(prog, fl, fr, dst, &v);
+                    }
                     (Kind::List { .. }, other) => {
                         Some(says::works_on("for each", "a list", other.kind()))
                     }

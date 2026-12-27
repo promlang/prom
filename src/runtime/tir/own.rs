@@ -481,6 +481,19 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
             fx.reads.push((b, WHOLE));
             fx.def = Some((dst, Def::Made));
         }
+        // `add b to buf`, `set <kind> at i of buf to n` (spec/typed.md
+        // §6.77): `buf` given, as `add` gives its list, so that the bytes
+        // are changed in place when held once.
+        Inst::Kernel {
+            f: KFn::BytesConcat | KFn::SetIntAt(_),
+            dst,
+            args,
+        } => {
+            let mut a = list(args);
+            fx.gives.extend(a.next());
+            fx.reads.extend(a.map(|r| (r, WHOLE)));
+            fx.def = Some((dst, Def::Made));
+        }
         Inst::Kernel { dst, args, .. } => {
             fx.reads.extend(list(args).map(|r| (r, WHOLE)));
             fx.def = Some((dst, Def::Made));

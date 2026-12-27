@@ -146,6 +146,11 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `a shifted left by n`, `a shifted right by n`, `a rotated left by n`, `a rotated right by n` | the bits moved by 0 to 63 places (zeros brought in by shifts) |
 | `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b` | arithmetic modulo 2^64, never past the range |
 | `a as unsigned text`, `a as hex` | the 64 bits as an unsigned decimal, as 16 hex digits |
+| `empty bytes`, `t as bytes`, `[1, 2] as bytes` | bytes: no bytes, the UTF-8 of a text, a list of 0 to 255 |
+| `b as text`, `b as hex`, `digest of b` | the bytes as UTF-8 text or `missing`; as hex digits; their BLAKE3 hash (32 bytes) |
+| `count of b`, `byte i of b`, `bytes a to b of b`, `for each n in b` | how many bytes; byte `i` (from 1); a part; each byte |
+| `add b to buf`, `add byte 10 to buf`, `add unsigned 32 bit little endian n to buf` | bytes appended in place |
+| `unsigned 16 bit big endian at i of b`, `set signed 32 bit little endian at i of buf to n` | an integer of fixed width read, written over (the order is required past 8 bits) |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests

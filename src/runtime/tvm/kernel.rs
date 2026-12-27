@@ -9,6 +9,145 @@ use super::*;
 use crate::runtime::tir::KFn;
 
 impl<'p> Runtime<'p, '_> {
+    /// The kernel functions on `bytes` (spec/system.md §5), each by its
+    /// function of `runtime::bytes`. With `take`, the first value is
+    /// handed over (`KFn::BytesConcat` and `KFn::SetIntAt` whose first
+    /// value is dropped just after: `add b to buf`, `set <kind> at i of buf
+    /// to n`), so the bytes are changed in place when nothing else holds
+    /// them; it is taken only once nothing can fail, so that a failure
+    /// leaves it to be dropped as before.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn t_bytes_kernel(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        f: KFn,
+        dst: Reg,
+        a: &[Reg],
+    ) -> Result<(), Halt> {
+        use crate::runtime::bytes::{self as b, IntKind};
+        use crate::value::Bytes;
+        let out = fl.at(fr, dst);
+        let fail = |e: String| Err(Halt::Error(e));
+        // `add b to buf` (`BytesConcat`) and `set <kind> at i of buf to n`
+        // (`SetIntAt`) are given `buf` (ownership, `own::effects`): taken
+        // here, and changed in place when held once; dropped when they
+        // fail, as an instruction drops what it was given.
+        // SAFETY: given to the instruction: the flow drops it no more.
+        let first =
+            |fl: &Flow| -> Bytes { unsafe { std::ptr::read(fl.at(fr, a[0]) as *const Bytes) } };
+        // SAFETY (all below): the TIR is verified: each value is of the type
+        // `kernel_result` takes, and `dst` is room for what it gives.
+        unsafe {
+            match f {
+                KFn::BytesOfText => {
+                    std::ptr::write(out as *mut Bytes, Bytes::of_text(fl.text(fr, a[0])));
+                }
+                KFn::BytesOfList => {
+                    let l = block_of(fl.at(fr, a[0]));
+                    let n = list_len(l);
+                    let items = (0..n).map(|k| (l.add(24 + k * 8) as *const i64).read());
+                    match b::of_list(items) {
+                        Ok(x) => std::ptr::write(out as *mut Bytes, x),
+                        Err(e) => return fail(e),
+                    }
+                }
+                KFn::BytesText => {
+                    let v = match fl.bytes(fr, a[0]).to_text() {
+                        Some(t) => Value::Text(t),
+                        None => Value::Missing,
+                    };
+                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
+                }
+                KFn::BytesHex => {
+                    let h = crate::value::hex_of(fl.bytes(fr, a[0]).as_slice());
+                    std::ptr::write(out as *mut Text, Text::from(h));
+                }
+                KFn::Digest => {
+                    std::ptr::write(out as *mut Bytes, b::digest(fl.bytes(fr, a[0]).as_slice()));
+                }
+                KFn::ByteAt => match b::byte_at(fl.bytes(fr, a[0]).as_slice(), fl.int(fr, a[1])) {
+                    Ok(x) => fl.set_int(fr, dst, x),
+                    Err(e) => return fail(e),
+                },
+                KFn::BytesPart => {
+                    let x = b::part(fl.bytes(fr, a[0]), fl.int(fr, a[1]), fl.int(fr, a[2]));
+                    std::ptr::write(out as *mut Bytes, x);
+                }
+                KFn::BytesConcat => {
+                    let x = first(fl).concat_taken(fl.bytes(fr, a[1]));
+                    std::ptr::write(out as *mut Bytes, x);
+                }
+                KFn::BytesStartsWith | KFn::BytesEndsWith | KFn::BytesContains => {
+                    let (x, p) = (fl.bytes(fr, a[0]).as_slice(), fl.bytes(fr, a[1]).as_slice());
+                    let v = match f {
+                        KFn::BytesStartsWith => x.starts_with(p),
+                        KFn::BytesEndsWith => x.ends_with(p),
+                        _ => b::contains(x, p),
+                    };
+                    fl.set_bool(fr, dst, v);
+                }
+                KFn::BytesPosition => {
+                    let (p, x) = (fl.bytes(fr, a[0]).as_slice(), fl.bytes(fr, a[1]).as_slice());
+                    let v = match b::position(p, x, fl.int(fr, a[2])) {
+                        Some(at) => Value::Int(at),
+                        None => Value::Missing,
+                    };
+                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
+                }
+                KFn::IntAt(k) => {
+                    let k = IntKind::of_code(k).expect("a kind the TIR names");
+                    match k.read(fl.bytes(fr, a[0]).as_slice(), fl.int(fr, a[1])) {
+                        Ok(Value::Int(n)) => fl.set_int(fr, dst, n),
+                        Ok(Value::Num(x)) => {
+                            *out = crate::typed::layout::NUMBER_FRACTION;
+                            (out.add(8) as *mut f64).write(x);
+                        }
+                        Ok(other) => unreachable!("a number: {other:?}"),
+                        Err(e) => return fail(e),
+                    }
+                }
+                KFn::IntBytes(k) => {
+                    let k = IntKind::of_code(k).expect("a kind the TIR names");
+                    let n = match k.float {
+                        true => fl.number_value(fr, a[0]),
+                        false => Value::Int(fl.int(fr, a[0])),
+                    };
+                    match k.bytes_of(&n) {
+                        Ok(x) => std::ptr::write(out as *mut Bytes, x),
+                        Err(e) => return fail(e),
+                    }
+                }
+                KFn::Byte => match b::byte_bytes(fl.int(fr, a[0])) {
+                    Ok(x) => std::ptr::write(out as *mut Bytes, x),
+                    Err(e) => return fail(e),
+                },
+                KFn::SetIntAt(k) => {
+                    let k = IntKind::of_code(k).expect("a kind the TIR names");
+                    let n = match k.float {
+                        true => fl.number_value(fr, a[2]),
+                        false => Value::Int(fl.int(fr, a[2])),
+                    };
+                    let i = fl.int(fr, a[1]);
+                    let raw = match k.to_write(fl.bytes(fr, a[0]).as_slice(), i, &n) {
+                        Ok(raw) => raw,
+                        Err(e) => {
+                            drop(first(fl));
+                            return fail(e);
+                        }
+                    };
+                    let mut x = first(fl);
+                    k.write(&mut x, i, &raw);
+                    std::ptr::write(out as *mut Bytes, x);
+                }
+                _ => unreachable!("not a kernel function on bytes"),
+            }
+        }
+        let _ = prog;
+        Ok(())
+    }
+
     /// `dst = f(lists[args])`: the values are lent; what it gives is new.
     #[inline]
     pub(super) fn t_kernel(
@@ -40,6 +179,22 @@ impl<'p> Runtime<'p, '_> {
         // `kernel_result` takes, and `dst` is room for what it gives.
         unsafe {
             match f {
+                KFn::BytesOfText
+                | KFn::BytesOfList
+                | KFn::BytesText
+                | KFn::BytesHex
+                | KFn::Digest
+                | KFn::ByteAt
+                | KFn::BytesPart
+                | KFn::BytesConcat
+                | KFn::BytesStartsWith
+                | KFn::BytesEndsWith
+                | KFn::BytesContains
+                | KFn::BytesPosition
+                | KFn::IntAt(_)
+                | KFn::IntBytes(_)
+                | KFn::Byte
+                | KFn::SetIntAt(_) => return self.t_bytes_kernel(prog, fl, fr, f, dst, a),
                 KFn::Concat => {
                     let mut t = fl.text(fr, a[0]).clone();
                     t.push_str(fl.text(fr, a[1]).as_str());

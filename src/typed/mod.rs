@@ -215,6 +215,7 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
             name: None,
             options: options.iter().map(|o| (o.clone(), None)).collect(),
         },
+        Type::Bytes => Schema::Bytes,
         Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) | Type::Structural(_) => {
             return None;
         }

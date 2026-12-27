@@ -493,6 +493,17 @@ Notes:
   shifted left by n` calls `"shifted left by"`, `a as hex` calls `"as
   hex"`, and `position of p in t from i` calls `"position of"` with two or
   three arguments. The `name` node spans the phrase's first word.
+  Bytes (spec/system.md §5) follow the same rule: `empty bytes` calls
+  `"empty bytes"` with no arguments, `x as bytes` calls `"as bytes"`,
+  `digest of b` calls `"digest of"`, `byte i of b` calls `"byte of"` with
+  the position and the bytes, `bytes a to z of d` calls `"bytes of"` with
+  `a`, `z` and `d`, and `unsigned 32 bit little endian at i of b` calls
+  `"unsigned 32 bit little endian at"` with the position and the bytes.
+  `add byte n to buf` and `add signed 16 bit big endian n to buf` are an
+  `add` whose value is a call of `"byte"` or of the kind's words on `n`;
+  `set unsigned 16 bit big endian at i of buf to n` is a `set` of `buf`
+  whose value is a call of `"set unsigned 16 bit big endian at"` with `i`,
+  the name `buf` and `n`.
 - `is one of` takes values separated by commas, each at the `+`/`-` level.
   **Quirk:** inside another comma-separated list (the arguments of a call,
   `[...]`, `{...}`, the arguments of `run ... with`) the comma belongs to

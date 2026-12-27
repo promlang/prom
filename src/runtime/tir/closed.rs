@@ -142,6 +142,7 @@ impl Analysis<'_> {
                 | Type::Number
                 | Type::YesNo
                 | Type::Text
+                | Type::Bytes
                 | Type::Missing
                 | Type::Nothing => {}
             }
@@ -180,7 +181,10 @@ impl Analysis<'_> {
             | (Type::Optional(x), Type::Optional(y)) => self.widen(*x, *y, seen),
             (_, Type::Optional(y)) => self.widen(a, *y, seen),
             // No record inside: nothing to open.
-            (_, Type::Dyn | Type::Integer | Type::Number | Type::YesNo | Type::Text)
+            (
+                _,
+                Type::Dyn | Type::Integer | Type::Number | Type::YesNo | Type::Text | Type::Bytes,
+            )
             | (_, Type::Missing | Type::Nothing) => {}
             (Type::Choice { .. }, Type::Choice { .. })
                 if self.types.variant(a).is_none() && self.types.variant(b).is_none() => {}
