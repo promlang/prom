@@ -146,6 +146,7 @@ Every command that reads a program (`prom check`, `run`, `test`, `serve`, `repla
 - [`spec/serve.md`](spec/serve.md): `prom serve`, the flows of a project over HTTP
 - [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, and the lexing rules
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, and the parsing rules
+- [`spec/system.md`](spec/system.md): design of the system layer (bytes, files, processes, tasks and channels, sockets, `unsafe`, permissions, the build cache); not built yet
 - [`spec/diagnostics.md`](spec/diagnostics.md): the `prom check --json` diagnostics and project summary, the reference for checking another checker against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains
 - [`src/`](src/): the compiler and runtime, in Rust

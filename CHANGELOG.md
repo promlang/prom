@@ -6,6 +6,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- Design: [spec/system.md](spec/system.md) (PROM-158, M12 T1), the system
+  layer prom needs to write its own runtime: character codes, integers as
+  bits, `bytes`, failure as a value (`try`, `outcome`, `or stop`),
+  permissions in `prom.toml`, files and folders, the program's arguments,
+  environment and standard streams, child processes, handles, tasks,
+  channels and shared cells, sockets, `unsafe` blocks in listed modules, a
+  build cache shared per user and bounded, how each runs on both engines and
+  the playground, and a plan of PR-sized steps with the Rust each one lets us
+  delete. Nothing of it is built yet; no program changes.
+
 ### Changed
 
 - What `prom tokens` and `prom ast` print is written in prom (PROM-155,
