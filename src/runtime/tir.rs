@@ -49,7 +49,7 @@ pub use own::{OwnCounts, Signatures};
 pub use bridge::Bridge;
 
 use super::Runtime;
-use crate::ast::{BinOp, Decl, TypeRef};
+use crate::ast::{BinOp, Decl};
 use crate::project::Project;
 use crate::typed::{Kind, Layouts};
 use crate::types::{Type, TypeId, Types};
@@ -804,21 +804,34 @@ pub struct CallInfo {
     pub more: u32,
 }
 
-/// [`Inst::Ask`]: what the tree says of the question, and the values it
-/// is asked about (`dyn`).
+/// [`Inst::Ask`]: everything a run needs of the question, worked out
+/// from the tree when the flow is lowered, so that asking reads no tree
+/// (spec/typed.md §6.76), and the values it is asked about (`dyn`).
 #[derive(Clone, Debug)]
 pub struct AskInfo {
     pub name: String,
     pub prompt: String,
-    pub answer: TypeRef,
+    /// The shape of the answer, as the AI is told it and as the answer is
+    /// read ([`Runtime::schema`] of the type written after `as`).
+    pub answer: crate::value::Schema,
+    /// The model named with `using`.
     pub using: Option<String>,
-    /// The documents given with `with`.
-    pub with: Vec<crate::ast::QualName>,
+    /// The documents given with `with`, in order.
+    pub with: Box<[AskDoc]>,
     pub fallback: bool,
     /// The values asked about, by name: given (`about ...`), or the
     /// flow's inputs.
     pub about: Box<[(String, Reg)]>,
     pub given: bool,
+}
+
+/// A document given with `with` ([`AskInfo::with`]): its name as written,
+/// and the file it names, from the project's folder; `None` when it names
+/// none, which fails the question when it is asked.
+#[derive(Clone, Debug)]
+pub struct AskDoc {
+    pub name: String,
+    pub path: Option<String>,
 }
 
 /// A case of a [`Term::Switch`].

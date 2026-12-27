@@ -58,7 +58,8 @@ pub(crate) struct Flows {
 /// (`closed`, by [`TypeId`], as [`Layouts::closed`] gives them), and for
 /// each flow its TIR, the signature ownership gave it ([`Signatures`]) and
 /// whether its types may not hold. `None` for what is not kept: a program
-/// that asks (the questions name the trees of the project).
+/// that asks (the shapes of its answers, [`AskInfo::answer`], are not
+/// written).
 pub(crate) fn encode(
     types: &Types,
     closed: &[bool],
@@ -177,7 +178,7 @@ pub(crate) fn read_types(r: &mut Reader) -> Option<(Types, Vec<bool>)> {
 
 /// The bytes of `t`'s TIR alone, read back by [`decode_tir`]: for the
 /// program linked into prom (`tvm::linked`); `None` for what is not kept
-/// (questions name the trees of the project).
+/// (the shapes of the answers of questions are not written).
 pub(crate) fn encode_tir(t: &Tir) -> Option<Vec<u8>> {
     if !t.asks.is_empty() || !t.owned {
         return None;

@@ -8,7 +8,7 @@
 //! the checker's, and where the type an operation gives and the type a
 //! place holds differ, the conversion is explicit ([`L::coerce`]).
 
-use super::super::{Runtime, has_fallback, says};
+use super::super::{Runtime, says};
 use super::*;
 use crate::ast::*;
 use crate::types::FlowTypes;
@@ -1293,12 +1293,20 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 (about, false)
             }
         };
+        let with = a
+            .with
+            .iter()
+            .map(|q| AskDoc {
+                name: q.text(),
+                path: self.rt.document_path(self.m, q),
+            })
+            .collect();
         self.asks.push(AskInfo {
             name: a.name.name.clone(),
             prompt: a.prompt.clone(),
-            answer: a.answer.clone(),
+            answer: self.rt.schema(self.m, &a.answer),
             using: a.using.as_ref().map(|u| u.name.clone()),
-            with: a.with.clone(),
+            with,
             fallback: has_fallback(&a.name.name, rest),
             about: about.into(),
             given,
@@ -3260,4 +3268,16 @@ pub(super) fn term_regs_mut(t: &mut Term, f: &mut impl FnMut(&mut Reg)) {
         | Term::NoMatch { src } => f(src),
         Term::Jmp(_) | Term::Fail { .. } => {}
     }
+}
+
+/// Whether the first `when` on `name` after its question has `otherwise`.
+fn has_fallback(name: &str, rest: &[Stmt]) -> bool {
+    rest.iter()
+        .find_map(|s| match s {
+            Stmt::When(g) if g.subject.as_path().is_some_and(|p| p == [name]) => {
+                Some(g.otherwise.is_some())
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
 }

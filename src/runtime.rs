@@ -506,18 +506,6 @@ pub struct Runtime<'p, 'a> {
     tvm: tvm::Stack,
 }
 
-/// One `ask`, as the engines give it to [`Runtime::ask_with`].
-struct Question<'q> {
-    m: usize,
-    flow: &'q str,
-    name: &'q str,
-    prompt: &'q str,
-    answer: &'q TypeRef,
-    using: Option<&'q str>,
-    with: &'q [QualName],
-    fallback: bool,
-}
-
 impl<'p, 'a> Runtime<'p, 'a> {
     /// How deep flows may run each other in this run: [`MAX_DEPTH`], or in
     /// the browser playground the run's own limit (`max_depth`).
@@ -926,28 +914,38 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.schema_in(m, t, &mut vec![], shared)
     }
 
-    /// A document given with `with`: its name and its text.
-    pub fn document(&self, m: usize, q: &QualName) -> Result<(String, String), Halt> {
+    /// The file a document given with `with` names, from the project's
+    /// folder, for lowering ([`tir::AskDoc`]): `None` when it names none.
+    pub(crate) fn document_path(&self, m: usize, q: &QualName) -> Option<String> {
         let p = self.p;
         let local = |mm: usize, n: &str| {
             p.modules[mm].ast.decls.iter().find_map(|d| match d {
-                Decl::Knowledge(k) if k.name.name == n => Some(p.root.join(&k.path)),
+                Decl::Knowledge(k) if k.name.name == n => Some(k.path.clone()),
                 _ => None,
             })
         };
-        let path = match q.parts.as_slice() {
+        match q.parts.as_slice() {
             [n] => local(m, &n.name).or_else(|| {
                 let key = name_key(&n.name);
                 let hits: Vec<_> = p.knowledge.iter().filter(|k| k.key == key).collect();
-                (hits.len() == 1).then(|| p.root.join(&hits[0].rel))
+                (hits.len() == 1).then(|| hits[0].rel.clone())
             }),
             [module, n] => self.module(m, &module.name).and_then(|t| local(t, &n.name)),
             _ => None,
-        };
-        let path = path.ok_or_else(|| Halt::Error(format!("document `{}` not found", q.text())))?;
+        }
+    }
+
+    /// A document given with `with`: its name and its text.
+    fn document(&self, d: &tir::AskDoc) -> Result<(String, String), Halt> {
+        let p = self.p;
+        let path = d
+            .path
+            .as_ref()
+            .ok_or_else(|| Halt::Error(format!("document `{}` not found", d.name)))?;
+        let path = p.root.join(path);
         let text = read_text(p, &path)
             .map_err(|e| Halt::Error(format!("cannot read {}: {e}", path.display())))?;
-        Ok((q.text(), text))
+        Ok((d.name.clone(), text))
     }
 
     // ----- running -----
@@ -1046,34 +1044,41 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.typed_run(m, flow, inputs)
     }
 
-    /// Asks question `q` about `values` (worked out by the engine), and
-    /// keeps the answer in the path and the trace.
-    fn ask_with(&mut self, q: &Question, values: Vec<(String, Value)>) -> Result<Value, Halt> {
-        let m = q.m;
+    /// Asks question `q` of flow `flow` of module `m` about `values`
+    /// (worked out by the engine), and keeps the answer in the path and the
+    /// trace. Reads nothing of the tree: what the question needs was worked
+    /// out when the flow was lowered (spec/typed.md §6.76).
+    fn ask_with(
+        &mut self,
+        m: usize,
+        flow: &str,
+        q: &tir::AskInfo,
+        values: Vec<(String, Value)>,
+    ) -> Result<Value, Halt> {
         let key = StepKey {
             module: m,
-            flow: q.flow.to_string(),
-            step: q.name.to_string(),
+            flow: flow.to_string(),
+            step: q.name.clone(),
         };
         let mut documents = vec![];
-        for d in q.with {
-            documents.push(self.document(m, d)?);
+        for d in &q.with {
+            documents.push(self.document(d)?);
         }
-        let model_name = q.using.unwrap_or("default");
+        let model_name = q.using.as_deref().unwrap_or("default");
         let model = self
             .p
             .config
             .models
             .get(model_name)
             .ok_or_else(|| Halt::Error(format!("unknown model `{model_name}`")))?;
-        let schema = self.schema(m, q.answer);
+        let schema = &q.answer;
 
         #[cfg(not(target_arch = "wasm32"))]
         let started = Instant::now();
         let req = AskRequest {
             key: &key,
-            prompt: q.prompt,
-            schema: &schema,
+            prompt: &q.prompt,
+            schema,
             documents,
             values,
             model,
@@ -1088,7 +1093,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let asked = self.record.then(|| {
             let full = crate::provider::request(&req);
             Asked {
-                prompt: q.prompt.to_string(),
+                prompt: q.prompt.clone(),
                 documents: req.documents.iter().map(|(n, _)| n.clone()).collect(),
                 values: req.values.clone(),
                 request: serde_json::json!({
@@ -1626,16 +1631,4 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
             x / y
         }
     }))
-}
-
-/// Whether the first `when` on `name` after its question has `otherwise`.
-fn has_fallback(name: &str, rest: &[Stmt]) -> bool {
-    rest.iter()
-        .find_map(|s| match s {
-            Stmt::When(g) if g.subject.as_path().is_some_and(|p| p == [name]) => {
-                Some(g.otherwise.is_some())
-            }
-            _ => None,
-        })
-        .unwrap_or(false)
 }

@@ -13991,6 +13991,88 @@ module (`wasm-opt -Oz`): 2,250,970 → 2,273,603 bytes, gzip -9 892,834 →
 programs gained codes, not a version: a key names the build of prom, so no
 other build reads them.
 
+### 6.76. Asks run without the syntax tree (PROM-162)
+
+The third step of PROM-156 (removing the Rust syntax tree, `src/ast.rs`):
+a question is asked from what lowering worked out, never from the tree.
+
+**What an `ask` read of the tree.** `Inst::Ask` names an `AskInfo` of
+its flow's TIR. Before this change it held the question's name, prompt,
+model, whether a `when` with `otherwise` follows it (§5.4 of core.md),
+the values it is asked about, and two parts of the tree: the type
+written after `answer is` (a `TypeRef`) and the documents given with
+`with` (dotted names). Each time the question was asked,
+`Runtime::ask_with` turned the type into the shape of the answer
+(`Runtime::schema`, which looks the record and choice types up among the
+declarations of the project's trees) and each document name into its
+file (`Runtime::document`, which looks through the module's
+`knowledge` and `use` lines), and the typed VM found the flow's name in
+its declaration.
+
+**What `AskInfo` carries now.** Lowering works these out once, when it
+lowers the `ask`:
+
+- `answer`: the shape of the answer (`value::Schema`), the one the AI
+  is told (the request's `schema`), a pretended answer is read in, and
+  `--estimate` and traces show; made by `Runtime::schema` from the tree
+  at lowering, as `ask_with` made it before;
+- `with`: for each document, an `AskDoc`: its name as written (what the
+  request and the trace call it) and the file it names, relative to the
+  project's folder, or none when it names no `knowledge` line or file;
+- the flow's name comes from the TIR (`Tir::name`).
+
+At run time `ask_with` reads each document's file (a document that names
+none still fails the question when it is asked, with today's message,
+`document `x` not found`, and in the same order with the other checks:
+documents, then the model), finds the model in `prom.toml`, and builds
+the request from these. Nothing on the way from `Inst::Ask` to the
+provider, a pretended answer (`testing::Pretend`), the answer cache
+(`--reuse-answers`) or the trace reads the tree. `has_fallback` moved
+into lowering, the only code that calls it.
+
+A shape made once is shared by every time its question is asked, where
+each ask made one of its own before: an answer's values remember the
+shape they were checked against by its id (`value::Payload`), so an
+answer checked again against the same shape is found checked; no output
+changes. Lowering a flow makes the shapes of all of its questions, asked
+or not: once per process, as each flow is lowered once (a program that
+asks is lowered in every process: it is not kept, §6.12, as `Schema` is
+not written yet; writing it is what would let it be kept too).
+
+**Same output.** Main and this change, compared byte for byte (times and
+dates masked) on every `.prom` file of the repository and of the tags
+v0.9.0, v0.12.0 and v0.15.0, on `native` and `vm`, each also with
+`PROM_EVERY_FLOW_DYN=1`: `check`, `test --offline` of each file and each
+folder, `test` with a provider that answers what the tests do not
+pretend, `test --estimate`, and for every test a `run` of its flow with
+its inputs and its pretended answers given by that provider, the trace
+file it saves, `prom trace` and `prom replay` of it, and `run
+--estimate`: 18,588 commands over 595 files in 139 folders and 1,064
+tests, 2,468 traces among them; none differs.
+
+**Speed and size.** Main (2499fdd) and this change alternated at random,
+20 runs each after 3 not counted (p10 of wall time, ms), `native` / `vm`:
+`check selfhost` 32.7 → 32.3 / 32.7 → 32.1, `check examples/shop` 4.7 →
+4.9 / 4.8 → 4.8, `test examples --offline` 6.2 → 6.0 / 6.1 → 6.2, a test
+that asks 2,000 questions with a record answer and a document, all
+pretended, 38.2 → 37.3 / 37.7 → 37.0: within the noise, the many asks
+slightly faster (no shape made for each). `prom` for
+aarch64-apple-darwin, stripped: 10,772,544 → 10,755,928 bytes (−16,616).
+The browser playground's module (`wasm-opt -Oz`, as
+`playground/build.sh` makes it): 2,250,970 → 2,250,813 bytes, gzip -9
+892,834 → 892,800, brotli -q 11 685,205 → 685,677 (+472, how brotli
+packs the bytes moved; the module is 157 bytes smaller).
+
+**Next** (PROM-156, step 4): the run-time uses of the tree left are
+listed in the pull request of this change (PROM-162): finding a flow and
+its inputs to run (`Runtime::flow`, `Runtime::run` taking a
+`FlowDecl`), the shapes of the inputs a run is given (`typed::schema_of`,
+`Runtime::input_shapes`), deciding how each flow runs (`tvm::modes_of`),
+checking a kept program against the declarations
+(`keep::types_declared`), and the commands that pick a flow or a test
+(`prom run`, `prom test`, `prom replay`, `prom serve`, `prom build`). They
+move to lowered declarations (`Decls`) instead of the `File` tree.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

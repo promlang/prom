@@ -4401,20 +4401,7 @@ impl<'p> Runtime<'p, '_> {
                         .iter()
                         .map(|(n, r)| (n.clone(), fl.value(fr, *r).clone()))
                         .collect();
-                    let Decl::Flow(flow) = &self.p.modules[tir.module].ast.decls[tir.decl] else {
-                        unreachable!("the TIR of a flow")
-                    };
-                    let q = Question {
-                        m: tir.module,
-                        flow: &flow.name.name,
-                        name: &a.name,
-                        prompt: &a.prompt,
-                        answer: &a.answer,
-                        using: a.using.as_deref(),
-                        with: &a.with,
-                        fallback: a.fallback,
-                    };
-                    let v = self.ask_with(&q, values)?;
+                    let v = self.ask_with(tir.module, &tir.name, a, values)?;
                     std::ptr::write(fl.at(fr, dst) as *mut Value, v);
                 }
                 Inst::Together { t } => return self.t_together(prog, fl, fr, t),
