@@ -1,0 +1,18 @@
+# expect: E0250 E0253
+# Character codes, positions and the integers as bits (spec/system.md §3
+# and §4) check the type of each value they get. Their names are the words
+# of their phrases, which no old call can write: `character_code(t)` is a
+# flow prom does not know.
+flow bits t as text and n as integer, gives integer:
+    set a to t bit and 1
+    set b to character code of n
+    set c to position of n in t
+    set d to position of "a" in t from "b"
+    set e to n shifted left by "x"
+    set f to bit not t
+    set g to t as hex
+    set h to t as unsigned text
+    set i to character codes of n
+    set j to n wrapping times 2.5
+    set k to character_code(t)
+    finish with n

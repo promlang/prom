@@ -1,0 +1,220 @@
+# Character codes and positions (spec/system.md §3, spec/core.md §5.10):
+# `character code of`, `character codes of` (kept as a list, and stepped
+# through in `for each` without one), and `position of ... in ...`, on
+# ASCII and other texts, at their edges: the character numbered 0, the
+# largest code point, texts that are empty or not one character (which
+# stop the run, on purpose here: `tests/engines.rs` checks that every
+# engine fails them alike, message included).
+
+flow code t as text, gives integer:
+    finish with character code of t
+
+flow codes t as text, gives list of integer:
+    finish with character codes of t
+
+# The codes stepped through without their list, then kept: the same.
+flow stepped t as text, gives list of integer:
+    set out to an empty list
+    for each c in character codes of t:
+        add c to out
+    set kept to character codes of t
+    if kept is not out:
+        stop with "the list and the steps differ"
+    finish with out
+
+# Each code back to its character, and the text made again.
+flow round_trip t as text, gives text:
+    set out to ""
+    for each c in character codes of t:
+        set out to out + character of c
+    finish with out
+
+# How many bytes of UTF-8 a text takes, as spec/system.md §3 writes it.
+flow utf8_size t as text, gives integer:
+    set size to 0
+    for each code in character codes of t:
+        if code is less than 128:
+            set size to size + 1
+        else if code is less than 2048:
+            set size to size + 2
+        else if code is less than 65536:
+            set size to size + 3
+        else:
+            set size to size + 4
+    finish with size
+
+# The UTF-16 length of a text, which LSP positions count in.
+flow utf16_size t as text, gives integer:
+    set size to 0
+    for each code in character codes of t:
+        set size to size + 1
+        if code is at least 65536:
+            set size to size + 1
+    finish with size
+
+flow zero, gives integer:
+    finish with character code of character of 0
+
+flow largest, gives integer:
+    finish with character code of character of 1114111
+
+flow found p as text and t as text, gives integer:
+    set at to position of p in t
+    finish with at otherwise 0
+
+flow found_from p as text and t as text and i as integer, gives integer:
+    set at to position of p in t from i
+    finish with at otherwise 0
+
+# Every place `p` starts in `t`, looking on after each.
+flow all_places p as text and t as text, gives list of integer:
+    set out to an empty list
+    set at to position of p in t
+    repeat while at is not missing:
+        set k to at otherwise 0
+        add k to out
+        set at to position of p in t from k + 1
+    finish with out
+
+place has:
+    position: integer
+    name: text
+
+# Without `in` after it, `position of` is still a field.
+flow field_named_position p as place, gives integer:
+    finish with position of p + (position of "b" in name of p otherwise 0)
+
+test "code of a letter" for code:
+    t: "A"
+    expect result: 65
+
+test "code of a letter with a stroke" for code:
+    t: "đ"
+    expect result: 273
+
+test "code of an emoji" for code:
+    t: "😀"
+    expect result: 128512
+
+test "code of an empty text (fails on purpose)" for code:
+    t: ""
+    expect result: 0
+
+test "code of two characters (fails on purpose)" for code:
+    t: "ab"
+    expect result: 0
+
+test "code of an accent written apart (fails on purpose)" for code:
+    t: "é"
+    expect result: 0
+
+test "codes of a text" for codes:
+    t: "hé😀"
+    expect result: 104, 233 and 128512
+
+test "codes of an empty text" for codes:
+    t: ""
+    expect result: an empty list
+
+test "codes stepped through" for stepped:
+    t: "chào thế giới"
+    expect result: 99, 104, 224, 111, 32, 116, 104, 7871, 32, 103, 105, 7899 and 105
+
+test "codes stepped through an empty text" for stepped:
+    t: ""
+    expect result: an empty list
+
+test "codes back to the text" for round_trip:
+    t: "naïve 名前 😀\ttab"
+    expect result: "naïve 名前 😀\ttab"
+
+test "utf-8 size" for utf8_size:
+    t: "aé名😀"
+    expect result: 10
+
+test "utf-16 size" for utf16_size:
+    t: "aé名😀"
+    expect result: 5
+
+test "the character numbered 0" for zero:
+    expect result: 0
+
+test "the largest code point" for largest:
+    expect result: 1114111
+
+test "position at the start" for found:
+    p: "ab"
+    t: "abcab"
+    expect result: 1
+
+test "position further on" for found:
+    p: "ca"
+    t: "abcab"
+    expect result: 3
+
+test "position not there" for found:
+    p: "x"
+    t: "abcab"
+    expect result: 0
+
+test "position of an empty text" for found:
+    p: ""
+    t: "abc"
+    expect result: 1
+
+test "position in an empty text" for found:
+    p: "a"
+    t: ""
+    expect result: 0
+
+test "position counted in characters" for found:
+    p: "giới"
+    t: "chào thế giới"
+    expect result: 10
+
+test "position from a character" for found_from:
+    p: "ab"
+    t: "abcab"
+    i: 2
+    expect result: 4
+
+test "position from before the start" for found_from:
+    p: "a"
+    t: "abc"
+    i: -5
+    expect result: 1
+
+test "position from past the end" for found_from:
+    p: "a"
+    t: "abc"
+    i: 9
+    expect result: 0
+
+test "an empty text found just past the end" for found_from:
+    p: ""
+    t: "abc"
+    i: 4
+    expect result: 4
+
+test "an empty text not found further" for found_from:
+    p: ""
+    t: "abc"
+    i: 5
+    expect result: 0
+
+test "position from a character, not ASCII" for found_from:
+    p: "ế"
+    t: "thế thế"
+    i: 4
+    expect result: 7
+
+test "every place" for all_places:
+    p: "aa"
+    t: "aaaa"
+    expect result: 1, 2 and 3
+
+test "a field named position" for field_named_position:
+    p:
+        position: 40
+        name: "abc"
+    expect result: 42

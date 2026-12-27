@@ -24,6 +24,16 @@ pub(super) enum TextFn {
     Normalize,
     Decompose,
     CharacterOf,
+    /// Character codes and positions (spec/system.md §3).
+    CharacterCode,
+    CharacterCodes,
+    Position,
+    /// Integers as bits (spec/system.md §4): `bit and`, `shifted left by`,
+    /// `wrapping plus`, ...; `bit not`; `as unsigned text`; `as hex`.
+    Bits(super::tir::IntOp),
+    BitNot,
+    UnsignedText,
+    Hex,
     Unknown,
 }
 
@@ -50,7 +60,16 @@ impl TextFn {
             "normalize" => TextFn::Normalize,
             "decompose" => TextFn::Decompose,
             "character_of" => TextFn::CharacterOf,
-            _ => TextFn::Unknown,
+            "character code of" => TextFn::CharacterCode,
+            "character codes of" => TextFn::CharacterCodes,
+            "position of" => TextFn::Position,
+            "bit not" => TextFn::BitNot,
+            "as unsigned text" => TextFn::UnsignedText,
+            "as hex" => TextFn::Hex,
+            _ => match super::tir::IntOp::of_bits(name) {
+                Some(op) => TextFn::Bits(op),
+                None => TextFn::Unknown,
+            },
         }
     }
 }

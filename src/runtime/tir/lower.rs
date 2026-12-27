@@ -809,16 +809,23 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 self.forget_set_in(body);
                 if let ExprKind::Call(callee, args) = &iter.kind
                     && let ExprKind::Var(f) = &callee.kind
-                    && f.as_str() == "characters"
+                    && matches!(f.as_str(), "characters" | "character codes of")
                     && let [t] = args.as_slice()
                 {
-                    // `for each c in characters(t)`: the characters of the
-                    // text one at a time, without their list.
+                    // `for each c in characters(t)` (or `character codes of
+                    // t`): the characters of the text one at a time,
+                    // without their list.
+                    let codes = f.as_str() != "characters";
                     let r = self.expr(t);
                     if let Type::Text = self.tyof(r) {
-                        self.for_each_character(var, r, body);
+                        self.for_each_character(var, r, body, codes);
                     } else {
-                        let r = self.kernel_or_dyn("characters", KFn::Characters, vec![r]);
+                        let k = if codes {
+                            KFn::CharacterCodes
+                        } else {
+                            KFn::Characters
+                        };
+                        let r = self.kernel_or_dyn(f.as_str(), k, vec![r]);
                         self.for_each_item(var, r, body);
                     }
                 } else {
@@ -1051,10 +1058,26 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     /// `part(t, k, k)` gives it, `k` from 1 to its length, so that the list
     /// of them is never made (spec/typed.md §6.21). The same characters, in
     /// the same order, as the items of that list.
-    fn for_each_character(&mut self, var: &'p crate::ast::Ident, t: Reg, body: &'p [Stmt]) {
+    /// With `codes`, the item is the number of each character (`for each
+    /// code in character codes of t`, spec/system.md §3), from that
+    /// character.
+    fn for_each_character(
+        &mut self,
+        var: &'p crate::ast::Ident,
+        t: Reg,
+        body: &'p [Stmt],
+        codes: bool,
+    ) {
         // The text as it is now: the body may set the variable.
         let t = self.snapshot(t);
-        let item = self.reg(self.b.text, Role::Item, Some(&var.name));
+        let item = match codes {
+            false => self.reg(self.b.text, Role::Item, Some(&var.name)),
+            true => self.reg(self.b.int, Role::Item, Some(&var.name)),
+        };
+        let c = match codes {
+            false => item,
+            true => self.temp(self.b.text),
+        };
         let n = self.temp(self.b.int);
         self.emit(Inst::Len { dst: n, src: t });
         let at = self.konst(Konst::Int(0), self.b.int);
@@ -1085,9 +1108,17 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         let args = self.list(vec![t, at, at]);
         self.emit(Inst::Kernel {
             f: KFn::PartText,
-            dst: item,
+            dst: c,
             args,
         });
+        if codes {
+            let args = self.list(vec![c]);
+            self.emit(Inst::Kernel {
+                f: KFn::CharacterCode,
+                dst: item,
+                args,
+            });
+        }
         self.loops.push((&var.name, item));
         self.block(body);
         self.loops.pop();
@@ -2514,6 +2545,46 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 }
                 return self.dyn_builtin(fname, vec![a, b], R_BUILTIN);
             }
+            // The integers as bits (spec/system.md §4): on two integers,
+            // one instruction each.
+            (name, [x, y]) if IntOp::of_bits(name).is_some() => {
+                let op = IntOp::of_bits(name).expect("a bit operation");
+                let what = self.text(fname);
+                let a = self.expr(x);
+                let a = self.need_int(a, what);
+                let b = self.expr(y);
+                let b = self.need_int(b, what);
+                if self.ty(a) == self.b.int && self.ty(b) == self.b.int {
+                    let dst = self.temp(self.b.int);
+                    self.emit(Inst::Int { op, dst, a, b });
+                    return dst;
+                }
+                return self.dyn_builtin(fname, vec![a, b], R_BUILTIN);
+            }
+            // `bit not a`: `a bit xor -1`.
+            ("bit not", [x]) => {
+                let what = self.text(fname);
+                let a = self.expr(x);
+                let a = self.need_int(a, what);
+                if self.ty(a) == self.b.int {
+                    let ones = self.konst(Konst::Int(-1), self.b.int);
+                    let dst = self.temp(self.b.int);
+                    self.emit(Inst::Int {
+                        op: IntOp::Xor,
+                        dst,
+                        a,
+                        b: ones,
+                    });
+                    return dst;
+                }
+                return self.dyn_builtin(fname, vec![a], R_BUILTIN);
+            }
+            // `position of p in t`: looking from character 1.
+            ("position of", [p, t]) => {
+                let (p, t) = (self.expr(p), self.expr(t));
+                let one = self.konst(Konst::Int(1), self.b.int);
+                return self.kernel_or_dyn(fname, KFn::Position, vec![p, t, one]);
+            }
             ("count", [x]) | ("length", [x]) => {
                 let a = self.expr(x);
                 let ok = match self.tyof(a) {
@@ -2596,6 +2667,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ("normalize", 1) => KFn::Normalize,
             ("decompose", 1) => KFn::Decompose,
             ("character_of", 1) => KFn::CharacterOf,
+            ("character code of", 1) => KFn::CharacterCode,
+            ("character codes of", 1) => KFn::CharacterCodes,
+            ("position of", 3) => KFn::Position,
+            ("as unsigned text", 1) => KFn::UnsignedText,
+            ("as hex", 1) => KFn::Hex,
             _ => {
                 let regs: Vec<Reg> = args.iter().map(|a| self.expr(a)).collect();
                 return self.dyn_builtin(fname, regs, R_BUILTIN);

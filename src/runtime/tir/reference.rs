@@ -488,6 +488,7 @@ impl<'t> Interp<'t> {
                         IntOp::Mul => x.checked_mul(y),
                         IntOp::Div => (y != 0).then(|| x.div_euclid(y)),
                         IntOp::Rem => (y != 0).then(|| x.rem_euclid(y)),
+                        op => op.bits(x, y),
                     };
                     match v {
                         Some(v) => self.set_int(tir, frame, dst, v),

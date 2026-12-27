@@ -127,6 +127,8 @@ Some problems can only be seen while a flow runs: a number that is 0, a list tha
 | `item i of l` (or `l[i]`) with no item `i` | `there is no item 4: the list has 3 items, numbered from 1 to 3` (or `the list has 1 item`, `the list is empty`) |
 | `t split by ""` | `` `split by`: the separator is empty text (""); to cut text into single characters, use `characters of t` `` |
 | `character of n` where `n` is no character's number | `` `character of`: 1114112 is not the number of any Unicode character `` |
+| `character code of c` where `c` is not one character | `` `character code of` needs one character, but the text has 2 `` (or `` ... but the text is empty ``) |
+| `a shifted left by n`, `shifted right`, `rotated left`, `rotated right` with `n` outside 0 to 63 | `` `a shifted left by n`: can't move the bits by 64 (the number after `by` must be 0 to 63) `` |
 | `read file p` refused or failed | `` `read file "notes.txt"`: no such file in the project ``, also `the path is empty`, `the path must be relative to the project root, not absolute`, ``the path must stay inside the project (no `..`)``, `the path leads outside the project`, `the file is not text in UTF-8`, `can't read it: ...` |
 | A field of a value that is missing | `` can't read the field `total`: the value is missing; check it with `is not missing` first `` |
 | A field of an option of a choice with fields, on a value of another option | `` can't read the field `name`: the value is not `question` `` |

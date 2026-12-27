@@ -130,6 +130,8 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `t normalized` | `t` in Unicode NFC, the form names are compared in |
 | `t decomposed` | `t` in Unicode NFD: each accented letter as its letter and its accents |
 | `character of 13` | the character with that Unicode number |
+| `character code of c`, `character codes of t` | the Unicode number of one character (65 for `"A"`), of each character of a text |
+| `position of p in t`, `position of p in t from i` | where `p` first starts in `t`, from 1, or `missing` |
 | `item i of list` | item number `i`, counted from 1 (`list[i]` also works); a field or phrase as the number goes in parentheses: `item (count of l) of l` |
 | `first of list`, `last of list` | the first or last item |
 | `items a to b of list` | items `a` to `b`, like `characters a to b of t` on text |
@@ -140,6 +142,10 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `prices["apple"] otherwise 0` | the value, or the default when it is `missing`; not optional |
 | `list sorted`, `orders sorted by total` | ascending and stable: text by Unicode code point, numbers by value; records by a field |
 | `a div b`, `a mod b` | integer division rounded down, and what is left: `-7 div 2` is -4, `-7 mod 2` is 1 |
+| `a bit and b`, `a bit or b`, `a bit xor b`, `bit not a` | the 64 bits of integers, combined or flipped |
+| `a shifted left by n`, `a shifted right by n`, `a rotated left by n`, `a rotated right by n` | the bits moved by 0 to 63 places (zeros brought in by shifts) |
+| `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b` | arithmetic modulo 2^64, never past the range |
+| `a as unsigned text`, `a as hex` | the 64 bits as an unsigned decimal, as 16 hex digits |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests

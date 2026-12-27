@@ -380,7 +380,15 @@ pub(super) fn may_fail(i: &Inst) -> bool {
         Inst::Narrow { .. }
             | Inst::FromDyn { .. }
             | Inst::Int {
-                op: IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Div | IntOp::Rem,
+                op: IntOp::Add
+                    | IntOp::Sub
+                    | IntOp::Mul
+                    | IntOp::Div
+                    | IntOp::Rem
+                    | IntOp::Shl
+                    | IntOp::Shr
+                    | IntOp::Rotl
+                    | IntOp::Rotr,
                 ..
             }
             | Inst::Num { .. }

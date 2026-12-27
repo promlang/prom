@@ -1,0 +1,155 @@
+# Integers as bits (spec/system.md §4, spec/core.md §5.15): `bit and`, `bit
+# or`, `bit xor`, `bit not`, shifts and rotations, wrapping arithmetic, and
+# `as unsigned text` and `as hex`, at the edges of the 64 bits. A shift or
+# rotation by a number outside 0 to 63 stops the run (on purpose here:
+# `tests/engines.rs` checks that every engine fails them alike, message
+# included).
+
+flow logic a as integer and b as integer, gives list of integer:
+    finish with a bit and b, a bit or b, a bit xor b, bit not a, bit not bit not a
+
+flow shifts a as integer and n as integer, gives list of text:
+    finish with (a shifted left by n) as hex, (a shifted right by n) as hex, (a rotated left by n) as hex, (a rotated right by n) as hex
+
+# By constants, which native code takes as they are.
+flow shifts_by_constants a as integer, gives list of text:
+    finish with (a shifted left by 0) as hex, (a shifted left by 63) as hex, (a shifted right by 63) as hex, (a rotated left by 1) as hex, (a rotated right by 1) as hex, (a shifted right by 4) as hex
+
+flow shift_left a as integer and n as integer, gives integer:
+    finish with a shifted left by n
+
+flow shift_right a as integer and n as integer, gives integer:
+    finish with a shifted right by n
+
+flow rotate_left a as integer and n as integer, gives integer:
+    finish with a rotated left by n
+
+flow by_64, gives integer:
+    finish with 1 shifted left by 64
+
+flow wrapping a as integer and b as integer, gives list of text:
+    finish with a wrapping plus b as text, a wrapping minus b as text, a wrapping times b as text
+
+flow least, gives integer:
+    finish with -9223372036854775807 - 1
+
+flow wrapping_least b as integer, gives list of text:
+    set a to run least
+    finish with a wrapping plus b as text, a wrapping minus b as text, a wrapping times b as text
+
+flow shown_least, gives list of text:
+    set a to run least
+    finish with a as unsigned text, a as hex, (a bit and 255) as hex
+
+flow shown a as integer, gives list of text:
+    finish with a as unsigned text, a as hex, (a bit and 255) as hex
+
+# Phrases at the level of `div`: tighter than `+`, looser than `-a`.
+flow levels a as integer, gives list of integer:
+    finish with a bit and 6 + 1, -a bit and 7, a shifted left by 1 + 1, bit not a + 1, a wrapping plus 1 div 2
+
+# FNV-1a 64 over the codes of a text (src/cache/bytes.rs `fnv` on bytes):
+# the same as on its bytes when the text is ASCII.
+flow fnv t as text, gives text:
+    set h to -3750763034362895579          # 0xcbf29ce484222325
+    for each c in character codes of t:
+        set h to h bit xor c
+        set h to h wrapping times 1099511628211
+    finish with h as hex
+
+test "and, or, xor, not" for logic:
+    a: 12
+    b: 10
+    expect result: 8, 14, 6, -13 and 12
+
+test "and, or, xor, not of negative numbers" for logic:
+    a: -1
+    b: -9223372036854775807
+    expect result: -9223372036854775807, -1, 9223372036854775806, 0 and -1
+
+test "shifts by 4" for shifts:
+    a: -16
+    n: 4
+    expect result: "ffffffffffffff00", "0fffffffffffffff", "ffffffffffffff0f" and "0fffffffffffffff"
+
+test "shifts by 0" for shifts:
+    a: 12345
+    n: 0
+    expect result: "0000000000003039", "0000000000003039", "0000000000003039" and "0000000000003039"
+
+test "shifts by 63" for shifts:
+    a: 3
+    n: 63
+    expect result: "8000000000000000", "0000000000000000", "8000000000000001" and "0000000000000006"
+
+test "shifts by constants" for shifts_by_constants:
+    a: -9223372036854775807
+    expect result: "8000000000000001", "8000000000000000", "0000000000000001", "0000000000000003", "c000000000000000" and "0800000000000000"
+
+test "a shift left by 64 (fails on purpose)" for shift_left:
+    a: 1
+    n: 64
+    expect result: 0
+
+test "a shift right by -1 (fails on purpose)" for shift_right:
+    a: 1
+    n: -1
+    expect result: 0
+
+test "a rotation by -9223372036854775807 (fails on purpose)" for rotate_left:
+    a: 1
+    n: -9223372036854775807
+    expect result: 0
+
+test "a shift by the constant 64 (fails on purpose)" for by_64:
+    expect result: 0
+
+test "wrapping past the largest" for wrapping:
+    a: 9223372036854775807
+    b: 1
+    expect result: "-9223372036854775808", "9223372036854775806" and "9223372036854775807"
+
+test "wrapping past the least" for wrapping_least:
+    b: 2
+    expect result: "-9223372036854775806", "9223372036854775806" and "0"
+
+test "wrapping in range" for wrapping:
+    a: 1000
+    b: -3
+    expect result: "997", "1003" and "-3000"
+
+test "wrapping times past the largest" for wrapping:
+    a: 4294967296
+    b: 4294967297
+    expect result: "8589934593", "-1" and "4294967296"
+
+test "minus one shown" for shown:
+    a: -1
+    expect result: "18446744073709551615", "ffffffffffffffff" and "00000000000000ff"
+
+test "zero shown" for shown:
+    a: 0
+    expect result: "0", "0000000000000000" and "0000000000000000"
+
+test "the least integer shown" for shown_least:
+    expect result: "9223372036854775808", "8000000000000000" and "0000000000000000"
+
+test "a number shown" for shown:
+    a: 3735928559
+    expect result: "3735928559", "00000000deadbeef" and "00000000000000ef"
+
+test "levels" for levels:
+    a: 5
+    expect result: 5, 3, 11, -5 and 3
+
+test "fnv of nothing" for fnv:
+    t: ""
+    expect result: "cbf29ce484222325"
+
+test "fnv of a" for fnv:
+    t: "a"
+    expect result: "af63dc4c8601ec8c"
+
+test "fnv of foobar" for fnv:
+    t: "foobar"
+    expect result: "85944171f73967e8"

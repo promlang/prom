@@ -1306,6 +1306,11 @@ pub(crate) fn kfn_code(f: KFn) -> (u8, u32) {
         KFn::Decompose => (28, 0),
         KFn::CharacterOf => (29, 0),
         KFn::ListHas => (30, 0),
+        KFn::CharacterCode => (31, 0),
+        KFn::CharacterCodes => (32, 0),
+        KFn::Position => (33, 0),
+        KFn::UnsignedText => (34, 0),
+        KFn::Hex => (35, 0),
     }
 }
 
@@ -1349,6 +1354,11 @@ pub(crate) fn kfn_of(k: u8, n: u32) -> Option<KFn> {
         28 => KFn::Decompose,
         29 => KFn::CharacterOf,
         30 => KFn::ListHas,
+        31 => KFn::CharacterCode,
+        32 => KFn::CharacterCodes,
+        33 => KFn::Position,
+        34 => KFn::UnsignedText,
+        35 => KFn::Hex,
         _ => return None,
     })
 }
@@ -1478,6 +1488,16 @@ fn inst(w: &mut Writer, i: &Inst) {
                 IntOp::Div => 3,
                 IntOp::Rem => 4,
                 IntOp::Step => 5,
+                IntOp::And => 6,
+                IntOp::Or => 7,
+                IntOp::Xor => 8,
+                IntOp::Shl => 9,
+                IntOp::Shr => 10,
+                IntOp::Rotl => 11,
+                IntOp::Rotr => 12,
+                IntOp::WrapAdd => 13,
+                IntOp::WrapSub => 14,
+                IntOp::WrapMul => 15,
             };
             put(7, &[op, dst, a, bb]);
         }
@@ -1620,6 +1640,16 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
                 3 => IntOp::Div,
                 4 => IntOp::Rem,
                 5 => IntOp::Step,
+                6 => IntOp::And,
+                7 => IntOp::Or,
+                8 => IntOp::Xor,
+                9 => IntOp::Shl,
+                10 => IntOp::Shr,
+                11 => IntOp::Rotl,
+                12 => IntOp::Rotr,
+                13 => IntOp::WrapAdd,
+                14 => IntOp::WrapSub,
+                15 => IntOp::WrapMul,
                 _ => return None,
             };
             Inst::Int {

@@ -175,6 +175,24 @@ pub fn not_a_character(code: i64) -> String {
     format!("`character of`: {code} is not the number of any Unicode character")
 }
 
+/// `character code of` given a text of `n` characters, not one.
+#[cold]
+#[inline(never)]
+pub fn not_one_character(n: usize) -> String {
+    match n {
+        0 => "`character code of` needs one character, but the text is empty".to_string(),
+        n => format!("`character code of` needs one character, but the text has {n}"),
+    }
+}
+
+/// `a shifted left by n` (and right, and rotated; `name` is the phrase's
+/// words) with `n` outside 0 to 63.
+#[cold]
+#[inline(never)]
+pub fn shifted_by(name: &str, n: i64) -> String {
+    format!("`a {name} n`: can't move the bits by {n} (the number after `by` must be 0 to 63)")
+}
+
 /// `read file p` refused or failed, and why.
 #[cold]
 #[inline(never)]

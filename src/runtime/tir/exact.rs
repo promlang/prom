@@ -98,6 +98,8 @@ fn bounds(tir: &Tir) -> Vec<u128> {
                     // remainder than what it is divided by.
                     IntOp::Div => of(a),
                     IntOp::Rem => of(b),
+                    // Bits: any integer.
+                    _ => NONE,
                 },
                 Inst::Neg { a, .. } => of(a),
                 _ => NONE,

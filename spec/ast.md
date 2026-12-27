@@ -484,6 +484,15 @@ the left: `a - b - c` is `(a - b) - c`.
 
 Notes:
 
+- A built-in written as a phrase is a `call` of a `name`: `count of x` calls
+  `count`, `t trimmed` calls `trim`, `a mod b` calls `rem` (the names of
+  the old calls). The built-ins added with the system layer
+  (spec/system.md §3 and §4) are named by the words of their phrase, which
+  no old call can write: `character code of c` calls `"character code of"`,
+  `a bit xor b` calls `"bit xor"`, `bit not a` calls `"bit not"`, `a
+  shifted left by n` calls `"shifted left by"`, `a as hex` calls `"as
+  hex"`, and `position of p in t from i` calls `"position of"` with two or
+  three arguments. The `name` node spans the phrase's first word.
 - `is one of` takes values separated by commas, each at the `+`/`-` level.
   **Quirk:** inside another comma-separated list (the arguments of a call,
   `[...]`, `{...}`, the arguments of `run ... with`) the comma belongs to

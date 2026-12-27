@@ -219,6 +219,14 @@ pub(super) enum Op {
         a: u32,
         m: i64,
     },
+    /// The integers as bits (spec/system.md §4, [`IntOp::bits`]): a shift
+    /// or rotation by a number outside 0 to 63 fails.
+    IBits {
+        dst: u32,
+        a: u32,
+        b: u32,
+        op: IntOp,
+    },
     /// `BrICmp` of `a` and a constant `k`, its yes/no read by the branch
     /// only (so not written). Compared as integers: as numbers the order
     /// is the same (`k` and every integer of 53 bits or fewer is a number
@@ -1551,6 +1559,7 @@ fn writes(op: &Op) -> Option<(u32, u32)> {
         | Op::IRemK { dst, .. }
         | Op::IShrK { dst, .. }
         | Op::IAndK { dst, .. }
+        | Op::IBits { dst, .. }
         | Op::IMulAddK { dst, .. }
         | Op::ICmp { dst, .. }
         | Op::ICmpX { dst, .. }
@@ -1592,6 +1601,7 @@ fn reads_mut(op: &mut Op, f: &mut impl FnMut(&mut u32)) -> bool {
         | Op::IMul { a, b, .. }
         | Op::IDiv { a, b, .. }
         | Op::IRem { a, b, .. }
+        | Op::IBits { a, b, .. }
         | Op::ICmp { a, b, .. }
         | Op::ICmpX { a, b, .. }
         | Op::BrICmp { a, b, .. }
@@ -2053,6 +2063,10 @@ pub(super) fn decode(
                     if let Some(op) = op {
                         push(&mut ops, &mut unwind, op);
                     }
+                }
+                Inst::Int { op, dst, a, b } if op.is_bits() => {
+                    let (dst, a, b) = (at(dst), at(a), at(b));
+                    push(&mut ops, &mut unwind, Op::IBits { dst, a, b, op });
                 }
                 Inst::Int { op, dst, a, b } if op != IntOp::Div && op != IntOp::Rem => {
                     // Of a constant: the constant in the operation.
@@ -4149,6 +4163,7 @@ fn retarget(op: Op, d: u32) -> Option<Op> {
         Op::IRemK { a, k, .. } => Op::IRemK { dst: d, a, k },
         Op::IShrK { a, s, .. } => Op::IShrK { dst: d, a, s },
         Op::IAndK { a, m, .. } => Op::IAndK { dst: d, a, m },
+        Op::IBits { a, b, op, .. } => Op::IBits { dst: d, a, b, op },
         Op::IMulAddK { a, m, c, .. } => Op::IMulAddK { dst: d, a, m, c },
         Op::CopyDupBlock { src, .. } => Op::CopyDupBlock { dst: d, src },
         Op::Boxed8 { src, off, .. } => Op::Boxed8 { dst: d, src, off },

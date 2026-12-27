@@ -172,6 +172,48 @@ impl<'p> Runtime<'p, '_> {
                         _ => self.t_adopt_made(prog, fl, fr, dst, &v)?,
                     }
                 }
+                // Character codes and positions (spec/system.md §3).
+                KFn::CharacterCode => {
+                    let t = fl.text(fr, a[0]);
+                    match crate::runtime::character_code(t.as_str()) {
+                        Some(code) => fl.set_int(fr, dst, code),
+                        None => {
+                            return Err(Halt::Error(says::not_one_character(t.char_len())));
+                        }
+                    }
+                }
+                KFn::CharacterCodes => {
+                    let t = fl.text(fr, a[0]).as_str();
+                    let n = t.chars().count();
+                    let b = if n == 0 {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + n * 8);
+                        Layouts::set_list_len_cap(b, n, n);
+                        for (k, c) in t.chars().enumerate() {
+                            (b.add(24 + k * 8) as *mut i64).write(i64::from(c as u32));
+                        }
+                        b
+                    };
+                    wr_ptr(out, b);
+                }
+                KFn::Position => {
+                    let (p, t) = (fl.text(fr, a[0]).as_str(), fl.text(fr, a[1]).as_str());
+                    let v = match crate::runtime::position(p, t, fl.int(fr, a[2])) {
+                        Some(at) => Value::Int(at),
+                        None => Value::Missing,
+                    };
+                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
+                }
+                // Integers as bits (spec/system.md §4).
+                KFn::UnsignedText | KFn::Hex => {
+                    let n = fl.int(fr, a[0]);
+                    let t = match f {
+                        KFn::Hex => crate::runtime::hex(n),
+                        _ => crate::runtime::unsigned_text(n),
+                    };
+                    std::ptr::write(out as *mut Text, Text::from(t));
+                }
                 KFn::ReadFile => {
                     let s = read_project_file(self.p, fl.text(fr, a[0]).as_str())?;
                     std::ptr::write(out as *mut Text, Text::from(s));

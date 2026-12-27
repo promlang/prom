@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Character codes and positions, and the integers as bits (PROM-159, M12
+  S1 and S2; spec/core.md §5.10 and §5.15, spec/typed.md §6.75):
+  `character code of c` (the Unicode number of one character),
+  `character codes of t` (stepped through in `for each` without making the
+  list), `position of p in t` and `position of p in t from i` (where `p`
+  first starts, counted in characters from 1, or `missing`); `a bit and b`,
+  `a bit or b`, `a bit xor b`, `bit not a`, `a shifted left by n`, `a
+  shifted right by n`, `a rotated left by n`, `a rotated right by n` (by 0
+  to 63, else the run stops), `a wrapping plus b`, `a wrapping minus b`,
+  `a wrapping times b` (modulo 2^64), `a as unsigned text` and `a as hex`.
+  The same results and messages on every engine and in the playground.
+  Each word is a phrase only where the rest of it follows, so no program
+  changes meaning: `position of x` without `in` is still a field.
 - Design: [spec/system.md](spec/system.md) (PROM-158, M12 T1), the system
   layer prom needs to write its own runtime: character codes, integers as
   bits, `bytes`, failure as a value (`try`, `outcome`, `or stop`),

@@ -1988,6 +1988,15 @@ flow expect_line cur as cursor and after as spot, gives parsed:
 # `text` of the result is the value's dotted name when it is one (`a.b`),
 # for `when`, which groups lines on the same subject.
 
+# Whether `bit not` (spec/system.md §4) starts at `at`: a value that is
+# read through `unary`, as `-a` is.
+flow bit_not_at cur as cursor and at as integer, gives yes/no:
+    set bit to run word_is with at: at, word: "bit"
+    if not bit:
+        finish with no
+    set k to run peek with at: at + 1
+    finish with k is "not"
+
 flow expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
     # A field written in words (`lines of invoice`) is read here, except
     # in a position of `item i of l` or `characters a to b of t`, where a
@@ -1996,7 +2005,8 @@ flow expression cur as cursor and after as spot and whole as text and in_list as
     # Most values are a single part (a name, a call, a number): it is read
     # here at once, rather than through every level below.
     set k to run peek with at: at of after
-    if k is "not" or k is "-":
+    set bit_not to run bit_not_at with at: at of after
+    if k is "not" or k is "-" or bit_not:
         finish with run or_expression
     set value to run of_phrase
     if not ok of value:
@@ -2032,7 +2042,8 @@ flow list_or_expression cur as cursor and after as spot, gives value_read:
     set in_list to no
     set fields to yes
     set k to run peek with at: at of after
-    if k is "not" or k is "-":
+    set bit_not to run bit_not_at with at: at of after
+    if k is "not" or k is "-" or bit_not:
         set value to run not_expression
     else:
         set value to run of_phrase
@@ -2411,11 +2422,16 @@ flow phrase_after cur as cursor and first as value_read and in_list as yes/no an
     set name to run suffix_word with at: at
     repeat while name is not "":
         set words to 1
-        if name is one of "text_of", "number_of", "integer_of", "split", "join":
+        if name is one of "text_of", "number_of", "integer_of", "split", "join", "as hex":
             set words to 2
+        set bits to run bits_word with name: name
+        if bits:
+            set words to 2
+        if name is one of "shifted left by", "shifted right by", "rotated left by", "rotated right by", "as unsigned text":
+            set words to 3
         set s to { at: at + words, errors: errors of next of left }
         set arguments to [value of left]
-        if name is one of "split", "join", "div", "rem":
+        if bits or name is one of "split", "join", "div", "rem":
             set operand to run unary with after: s, whole: ""
             if not ok of operand:
                 finish with operand
@@ -2438,8 +2454,17 @@ flow phrase_after cur as cursor and first as value_read and in_list as yes/no an
         set name to run suffix_word with at: at
     finish with left
 
+# Whether a built-in a phrase after a value names takes a second value
+# after its words, at the level of `div`: the integers as bits
+# (spec/system.md §4), `a bit and b`, `a shifted left by n`, `a wrapping
+# plus b`, ...
+flow bits_word name as text, gives yes/no:
+    finish with name is one of "bit and", "bit or", "bit xor", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times"
+
 # The built-in that a word after a value names (`trimmed`: `trim`, `as
-# text`: `text_of`, ...), or "".
+# text`: `text_of`, ...), or "". The built-ins of spec/system.md are named
+# by the words of their phrase (`bit and`, `as hex`), which no old call
+# can write.
 flow suffix_word cur as cursor and at as integer, gives text:
     set k to run peek with at: at
     if k is "as":
@@ -2449,10 +2474,41 @@ flow suffix_word cur as cursor and at as integer, gives text:
         set t to run text_at with at: at + 1
         if t is one of "text", "number", "integer":
             finish with t + "_of"
+        if t is "hex":
+            finish with "as hex"
+        if t is "unsigned":
+            set text_follows to run word_is with at: at + 2, word: "text"
+            if text_follows:
+                finish with "as unsigned text"
         finish with ""
     if k is not "name":
         finish with ""
     set w to run text_at with at: at
+    when w is "bit":
+        set k_2 to run peek with at: at + 1
+        if k_2 is one of "and", "or":
+            finish with "bit " + k_2
+        set xor to run word_is with at: at + 1, word: "xor"
+        if xor:
+            finish with "bit xor"
+        finish with ""
+    when w is "shifted" or "rotated":
+        set k_2 to run peek with at: at + 1
+        if k_2 is not "name":
+            finish with ""
+        set way to run text_at with at: at + 1
+        set by to run word_is with at: at + 2, word: "by"
+        if by and way is one of "left", "right":
+            finish with w + " " + way + " by"
+        finish with ""
+    when w is "wrapping":
+        set k_2 to run peek with at: at + 1
+        if k_2 is not "name":
+            finish with ""
+        set op to run text_at with at: at + 1
+        if op is one of "plus", "minus", "times":
+            finish with "wrapping " + op
+        finish with ""
     when w is "trimmed":
         finish with "trim"
     when w is "lowercased":
@@ -2513,6 +2569,22 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
             set name to "character_of"
         else if w is "sum":
             finish with run sum_phrase
+    if name is "" and w is "character" and k_2 is "name":
+        # `character code of c`, `character codes of t` (spec/system.md §3).
+        set w_2 to run text_at with at: at + 1
+        set k_3 to run peek with at: at + 2
+        if w_2 is one of "code", "codes" and k_3 is "of":
+            set value to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: ""
+            if not ok of value:
+                finish with value
+            set start to run place_of with at: at
+            finish with run builtin_call with name: "character " + w_2 + " of", word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+    if name is "" and w is "position" and k_2 is "of":
+        # `position of p in t`, `position of p in t from i`; without `in`,
+        # `position of x` is still the field `position` of `x`.
+        set found to run position_phrase
+        if ok of found:
+            finish with found
     if name is "" and w is one of "characters", "items":
         set range to run range_follows
         if range:
@@ -2539,6 +2611,37 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         finish with value
     set start to run place_of with at: at
     finish with run builtin_call with word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+
+# `position of p in t` and `position of p in t from i` (spec/system.md
+# §3), at `at of after`: not ok (and nothing said) when `in` does not
+# follow the value after `of`, which is then read as a field.
+flow position_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set pattern to run of_phrase with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no
+    if not ok of pattern:
+        finish with pattern with ok: no, next: after
+    set k to run peek with at: at of next of pattern
+    if k is not "in":
+        finish with pattern with ok: no, next: after
+    set within to run of_phrase with after: { at: at of next of pattern + 1, errors: errors of next of pattern }, whole: "", in_list: no
+    if not ok of within:
+        finish with within
+    set arguments to value of pattern, value of within
+    set last to value of within
+    set s to next of within
+    set k_2 to run peek with at: at of s
+    if k_2 is "from":
+        # A value with `+ - * /`, as the positions of `characters a to b
+        # of t`: `from k + 1` (what `position of` gives may be missing, so
+        # nothing is added to it).
+        set start_value to run additive with after: { at: at of s + 1, errors: errors of s }, whole: "", in_list: no
+        if not ok of start_value:
+            finish with start_value
+        add value of start_value to arguments
+        set last to value of start_value
+        set s to next of start_value
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "position of", word: at, from: start, to: { line: end_line of last, col: end_col of last }, arguments: arguments, after: s
 
 # `lines of invoice`: the field `lines` of `invoice`, the same as
 # `invoice.lines`, read from the right: `name of customer of order` is
@@ -2747,6 +2850,15 @@ flow builtin_phrase name as text, gives text:
 
 flow unary cur as cursor and after as spot and whole as text and in_list as yes/no and fields as yes/no, gives value_read:
     set peek to run peek with at: at of after
+    if peek is "name":
+        # `bit not a` (spec/system.md §4), at the level of `-a`.
+        set bit_not to run bit_not_at with at: at of after
+        if bit_not:
+            set start_2 to run place_of with at: at of after
+            set inner_2 to run unary with after: { at: at of after + 2, errors: errors of after }, whole: ""
+            if not ok of inner_2:
+                finish with inner_2
+            finish with run builtin_call with name: "bit not", word: at of after, from: start_2, to: { line: end_line of value of inner_2, col: end_col of value of inner_2 }, arguments: [value of inner_2], after: next of inner_2
     if peek is not "-":
         finish with run of_phrase
     set start to run place_of with at: at of after

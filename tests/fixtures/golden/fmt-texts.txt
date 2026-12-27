@@ -60,26 +60,26 @@ examples/support/bugs.prom (typed)	5af26b592e0631d3c7f5f7a035d087dd
 examples/support/bugs.prom (without types)	5af26b592e0631d3c7f5f7a035d087dd
 examples/support/support.prom (typed)	86f76a469e5a8fff01975d443aa10b11
 examples/support/support.prom (without types)	86f76a469e5a8fff01975d443aa10b11
-selfhost/calls.prom (typed)	7f5477334c42ac074c8dcb68c430d943
-selfhost/calls.prom (without types)	7f5477334c42ac074c8dcb68c430d943
+selfhost/calls.prom (typed)	e0591aa8bae8c792fa90ba20c1ea6867
+selfhost/calls.prom (without types)	e0591aa8bae8c792fa90ba20c1ea6867
 selfhost/checker.prom (typed)	74ea4df7170f93746c614d471ae97c7e
 selfhost/checker.prom (without types)	843cde89b04f9b257dbd97190ffa6d3c
 selfhost/dump.prom (typed)	7e6fedd61b60541c2917a40eb607a55a
 selfhost/dump.prom (without types)	7e6fedd61b60541c2917a40eb607a55a
 selfhost/estimate.prom (typed)	dd87c23af4c54202e72a62a996249484
 selfhost/estimate.prom (without types)	0db2cab7964a7e917576a87add207a54
-selfhost/fmt.prom (typed)	cb7c97e701832354b8ec97222c6cba91
-selfhost/fmt.prom (without types)	df79434b1a06b3affe80d97b14464981
+selfhost/fmt.prom (typed)	0ad3952852f12cc5fb29735b5c9f819c
+selfhost/fmt.prom (without types)	061ba93d018cf84d24274a68ea3d16ca
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
-selfhost/lsp.prom (typed)	54c8dd92d2117a090b046a5ef35f35a8
-selfhost/lsp.prom (without types)	75115d6859319bc7e6ef6b8b2e9a2c28
+selfhost/lsp.prom (typed)	dd7179171b2007a7c75ff50ddc471737
+selfhost/lsp.prom (without types)	83057824f9350a6efe93dd1b5ea2761f
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20
 selfhost/offline.prom (without types)	520a80b0db1874b28bfa600e49bfed20
 selfhost/output.prom (typed)	21ff000ebb3fe22e56b7136ae25491ec
 selfhost/output.prom (without types)	21ff000ebb3fe22e56b7136ae25491ec
-selfhost/parser.prom (typed)	22309fdc5a1a0761bc9f29744cb9bad2
-selfhost/parser.prom (without types)	7aedebe27f41c8cc9aaee8a07a20ebd0
+selfhost/parser.prom (typed)	ec36c29f99d2c6fe88157b9ac03db33f
+selfhost/parser.prom (without types)	aaaaffeff9c7e492279e3d78c13f8045
 selfhost/places.prom (typed)	bd9893d73e3ccc9477ab339ce8a2b698
 selfhost/places.prom (without types)	bd9893d73e3ccc9477ab339ce8a2b698
 selfhost/samples/layout.prom (typed)	eeb3c049d6f9aaadc92a5cd90d40fb26
@@ -140,6 +140,8 @@ tests/fixtures/errors/bad_escape.prom (typed)	9491801564cfc8e7f38a50363c43954c
 tests/fixtures/errors/bad_escape.prom (without types)	9491801564cfc8e7f38a50363c43954c
 tests/fixtures/errors/bad_max_repeat/main.prom (typed)	3d402d6a1356051112ebe10472496a6a
 tests/fixtures/errors/bad_max_repeat/main.prom (without types)	3d402d6a1356051112ebe10472496a6a
+tests/fixtures/errors/bits_args.prom (typed)	3019ea3a8f398d9c839eb62560fc691c
+tests/fixtures/errors/bits_args.prom (without types)	3019ea3a8f398d9c839eb62560fc691c
 tests/fixtures/errors/branch_names.prom (typed)	f2c5c113e31a54748119c9747b41c98b
 tests/fixtures/errors/branch_names.prom (without types)	f2c5c113e31a54748119c9747b41c98b
 tests/fixtures/errors/builtin_args.prom (typed)	b3c0ba4bb54e5ac00d00a39285584e6e
@@ -280,6 +282,8 @@ tests/fixtures/errors/when_shadowed.prom (typed)	093f70c7b815aa66a2f73005f233b5d
 tests/fixtures/errors/when_shadowed.prom (without types)	093f70c7b815aa66a2f73005f233b5d5
 tests/fixtures/errors/when_text.prom (typed)	20474675ace00e579dbbcf5bb7997f17
 tests/fixtures/errors/when_text.prom (without types)	20474675ace00e579dbbcf5bb7997f17
+tests/fixtures/offline/bits.prom (typed)	2685dd6afe9853b9ca5f1cd1e885475b
+tests/fixtures/offline/bits.prom (without types)	2685dd6afe9853b9ca5f1cd1e885475b
 tests/fixtures/offline/branches.prom (typed)	a94af51ac9b49ade958c7cbc1e6353e7
 tests/fixtures/offline/branches.prom (without types)	a94af51ac9b49ade958c7cbc1e6353e7
 tests/fixtures/offline/building.prom (typed)	746d54796c3c12e4e7d85380041a93fb
@@ -292,6 +296,8 @@ tests/fixtures/offline/chosen.prom (typed)	747d6c586da04f795e52c5ea2a6bd636
 tests/fixtures/offline/chosen.prom (without types)	747d6c586da04f795e52c5ea2a6bd636
 tests/fixtures/offline/closed.prom (typed)	8ba5729765b3ad474659e7796b18c2d8
 tests/fixtures/offline/closed.prom (without types)	8ba5729765b3ad474659e7796b18c2d8
+tests/fixtures/offline/codes.prom (typed)	7f150387572ae1b6e1bfb264fda15ca7
+tests/fixtures/offline/codes.prom (without types)	7f150387572ae1b6e1bfb264fda15ca7
 tests/fixtures/offline/comparisons.prom (typed)	840e7fc10a702d8506a79f97a62028ef
 tests/fixtures/offline/comparisons.prom (without types)	840e7fc10a702d8506a79f97a62028ef
 tests/fixtures/offline/crossing.prom (typed)	c0eae55ba68f8e08765a276ccfaeeaa2

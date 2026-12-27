@@ -525,10 +525,10 @@ flow completion_items w as workspace and m as integer and at as integer and befo
 # follow a value (`as text`, `sorted`, `starts with`, ...) start with no
 # word of their own here.
 flow phrase_words, gives list of text:
-    finish with "count", "sum", "length", "characters", "items", "lines", "keys", "first", "last", "character", "read"
+    finish with "count", "sum", "length", "characters", "items", "lines", "keys", "first", "last", "character", "read", "position"
 
 flow phrases, gives list of text:
-    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n", "read file path"
+    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n, character code of c, character codes of t", "read file path", "position of p in t, position of p in t from i"
 
 # Words offered anywhere (spec/core.md §9), reserved words left out.
 flow keywords, gives list of text:
@@ -1885,8 +1885,14 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             set called to name of fn
         otherwise:
             finish with unknown
-        if called is one of "count", "length", "div", "rem":
+        if called is one of "count", "length", "div", "rem", "character code of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times":
             finish with run plain with kind: "integer"
+        if called is "character codes of":
+            set inner to run plain with kind: "integer"
+            finish with run wrapped with kind: "list", t: inner
+        if called is "position of":
+            set inner to run plain with kind: "integer"
+            finish with run wrapped with kind: "optional", t: inner
         if called is one of "sum", "number_of":
             finish with run plain with kind: "number"
         if called is "integer_of":
@@ -1897,7 +1903,7 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             finish with run wrapped with kind: "list", t: inner
         if called is one of "starts_with", "ends_with", "contains", "is_letter", "is_numeric", "is_mark":
             finish with run plain with kind: "yes/no"
-        if called is one of "join", "trim", "lower", "upper", "text_of", "read_file", "normalize", "decompose", "character_of":
+        if called is one of "join", "trim", "lower", "upper", "text_of", "read_file", "normalize", "decompose", "character_of", "as unsigned text", "as hex":
             finish with run plain with kind: "text"
         if called is one of "part", "sort", "value_or", "item", "first", "last":
             set first_type to unknown
@@ -2729,25 +2735,19 @@ flow span_size f as file and s as span, gives integer:
     set rest to run utf8_size with t: part
     finish with size + rest
 
+# How many bytes of UTF-8 a text takes, by the code of each character
+# (spec/system.md §3).
 flow utf8_size t as text, gives integer:
     set size to 0
-    set two to character of 128
-    set three to character of 2048
-    set four to character of 65536
-    for each c in characters of t:
-        set below to [c, two] sorted
-        if first of below is c and c is not two:
+    for each code in character codes of t:
+        if code is less than 128:
             set size to size + 1
+        else if code is less than 2048:
+            set size to size + 2
+        else if code is less than 65536:
+            set size to size + 3
         else:
-            set below to [c, three] sorted
-            if first of below is c and c is not three:
-                set size to size + 2
-            else:
-                set below to [c, four] sorted
-                if first of below is c and c is not four:
-                    set size to size + 3
-                else:
-                    set size to size + 4
+            set size to size + 4
     finish with size
 
 

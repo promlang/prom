@@ -517,6 +517,9 @@ pub(super) mod fail {
     pub const OPTION: i64 = 4;
     /// `div` (`a` 0) or `rem` (1) by zero.
     pub const DIV_ZERO: i64 = 5;
+    /// A shift (`a` 0 left, 1 right) or rotation (2 left, 3 right) by `b`,
+    /// a number outside 0 to 63.
+    pub const SHIFT: i64 = 7;
 }
 
 /// What a kernel function works on.
@@ -680,6 +683,10 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
         fail::TEXT => fl.texts()[a as usize].to_string(),
         fail::THERE => says::THERE.to_string(),
         fail::DIV_ZERO => says::divide_by_zero(if a == 0 { "div" } else { "rem" }),
+        fail::SHIFT => {
+            let op = [IntOp::Shl, IntOp::Shr, IntOp::Rotl, IntOp::Rotr][a as usize];
+            says::shifted_by(op.bits_name(), b)
+        }
         fail::DEEP => return o.c.halt = Some(too_deep(MAX_DEPTH)),
         fail::OPTION => {
             let Kind::Variant(v) = &l.get(fl.ty(a as Reg)).kind else {

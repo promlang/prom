@@ -1950,9 +1950,11 @@ flow phrase_level name as text, gives integer:
         finish with 3
     if name is one of "starts_with", "ends_with", "contains", "is_letter", "is_numeric", "is_mark":
         finish with 4
-    if name is one of "text_of", "number_of", "integer_of", "trim", "lower", "upper", "normalize", "decompose", "sort", "split", "join", "div", "rem":
+    if name is one of "text_of", "number_of", "integer_of", "trim", "lower", "upper", "normalize", "decompose", "sort", "split", "join", "div", "rem", "bit and", "bit or", "bit xor", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex":
         finish with 7
-    if name is one of "count", "length", "first", "last", "keys", "lines", "characters", "character_of", "sum", "part", "read_file":
+    if name is "bit not":
+        finish with 8
+    if name is one of "count", "length", "first", "last", "keys", "lines", "characters", "character_of", "sum", "part", "read_file", "character code of", "character codes of", "position of":
         finish with 9
     finish with 10
 

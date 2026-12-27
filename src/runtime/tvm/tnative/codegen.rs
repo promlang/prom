@@ -2142,6 +2142,73 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
                 self.set(dst, r);
             }
+            // The integers as bits (spec/system.md §4): one instruction
+            // each; a shift or rotation checks that it moves the bits by 0
+            // to 63 places (by a constant, when it is lowered).
+            Inst::Int { op, dst, a, b } if op.is_bits() => {
+                let x = self.get(a);
+                let k = self.const_ints[b as usize];
+                let r = match op {
+                    IntOp::And => match k {
+                        Some(c) => self.b.ins().band_imm_s(x, c),
+                        None => {
+                            let y = self.get(b);
+                            self.b.ins().band(x, y)
+                        }
+                    },
+                    IntOp::Or => match k {
+                        Some(c) => self.b.ins().bor_imm_s(x, c),
+                        None => {
+                            let y = self.get(b);
+                            self.b.ins().bor(x, y)
+                        }
+                    },
+                    IntOp::Xor => match k {
+                        Some(-1) => self.b.ins().bnot(x),
+                        Some(c) => self.b.ins().bxor_imm_s(x, c),
+                        None => {
+                            let y = self.get(b);
+                            self.b.ins().bxor(x, y)
+                        }
+                    },
+                    IntOp::WrapAdd => {
+                        let y = self.get(b);
+                        self.b.ins().iadd(x, y)
+                    }
+                    IntOp::WrapSub => {
+                        let y = self.get(b);
+                        self.b.ins().isub(x, y)
+                    }
+                    IntOp::WrapMul => {
+                        let y = self.get(b);
+                        self.b.ins().imul(x, y)
+                    }
+                    _ => {
+                        let y = match k {
+                            Some(c) if (0..64).contains(&c) => self.iconst(c),
+                            _ => {
+                                let y = self.get(b);
+                                let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, y, 64);
+                                let which = self.iconst(match op {
+                                    IntOp::Shl => 0,
+                                    IntOp::Shr => 1,
+                                    IntOp::Rotl => 2,
+                                    _ => 3,
+                                });
+                                self.check(ok, fail::SHIFT, which, y);
+                                y
+                            }
+                        };
+                        match op {
+                            IntOp::Shl => self.b.ins().ishl(x, y),
+                            IntOp::Shr => self.b.ins().ushr(x, y),
+                            IntOp::Rotl => self.b.ins().rotl(x, y),
+                            _ => self.b.ins().rotr(x, y),
+                        }
+                    }
+                };
+                self.set(dst, r);
+            }
             Inst::Int { op, dst, a, b } if matches!(op, IntOp::Add | IntOp::Sub | IntOp::Mul) => {
                 let (x, y) = (self.get(a), self.get(b));
                 let (r, over) = match op {
@@ -2544,6 +2611,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.b.ins().jump(done, &[]);
                         self.b.switch_to_block(done);
                     }
+                    KFn::CharacterCode => self.character_code(i, dst, a[0], args),
                     KFn::ListConcat => self.list_concat(i, dst, a[0], a[1]),
                     KFn::First | KFn::Last => self.end_item(i, f, dst, a[0]),
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
@@ -3713,6 +3781,38 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.block_params(done)[0]
     }
 
+    /// `character code of t` (spec/system.md §3): one ASCII character kept
+    /// in place, the common case, is its byte, read here (as
+    /// [`Gen::char_test`] reads it); the kernel tells the rest, and fails
+    /// for a text that is not one character.
+    fn character_code(&mut self, i: &Inst, dst: Reg, t: Reg, args: u32) {
+        let len = self.fload(types::I16, t, 0);
+        let byte = self.fload(I8, t, 2);
+        let byte = self.b.ins().uextend(I64, byte);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0x0101);
+        let short = match self.chars[t as usize] {
+            true => one,
+            false => {
+                let data = self.fload(I64, t, TEXT_DATA_AT as i32);
+                let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
+                self.b.ins().band(one, inline)
+            }
+        };
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(short, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        self.set(dst, byte);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::CharacterCode, dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
     /// Whether loop `k` of [`Gen::roomy`] can run its copy whose `add`s
     /// check nothing: each of its lists held once, with room for the most
     /// items the loop can add to it. The loop goes on while its counter
@@ -4603,7 +4703,12 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
             Inst::With { src, .. } => matches!(kind(src), Kind::Record { .. }),
             Inst::Kernel { f, .. } => matches!(
                 f,
-                KFn::PartText | KFn::Normalize | KFn::IsLetter | KFn::IsNumeric | KFn::IsMark
+                KFn::PartText
+                    | KFn::Normalize
+                    | KFn::IsLetter
+                    | KFn::IsNumeric
+                    | KFn::IsMark
+                    | KFn::CharacterCode
             ),
             _ => false,
         };

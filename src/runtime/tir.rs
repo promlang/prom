@@ -155,6 +155,98 @@ pub enum IntOp {
     /// loop's counter, which lowering makes only where the counter was
     /// found below a bound just before (spec/typed.md §6.26).
     Step,
+    /// The integers as 64 bits (spec/system.md §4): `bit and`, `bit or`,
+    /// `bit xor`, never failing.
+    And,
+    Or,
+    Xor,
+    /// `shifted left by`, `shifted right by` (zeros brought in) and
+    /// `rotated left by`, `rotated right by`: by 0 to 63 bits, else the run
+    /// fails.
+    Shl,
+    Shr,
+    Rotl,
+    Rotr,
+    /// `wrapping plus`, `wrapping minus`, `wrapping times`: modulo 2^64,
+    /// never failing.
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+}
+
+impl IntOp {
+    /// Whether the operation is one of the bit operations of
+    /// spec/system.md §4 ([`IntOp::bits`]).
+    pub fn is_bits(self) -> bool {
+        !matches!(
+            self,
+            IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Div | IntOp::Rem | IntOp::Step
+        )
+    }
+
+    /// Whether it moves bits by a number of places, which must be 0 to 63.
+    pub fn is_shift(self) -> bool {
+        matches!(self, IntOp::Shl | IntOp::Shr | IntOp::Rotl | IntOp::Rotr)
+    }
+
+    /// A bit operation ([`IntOp::is_bits`]) of `x` and `y`: what every
+    /// engine gives, or `None` for a shift or rotation by a number outside
+    /// 0 to 63 (the run fails, `says::shifted_by`).
+    #[inline]
+    pub fn bits(self, x: i64, y: i64) -> Option<i64> {
+        let by = || u32::try_from(y).ok().filter(|&n| n < 64);
+        Some(match self {
+            IntOp::And => x & y,
+            IntOp::Or => x | y,
+            IntOp::Xor => x ^ y,
+            IntOp::Shl => ((x as u64) << by()?) as i64,
+            IntOp::Shr => ((x as u64) >> by()?) as i64,
+            IntOp::Rotl => x.rotate_left(by()?),
+            IntOp::Rotr => x.rotate_right(by()?),
+            IntOp::WrapAdd => x.wrapping_add(y),
+            IntOp::WrapSub => x.wrapping_sub(y),
+            IntOp::WrapMul => x.wrapping_mul(y),
+            IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Div | IntOp::Rem | IntOp::Step => {
+                unreachable!("not a bit operation")
+            }
+        })
+    }
+
+    /// The bit operation a built-in's name (its phrase words, as the parser
+    /// names it) stands for.
+    pub fn of_bits(name: &str) -> Option<IntOp> {
+        Some(match name {
+            "bit and" => IntOp::And,
+            "bit or" => IntOp::Or,
+            "bit xor" => IntOp::Xor,
+            "shifted left by" => IntOp::Shl,
+            "shifted right by" => IntOp::Shr,
+            "rotated left by" => IntOp::Rotl,
+            "rotated right by" => IntOp::Rotr,
+            "wrapping plus" => IntOp::WrapAdd,
+            "wrapping minus" => IntOp::WrapSub,
+            "wrapping times" => IntOp::WrapMul,
+            _ => return None,
+        })
+    }
+
+    /// The phrase words of a bit operation (the inverse of
+    /// [`IntOp::of_bits`]).
+    pub fn bits_name(self) -> &'static str {
+        match self {
+            IntOp::And => "bit and",
+            IntOp::Or => "bit or",
+            IntOp::Xor => "bit xor",
+            IntOp::Shl => "shifted left by",
+            IntOp::Shr => "shifted right by",
+            IntOp::Rotl => "rotated left by",
+            IntOp::Rotr => "rotated right by",
+            IntOp::WrapAdd => "wrapping plus",
+            IntOp::WrapSub => "wrapping minus",
+            IntOp::WrapMul => "wrapping times",
+            _ => "",
+        }
+    }
 }
 
 /// The most bytes of items an [`Inst::Reserve`] makes room for: a loop
@@ -280,6 +372,16 @@ pub enum KFn {
     CharacterOf,
     /// `a is one of list`: whether an item of the list is `a`.
     ListHas,
+    /// `character code of c` (spec/system.md §3).
+    CharacterCode,
+    /// `character codes of t`.
+    CharacterCodes,
+    /// `position of p in t from i` (`i` is 1 when it is not written).
+    Position,
+    /// `a as unsigned text` (spec/system.md §4).
+    UnsignedText,
+    /// `a as hex`.
+    Hex,
 }
 
 /// The operations on `dyn` values: today's runtime operations, with their
@@ -931,7 +1033,22 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 None
             }
         }
-        KFn::CharacterOf => (n == 1 && is(0, int)).then_some(text),
+        KFn::CharacterOf | KFn::UnsignedText | KFn::Hex => (n == 1 && is(0, int)).then_some(text),
+        KFn::CharacterCode => (n == 1 && is(0, text)).then_some(int),
+        KFn::CharacterCodes => {
+            if n == 1 && is(0, text) {
+                find(Type::List(int))
+            } else {
+                None
+            }
+        }
+        KFn::Position => {
+            if n == 3 && is(0, text) && is(1, text) && is(2, int) {
+                find(Type::Optional(int))
+            } else {
+                None
+            }
+        }
         KFn::ListHas => {
             if n == 2 && list(0) == Some(args[1]) {
                 find(Type::YesNo)
@@ -2606,6 +2723,74 @@ mod tests {
         fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
             unreachable!("nothing is asked")
         }
+    }
+
+    /// The bit operations every engine runs (spec/system.md §4), at the
+    /// edges of the 64 bits, and the places a shift or rotation refuses.
+    #[test]
+    fn bit_operations_wrap_and_refuse_far_shifts() {
+        let (min, max) = (i64::MIN, i64::MAX);
+        assert_eq!(IntOp::And.bits(12, 10), Some(8));
+        assert_eq!(IntOp::Or.bits(12, 10), Some(14));
+        assert_eq!(IntOp::Xor.bits(12, -1), Some(-13));
+        assert_eq!(IntOp::Shl.bits(1, 63), Some(min));
+        assert_eq!(IntOp::Shr.bits(-1, 60), Some(15));
+        assert_eq!(IntOp::Shr.bits(min, 63), Some(1));
+        assert_eq!(IntOp::Rotl.bits(min, 1), Some(1));
+        assert_eq!(IntOp::Rotr.bits(3, 1), Some(min + 1));
+        assert_eq!(IntOp::Shl.bits(5, 0), Some(5));
+        for op in [IntOp::Shl, IntOp::Shr, IntOp::Rotl, IntOp::Rotr] {
+            for n in [64, -1, min, max] {
+                assert_eq!(op.bits(1, n), None, "{op:?} by {n}");
+            }
+        }
+        assert_eq!(IntOp::WrapAdd.bits(max, 1), Some(min));
+        assert_eq!(IntOp::WrapSub.bits(min, 1), Some(max));
+        assert_eq!(IntOp::WrapMul.bits(max, 2), Some(-2));
+        for name in [
+            "bit and",
+            "bit or",
+            "bit xor",
+            "shifted left by",
+            "shifted right by",
+            "rotated left by",
+            "rotated right by",
+            "wrapping plus",
+            "wrapping minus",
+            "wrapping times",
+        ] {
+            let op = IntOp::of_bits(name).expect("a bit operation");
+            assert!(op.is_bits());
+            assert_eq!(op.bits_name(), name);
+        }
+        assert!(!IntOp::Add.is_bits() && !IntOp::Step.is_bits());
+    }
+
+    /// `position of`, `character code of`, `as unsigned text` and `as
+    /// hex` as the kernel works them out.
+    #[test]
+    fn positions_codes_and_hex() {
+        use crate::runtime::{character_code, hex, position, unsigned_text};
+        assert_eq!(position("ca", "abcab", 1), Some(3));
+        assert_eq!(position("ab", "abcab", 2), Some(4));
+        assert_eq!(position("x", "abc", 1), None);
+        assert_eq!(position("", "abc", 1), Some(1));
+        assert_eq!(position("", "abc", 4), Some(4));
+        assert_eq!(position("", "abc", 5), None);
+        assert_eq!(position("a", "abc", i64::MIN), Some(1));
+        assert_eq!(position("a", "abc", i64::MAX), None);
+        assert_eq!(position("ế", "thế thế", 4), Some(7));
+        assert_eq!(position("", "thế", 4), Some(4));
+        assert_eq!(position("", "thế", 5), None);
+        assert_eq!(character_code("A"), Some(65));
+        assert_eq!(character_code("\u{10FFFF}"), Some(0x10FFFF));
+        assert_eq!(character_code("\0"), Some(0));
+        assert_eq!(character_code(""), None);
+        assert_eq!(character_code("ab"), None);
+        assert_eq!(unsigned_text(-1), "18446744073709551615");
+        assert_eq!(unsigned_text(i64::MIN), "9223372036854775808");
+        assert_eq!(hex(255), "00000000000000ff");
+        assert_eq!(hex(-1), "ffffffffffffffff");
     }
 
     const SRC: &str = "\

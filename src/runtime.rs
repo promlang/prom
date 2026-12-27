@@ -1450,8 +1450,84 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
                 }
             }
         }
+        TextFn::CharacterCode => match character_code(text(0)?) {
+            Some(code) => Value::Int(code),
+            None => return Err(Halt::Error(says::not_one_character(text(0)?.char_len()))),
+        },
+        TextFn::CharacterCodes => Value::list(
+            text(0)?
+                .chars()
+                .map(|c| Value::Int(i64::from(c as u32)))
+                .collect(),
+        ),
+        TextFn::Position => {
+            let from = match args.get(2) {
+                Some(&v) => int_ref(name, v)?,
+                None => 1,
+            };
+            match position(text(0)?, text(1)?, from) {
+                Some(at) => Value::Int(at),
+                None => Value::Missing,
+            }
+        }
+        TextFn::Bits(op) => {
+            let (x, y) = (int_ref(name, arg(0))?, int_ref(name, arg(1))?);
+            match op.bits(x, y) {
+                Some(v) => Value::Int(v),
+                None => return Err(Halt::Error(says::shifted_by(name, y))),
+            }
+        }
+        TextFn::BitNot => Value::Int(!int_ref(name, arg(0))?),
+        TextFn::UnsignedText => Value::text(unsigned_text(int_ref(name, arg(0))?)),
+        TextFn::Hex => Value::text(hex(int_ref(name, arg(0))?)),
         TextFn::Unknown => return Err(Halt::Error(format!("unknown function `{name}`"))),
     })
+}
+
+/// `character code of t` (spec/system.md §3): the Unicode number of `t`'s
+/// one character, or `None` when `t` is not one character.
+pub(crate) fn character_code(t: &str) -> Option<i64> {
+    let mut chars = t.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(i64::from(c as u32)),
+        _ => None,
+    }
+}
+
+/// `position of p in t from i`: where `p` first starts in `t` at character
+/// `from` or after, counted in characters from 1, or `None`. A `from`
+/// below 1 looks from the start, as `characters a to b of` clamps; `""` is
+/// found where the search starts, up to just after the last character.
+pub(crate) fn position(p: &str, t: &str, from: i64) -> Option<i64> {
+    let skip = usize::try_from(from.max(1) - 1).ok()?;
+    // The byte where character `from` starts, ASCII without a walk.
+    let start = if t.is_ascii() {
+        (skip <= t.len()).then_some(skip)?
+    } else {
+        match t.char_indices().nth(skip) {
+            Some((b, _)) => b,
+            None if t.chars().count() == skip => t.len(),
+            None => return None,
+        }
+    };
+    let found = start + t[start..].find(p)?;
+    let before = if t.is_ascii() {
+        found
+    } else {
+        t[..found].chars().count()
+    };
+    Some(before as i64 + 1)
+}
+
+/// `a as unsigned text` (spec/system.md §4): the 64 bits of `a` read as an
+/// unsigned number, in decimal.
+pub(crate) fn unsigned_text(a: i64) -> String {
+    (a as u64).to_string()
+}
+
+/// `a as hex`: the 64 bits of `a` in 16 lowercase hex digits.
+pub(crate) fn hex(a: i64) -> String {
+    format!("{:016x}", a as u64)
 }
 
 /// `yes` when `t` is not empty and every character passes `test`.

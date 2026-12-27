@@ -1,7 +1,8 @@
 # Prom: the system layer (design)
 
-Status: **design, not built** (PROM-158, M12 T1). Nothing in this document
-is implemented yet. It is the contract for M12 (PROM-126): a low-level layer
+Status: **design** (PROM-158, M12 T1); steps S1 and S2 (§3, §4) are built
+(PROM-159, [typed.md](typed.md) §6.75), the rest is not. It is the contract
+for M12 (PROM-126): a low-level layer
 in prom good enough to write prom's own runtime, so that the last Rust
 (about 83,000 lines today, most of it the runtime and its two engines) can
 move into prom. Each part below names the step of §17 that builds it; the
@@ -170,15 +171,26 @@ flow utf16_size t as text, gives integer:
   list is made only when it is kept.
 - `position of ... in ...` works on bytes too (§5.3). `position` is not a
   field anywhere in the repository; `in` after the value of `position of`
-  is part of the phrase, as in `sum of f in l`.
+  is part of the phrase, as in `sum of f in l`. *As built (S1):* without
+  `in` after that value, `position of x` is still the field `position` of
+  `x`, so no program that reads such a field changes meaning.
+- *As built (S1):* the start after `from` is a value with `+ - * /`, as
+  the positions of `characters a to b of t` are, not a level 2 value:
+  `position of p in t from k + 1` looks from `k + 1`. Nothing could be
+  added to what `position of` gives anyway (it may be missing).
+- *As built (S1):* a `from` below 1 looks from the start (as `characters a
+  to b of t` clamps); past the end nothing is found, except `""`, found
+  just after the last character.
 
 Grammar (level 1 of core.md §5.8):
 
 ```
 <char-code>  ::= character code of <value1>
 <char-codes> ::= character codes of <value1>
-<position>   ::= position of <value1> in <value1> [from <value2>]
+<position>   ::= position of <value1> in <value1> [from <value4>]
 ```
+
+(`<value4>` is a value with `+ - * /`, as a position of core.md §5.8 is.)
 
 ---
 
@@ -194,7 +206,7 @@ with `div` and `mod`, and take integers (E0250).
 | `a bit and b`, `a bit or b`, `a bit xor b` | the bits of both, of either, of one only |
 | `bit not a` | every bit flipped (level 2, like `-a`) |
 | `a shifted left by n`, `a shifted right by n` | the bits moved by `n` (0 to 63, else the run stops); right shifts bring in zeros. An arithmetic shift right is `a div 2^n`, which rounds down: write it with `div` |
-| `a rotated left by n`, `a rotated right by n` | the bits moved round |
+| `a rotated left by n`, `a rotated right by n` | the bits moved round (by 0 to 63, as shifts: *as built*, so that a mistaken count is caught rather than taken modulo 64) |
 | `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b` | the result modulo 2^64, as a signed integer |
 | `a as unsigned text` | the 64 bits read as an unsigned number, in decimal: `-1 as unsigned text` is `"18446744073709551615"` |
 | `a as hex` | the 64 bits in 16 lowercase hex digits |
@@ -208,6 +220,15 @@ flow fnv data as bytes, gives integer:
         set h to h wrapping times 1099511628211
     finish with h
 ```
+
+*As built (S2):* the parser names these built-ins (and those of §3) by the
+words of their phrase, `"bit xor"`, `"shifted left by"`,
+`"character code of"` (ast.md), so no old call (`f(x)`, W0120) can write
+them. On the typed engines `bit and` to `wrapping times` are one TIR
+instruction each (`Inst::Int` with an `IntOp` of its own, `bit not a` as
+`a bit xor -1`), which native code compiles to one machine instruction,
+rather than kernel calls: §16.1's rule is kept in spirit, the two engines
+and the playground sharing one Rust function for each (`IntOp::bits`).
 
 Hex literals are not added: `0x` is not a number in prom (tokens.md), and
 the comment beside a constant says what it is. §18 Q4 discusses it.

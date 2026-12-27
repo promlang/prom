@@ -462,11 +462,12 @@ The phrases, from the ones that hold on tightest:
 
 | Level | Written | Reads as |
 |---|---|---|
-| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `read file p` | the word, then **one value** after `of`: a name, a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
+| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `character code of c`, `character codes of t`, `read file p` | the word, then **one value** after `of`: a name, a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
 | 1 | `name of customer`, `item i of l` | a field and an item, read the same way: `count of items of order` is `count of (items of order)`, `name of customer of order` is `name of (customer of order)` |
 | 1 | `sum of f in l`, `characters a to b of t`, `items a to b of l` | the same, with a field name after `sum of` and two positions, each a value with `+ - * /`, before `of`: `characters 2 to n - 1 of t` |
-| 2 | `-x` | minus |
-| 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b` | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div` and `mod` is a level 1 or 2 value, as on the left |
+| 1 | `position of p in t`, `position of p in t from i` | one value after `of` and one after `in`, as above; the start after `from` is a value with `+ - * /`, as a position is: `position of p in t from k + 1` |
+| 2 | `-x`, `bit not x` | minus; every bit flipped (§5.15) |
+| 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b`, and the integers as bits (§5.15): `a bit and b`, `a bit or b`, `a bit xor b`, `a shifted left by n`, `a shifted right by n`, `a rotated left by n`, `a rotated right by n`, `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b`, `a as unsigned text`, `a as hex` | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div`, `mod`, `bit and` and the others is a level 1 or 2 value, as on the left: `h bit xor c wrapping times p` is `(h bit xor c) wrapping times p` |
 | 4 | `* /`, then `+ -` | arithmetic, as usual |
 | 5 | `t starts with p`, `t ends with p`, `t contains p`, `c is a letter`, `c is a digit`, `c is a mark`, `c is not a letter`, ... | yes/no, at the level of a comparison: `t starts with "a" + b` is `t starts with ("a" + b)`. Like comparisons (§5.3), they do not chain (E0112) |
 | 6 | `x otherwise d` | the lowest, just above `not`, `and` and `or`, and read from the right: `a otherwise b otherwise 0` is `a otherwise (b otherwise 0)` |
@@ -483,8 +484,10 @@ Where a phrase word is also a word of the language, the rule is:
 | Word | Elsewhere | How they are told apart |
 |---|---|---|
 | `otherwise` | `otherwise:` after `when` (§5.4) | `otherwise:` stands at the start of a line; the phrase is always after a value. |
-| `as` | inputs (`n as integer`), `use ... as` | those are in declarations, never in a value. In a value, `as` must be followed by `text`, `number` or `integer`. |
-| `in` | `for each x in l` | `for each x in` reads a name, then `in`; `sum of f in l` reads a field name after `sum of`. Neither is inside the other's value. |
+| `as` | inputs (`n as integer`), `use ... as` | those are in declarations, never in a value. In a value, `as` must be followed by `text`, `number`, `integer`, `hex` or `unsigned text`. |
+| `in` | `for each x in l` | `for each x in` reads a name, then `in`; `sum of f in l` reads a field name after `sum of`, and `position of p in t` one value. None is inside another's value. |
+| `position` | a field `position` (`position of cursor`) | `position of x` is the built-in only when `in` follows `x`; anywhere else it is the field, as before. |
+| `bit`, `shifted`, `rotated`, `wrapping` | names of the flow's own | each is a phrase only followed by the rest of it after a value (`bit and`, `bit or`, `bit xor`, `shifted left by`, `rotated right by`, `wrapping plus`, ...), and `bit` before `not` at the start of a value; anywhere else they are names. |
 | `with` | `run f with a: x`, copies `r with a: x` (§5.14), `finish with`, `stop with` | the phrases with `with` are `starts with`, `ends with` and `joined with`: `with` comes right after `starts`, `ends` or `joined`. `with` after anything else is the old meaning. |
 | `to` | `set x to`, `for each n from 1 to n` | `characters a to b of t` and `items a to b of l` read the first position, then `to`. In `set characters to ...`, the word after `characters` is `to`, so it is the name `characters`. |
 | `is` | `x is a`, an answer named `a` (§5.4) | `x is a letter`, `x is a digit` and `x is a mark` are the phrases; `x is a` followed by anything else compares `x` with `a`. A choice can have an answer `a`; its comparison is `x is a`, which a phrase never ends with. |
@@ -596,6 +599,8 @@ flow first_words path as text, gives list of text:
 | `x as text` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
 | `t as number` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
 | `t as integer` | integer, optional | the whole number written in `t` the way prom writes integers (`42`, `-7`, `1_000`), or `missing` if `t` is anything else: a fraction (`1.5`, `2.0`), spaces, or a number too large for an integer. Check it with `is not missing` before using it |
+| `position of p in t` | integer, optional | where the text `p` first starts in `t`, counted in characters from 1, or `missing` when it is not there: `position of "ca" in "abcab"` is 3. `position of "" in t` is 1 |
+| `position of p in t from i` | integer, optional | the same, looking from character `i` on: `position of "ab" in "abcab" from 2` is 4. An `i` below 1 looks from the start; past the end of `t`, `p` is not found (but `""` is found just after the last character) |
 
 **Characters**
 
@@ -609,6 +614,29 @@ Rarely needed: these are for programs that read text one character at a time, li
 | `t normalized` | text | `t` in Unicode NFC, the form prom compares names in (§3.3): an accent typed as its own character is joined to its letter |
 | `t decomposed` | text | `t` in Unicode NFD, the opposite of `normalized`: a letter with accents is written as the letter followed by each accent as its own character, which `is a mark` finds. Leaving the accents out gives a name without them, as JSON writes names (§3.3): `"đề"` has 2 characters, `"đề" decomposed` 4 (`đ` is a letter of its own, not `d` with an accent) |
 | `character of code` | text | the character with that Unicode number: `character of 13` is a carriage return, `character of 65279` a byte order mark. A number that is not a character stops the run with an error |
+| `character code of c` | integer | the Unicode number of `c`, which must be one character: `character code of "A"` is 65, `character code of "đ"` is 273. Anything else (`""`, `"ab"`, a letter and an accent typed as its own character) stops the run with an error |
+| `character codes of t` | list of integer | the number of each character of `t`, in order: `character codes of "hé"` is `[104, 233]` |
+
+`for each code in character codes of t` goes through the text one
+character at a time without making the list, as `for each c in characters
+of t` does. With codes, a program that measures text needs one comparison
+per character (spec/system.md §3):
+
+```prom
+# How many bytes of UTF-8 a text takes.
+flow utf8_size t as text, gives integer:
+    set size to 0
+    for each code in character codes of t:
+        if code is less than 128:
+            set size to size + 1
+        else if code is less than 2048:
+            set size to size + 2
+        else if code is less than 65536:
+            set size to size + 3
+        else:
+            set size to size + 4
+    finish with size
+```
 
 **Lists**
 
@@ -854,6 +882,36 @@ flow's inputs; a copy inside those values needs parentheses.
   the first. The list itself does not change.
 - `div` and `mod` take integers (E0250). Dividing by zero stops the run
   with an error.
+
+**The integers as bits.** An `integer` is 64 bits, and `+`, `-` and `*`
+stop the run past its range. Hashes, checksums and file formats need the
+other arithmetic, on the 64 bits themselves, wrapping around (spec/system.md
+§4):
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `a bit and b`, `a bit or b`, `a bit xor b` | integer | the bits set in both, in either, in one only: `12 bit and 10` is 8, `12 bit or 10` is 14, `12 bit xor 10` is 6 |
+| `bit not a` | integer | every bit flipped: `bit not 12` is -13 (it sits with `-a`) |
+| `a shifted left by n`, `a shifted right by n` | integer | the bits moved by `n` places, zeros brought in: `1 shifted left by 4` is 16, `-1 shifted right by 60` is 15. `n` must be 0 to 63, else the run stops with an error. A shift right that keeps the sign is `a div 2^n` (rounded down): write it with `div` |
+| `a rotated left by n`, `a rotated right by n` | integer | the bits moved round, those that leave one end coming back at the other: `3 rotated right by 1` has the highest bit and the lowest set. `n` must be 0 to 63, as for shifts |
+| `a wrapping plus b`, `a wrapping minus b`, `a wrapping times b` | integer | the result modulo 2^64, as a signed integer: `9223372036854775807 wrapping plus 1` is -9223372036854775808, where `+` stops the run |
+| `a as unsigned text` | text | the 64 bits read as a number from 0 to 18446744073709551615, in decimal: `-1 as unsigned text` is `"18446744073709551615"` |
+| `a as hex` | text | the 64 bits in 16 lowercase hex digits: `255 as hex` is `"00000000000000ff"`, `-1 as hex` is `"ffffffffffffffff"` |
+
+```prom
+# FNV-1a 64 over the characters of an ASCII text.
+flow fnv t as text, gives text:
+    set h to -3750763034362895579          # 0xcbf29ce484222325
+    for each c in character codes of t:
+        set h to h bit xor c
+        set h to h wrapping times 1099511628211
+    finish with h as hex
+```
+
+- They take integers (E0250) and sit with `div` and `mod` (§5.8): tighter
+  than `+`, looser than `-a`, read from the left.
+- prom has no hex literals: a constant is written in decimal, with a
+  comment that says what it is.
 
 ## 6. Execution semantics
 

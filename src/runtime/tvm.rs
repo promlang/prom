@@ -3100,6 +3100,16 @@ impl<'p> Runtime<'p, '_> {
                         wr(fr, dst, (int(fr, a) & m) as u64);
                         continue;
                     }
+                    Op::IBits { dst, a, b, op } => {
+                        let y = int(fr, b);
+                        match op.bits(int(fr, a), y) {
+                            Some(v) => {
+                                wr(fr, dst, v as u64);
+                                continue;
+                            }
+                            None => Halt::Error(says::shifted_by(op.bits_name(), y)),
+                        }
+                    }
                     Op::BrICmpK { op, a, k, t, f } => {
                         let c = cmp_i64(op, int(fr, a), i64::from(k));
                         pc = ops.add(way(c, t, f));
@@ -4226,6 +4236,13 @@ impl<'p> Runtime<'p, '_> {
                     fl.int(fr, hi),
                     times,
                 ),
+                Inst::Int { op, dst, a, b } if op.is_bits() => {
+                    let (x, y) = (fl.int(fr, a), fl.int(fr, b));
+                    match op.bits(x, y) {
+                        Some(v) => fl.set_int(fr, dst, v),
+                        None => return Err(Halt::Error(says::shifted_by(op.bits_name(), y))),
+                    }
+                }
                 Inst::Int { op, dst, a, b } => {
                     let (x, y) = (fl.int(fr, a), fl.int(fr, b));
                     let name = if op == IntOp::Div { "div" } else { "rem" };

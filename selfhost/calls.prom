@@ -9,10 +9,11 @@
 
 # The built-ins, by the names the parser gives them (spec/core.md §5.8).
 flow builtins, gives list of text:
-    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div" and "rem"
+    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text" and "as hex"
 
 # How a message names a built-in: by the words of its phrase (src/check.rs,
-# `builtin_shown`).
+# `builtin_shown`). The built-ins of spec/system.md are named by those
+# words already (`bit and`, `character code of`).
 flow shown_builtin name as text, gives text:
     when name is "count" or "sum" or "length" or "characters" or "lines" or "first" or "last" or "keys":
         finish with name + " of"
@@ -65,9 +66,15 @@ flow shown_builtin name as text, gives text:
 flow arity name as text, gives integer:
     if name is "part":
         finish with 3
-    if name is one of "sum", "starts_with", "ends_with", "contains", "split", "join", "item", "value_or", "div", "rem", "sort":
+    if name is one of "sum", "starts_with", "ends_with", "contains", "split", "join", "item", "value_or", "div", "rem", "sort", "position of":
+        finish with 2
+    if run is_bits with name: name:
         finish with 2
     finish with 1
+
+# The built-ins on two integers as 64 bits (spec/system.md §4).
+flow is_bits name as text, gives yes/no:
+    finish with name is one of "bit and", "bit or", "bit xor", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times"
 
 # A call: `f(a, b)`, where `f` must be a built-in.
 flow type_of_call scene as checker.scene and w as statements.walk and value as values.expr, gives statements.walk:
@@ -94,6 +101,9 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         if name is "sort":
             set fits to count of args is one of 1, 2
             set wanted to "1 or 2"
+        if name is "position of":
+            set fits to count of args is one of 2, 3
+            set wanted to "2 or 3"
         if not fits:
             set message to "`" + name + "` takes " + wanted + " value(s), got " + count of args as text
             set span to run values.span_of with scene: scene, value: value
@@ -331,10 +341,30 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is "integer_of":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
         finish with now with ty: "optional integer"
-    if name is one of "div", "rem":
+    set bits to run is_bits with name: name
+    if bits or name is one of "div", "rem":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
         set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "integer"
         finish with now with ty: "integer"
+    # Character codes and positions (spec/system.md §3).
+    if name is "character code of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
+        finish with now with ty: "integer"
+    if name is "character codes of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
+        finish with now with ty: "list of integer"
+    if name is "position of":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
+        set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "text"
+        if count of args is 3:
+            set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 3 of args, want: "integer"
+        finish with now with ty: "optional integer"
+    if name is "bit not":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
+        finish with now with ty: "integer"
+    if name is one of "as unsigned text", "as hex":
+        set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "integer"
+        finish with now with ty: "text"
     if name is "value_or":
         set now to run values.type_of with scene: scene, w: w, value: a
         set t to ty of now
