@@ -13900,8 +13900,9 @@ kernel functions, as system.md §16.1 has every primitive: a hash's inner
 loop is these operations, and a kernel call each would cost more than the
 operation. The rule's point is kept: one Rust function, `IntOp::bits`,
 gives every result and refusal, which the typed VM (`Op::IBits`, and
-`t_inst` for the slow path), the reference interpreter, the dynamic
-engines (`text_builtin`, `TextFn::Bits`) and the playground run, and which
+`t_inst` for the slow path), the reference interpreter, the operations on `dyn` values of a flow run
+with every value `dyn` (§6.74: `text_builtin`, `TextFn::Bits`) and the
+playground run, and which
 native code matches instruction for instruction (`band`, `bor`, `bxor`,
 `bnot` for `xor -1`, `ishl`, `ushr`, `rotl`, `rotr`, `iadd`, `isub`,
 `imul`; constants as immediates). A shift or rotation by a number outside
@@ -13914,8 +13915,8 @@ the other six never fail.
 **The rest are kernel functions.** `KFn::CharacterCode`,
 `CharacterCodes`, `Position`, `UnsignedText` and `Hex` (codes 31 to 35),
 each a function of `runtime.rs` (`character_code`, `position`,
-`unsigned_text`, `hex`) that `t_kernel_on`, the dynamic engines and the
-reference interpreter call. `character codes of` writes its list of
+`unsigned_text`, `hex`) that `t_kernel_on`, the `dyn` operations
+(`text_builtin`) and the reference interpreter call. `character codes of` writes its list of
 integers straight into a list block; `position of` gives an optional
 integer through `t_adopt_made`. Native code reaches them through
 `kernel_apart`, but for `character code of` of one ASCII character kept in
@@ -13937,8 +13938,8 @@ are already inlined by native code for ASCII (§6.15); rewriting them on
 codes is left for when the lowering in prom (PROM-156) needs it.
 
 **Tested.** `tests/fixtures/offline/codes.prom` (29 tests) and
-`bits.prom` (22) run alike on `vm`, `native`, `vm-dyn` and `native-dyn`
-(`tests/engines.rs`), among them the character numbered 0 and the largest
+`bits.prom` (22) run alike on `vm` and `native`, and with every value `dyn`
+(`PROM_EVERY_FLOW_DYN=1`; `tests/engines.rs`), among them the character numbered 0 and the largest
 (1114111), empty and two-character texts and an accent written apart
 (which fail, on purpose, with the same message everywhere), positions in
 empty texts, from before the start and past the end, non-ASCII positions,
@@ -13951,31 +13952,39 @@ of the wrong type and E0253 for `character_code(t)`. Unit tests check
 the four selfhost files changed and the three new fixtures. The seed is
 refreshed and `scripts/refresh-seed.sh --check` reaches the fixed point.
 
-**Speed and size.** Release builds of main (67661bf) and this change,
-alternated at random, 20 runs each (wall min / p10 / median, ms):
+**Speed and size.** Release builds of main (2499fdd) and this change,
+alternated at random, 30 runs each (wall min / p10 / median, ms):
 
 | Command | main | this change |
 |---|---|---|
-| `--version` | 3.79 / 3.94 / 4.42 | 3.87 / 3.89 / 4.46 |
-| `check selfhost` | 30.94 / 31.02 / 31.97 | 30.75 / 31.14 / 32.16 |
-| `check examples/shop` | 4.61 / 4.66 / 5.29 | 4.66 / 4.69 / 5.29 |
-| `test examples/shop --offline` | 4.99 / 5.14 / 5.87 | 4.67 / 4.72 / 5.79 |
-| `run examples/reply --offline` (40 runs) | 4.50 / 4.92 / 5.39 | 4.37 / 4.71 / 5.44 |
-| `run bench/programs/text.prom`, n = 100,000 (40 runs) | 94.28 / 94.32 / 95.74 | 94.08 / 94.46 / 96.00 |
-| `ast selfhost/parser.prom` | 20.91 / 21.10 / 22.07 | 20.81 / 21.15 / 22.27 |
-| `check selfhost/parser.prom` | 13.23 / 13.54 / 14.52 | 13.33 / 13.48 / 14.47 |
+| `--version` | 3.74 / 3.98 / 4.58 | 3.67 / 3.90 / 4.48 |
+| `check selfhost` | 31.23 / 31.71 / 33.16 | 31.53 / 31.74 / 33.47 |
+| `check examples/shop` | 4.48 / 4.64 / 5.45 | 4.42 / 4.54 / 5.26 |
+| `test examples/shop --offline` | 4.88 / 4.98 / 6.06 | 4.74 / 4.95 / 5.90 |
+| `run examples/reply --offline` | 4.42 / 4.59 / 5.38 | 4.35 / 4.66 / 5.53 |
+| `run bench/programs/text.prom`, n = 100,000 | 93.54 / 94.35 / 96.91 | 97.63 / 98.32 / 100.26 |
+| `ast selfhost/parser.prom` | 21.27 / 21.43 / 22.85 | 21.19 / 21.57 / 22.97 |
+| `check selfhost/parser.prom` | 13.78 / 13.98 / 14.81 | 13.47 / 13.63 / 14.48 |
 
-The same output for every command. FNV-1a 64 over the codes of a
-54-character text, 2,000,000 times (108 million characters): native
-0.18 s, `vm` 2.49 s.
+The same output for every command. `text.prom` is about 4 ms slower,
+on both engines, and all of it is in `as integer` (splitting a text into 30 million
+pieces takes 0.32 s on both; reading each piece `as integer` as well,
+0.67 s → 0.74 s). The program's TIR is the same,
+and so is the machine code of `kernel::integer_of` and
+`tnative::k_integer_of` in the two binaries, instruction for
+instruction: only where the linker places them, and the padding before
+them, differs. Against main before PR #129 (67661bf) the same command
+was within noise (94.32 → 94.46). It is a layout effect, not work this
+change adds; aligning the hot kernels is left for a later measurement.
+FNV-1a 64 over the codes of a 54-character text, 2,000,000 times (108
+million characters): native 0.18 s, `vm` 2.49 s.
 
-`prom` for aarch64-apple-darwin, stripped: 11,169,616 → 11,235,656 bytes
-(+66,040, +0.59%): the machine code and typed program of the larger
-parser, checker, formatter and language server (`__text` +31 KB,
-`__const` +21 KB), and about 10 KB of Rust. The seed: 2,817,995 →
-2,846,684 bytes. The browser playground's module (`wasm-opt -Oz`):
-2,393,785 → 2,416,850 bytes, gzip -9 944,652 → 952,743, brotli -q 11
-725,143 → 731,618 (+0.89%).
+`prom` for aarch64-apple-darwin, stripped: 10,772,544 → 10,805,480 bytes
+(+32,936, +0.31%): the machine code and typed program of the larger
+parser, checker, formatter and language server, and about 10 KB of
+Rust. The seed: 2,817,995 → 2,846,684 bytes. The browser playground's
+module (`wasm-opt -Oz`): 2,250,970 → 2,273,603 bytes, gzip -9 892,834 →
+900,962, brotli -q 11 685,205 → 690,780 (+0.81%).
 
 **Version.** The selfhost sources changed, so the key of what
 `.prom-cache/selfhost/` keeps changed with their hash. The format of kept
