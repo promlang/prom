@@ -141,12 +141,11 @@ pub(crate) fn modes_of(
         .zip(unsound)
         .zip(together)
         .map(|((tir, &unsound), &together)| {
-            let Decl::Flow(decl) = &p.modules[tir.module].ast.decls[tir.decl] else {
+            let Decl::Flow(decl) = &p.modules[tir.module].decls().decls[tir.decl] else {
                 unreachable!("the TIR of a flow")
             };
             let distinct = {
-                let mut names: Vec<&str> =
-                    decl.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                let mut names: Vec<&str> = decl.inputs.iter().map(|i| i.name.as_str()).collect();
                 names.sort_unstable();
                 names.windows(2).all(|w| w[0] != w[1])
             };
@@ -1648,11 +1647,10 @@ impl<'p> Runtime<'p, '_> {
     /// lay it out: its id in [`Runtime::program_types`] and the layouts
     /// ([`Runtime::typed_layouts`]; waits for them).
     pub(crate) fn typed_record(&self, m: usize, name: &str) -> Option<(TypeId, &'p Arc<Layouts>)> {
-        let decl = self.p.modules[m]
-            .ast
-            .decls
+        let decl = self
+            .decls(m)
             .iter()
-            .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))?;
+            .position(|d| matches!(d, Decl::Record(r) if r.name == name))?;
         self.typed_record_at(m, decl)
     }
 
@@ -2092,11 +2090,7 @@ impl<'p> Runtime<'p, '_> {
                 if names.split(',').any(|n| n == t.name) {
                     match tir {
                         true => eprint!("{}", t.dump(types, &layouts, self.p)),
-                        false => {
-                            if let Decl::Flow(f) = &self.p.modules[t.module].ast.decls[t.decl] {
-                                eprint!("{}", self.types_dump(f));
-                            }
-                        }
+                        false => eprint!("{}", self.types_dump(t.module, t.decl)),
                     }
                 }
             }
@@ -2174,30 +2168,6 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         prog
-    }
-
-    /// What `PROM_TYPES_DUMP` prints for `flow`: the type of each input
-    /// and variable, and how many reads may find a variable without a value.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn types_dump(&self, flow: &FlowDecl) -> String {
-        let types = self.checked_types();
-        let mut out = format!("types of flow {}:\n", flow.name.name);
-        match types.flow(flow) {
-            Some(ft) => {
-                for (n, t) in &ft.inputs {
-                    out.push_str(&format!("  input {n}: {}\n", types.show(*t, self.p)));
-                }
-                for (n, t) in &ft.vars {
-                    out.push_str(&format!("  {n}: {}\n", types.show(*t, self.p)));
-                }
-                out.push_str(&format!(
-                    "  reads that may find no value: {}\n",
-                    ft.maybe_unset_count()
-                ));
-            }
-            None => out.push_str("  (not checked)\n"),
-        }
-        out
     }
 
     /// The flows of `tirs` made ready to run: their slots, the flow each
@@ -2372,25 +2342,6 @@ impl<'p> Runtime<'p, '_> {
         unsafe { &*prog }
     }
 
-    /// Runtime entry point of the typed engine: runs `flow` with `inputs`
-    /// (one for each input it declares, in order), checked as today
-    /// (`vm_start`), on this engine or, for a flow that does not run
-    /// typed, on the dynamic one.
-    pub(super) fn typed_run(
-        &mut self,
-        m: usize,
-        flow: &'p FlowDecl,
-        inputs: Vec<Option<Value>>,
-    ) -> Result<Value, Halt> {
-        let decl = self.p.modules[m]
-            .ast
-            .decls
-            .iter()
-            .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
-            .expect("the flow is declared in its module");
-        self.typed_run_at(m, decl, inputs)
-    }
-
     /// The inputs of the flow that is declaration `decl` of module `m` in
     /// the typed program, in order, taken from `given` by their names;
     /// `None` when the program has no such flow.
@@ -2411,7 +2362,10 @@ impl<'p> Runtime<'p, '_> {
         )
     }
 
-    /// [`Runtime::typed_run`] of declaration `decl` of module `m`.
+    /// Runtime entry point of the typed engine: runs the flow that is
+    /// declaration `decl` of module `m` with `inputs` (one for each input
+    /// it declares, in order), checked as today (`vm_start`), on this
+    /// engine or, for a flow that does not run typed, on the dynamic one.
     pub(super) fn typed_run_at(
         &mut self,
         m: usize,
@@ -2563,7 +2517,7 @@ impl<'p> Runtime<'p, '_> {
     /// `prog` ([`DynParts::shapes`]).
     pub(super) fn input_shapes<'f>(&self, prog: &'f Program, fl: &Flow) -> &'f [InputShape] {
         prog.dyn_parts(fl).shapes.get_or_init(|| {
-            let Decl::Flow(flow) = &self.p.modules[fl.tir.module].ast.decls[fl.tir.decl] else {
+            let Decl::Flow(flow) = &self.decls(fl.tir.module)[fl.tir.decl] else {
                 unreachable!("the TIR of a flow")
             };
             flow.inputs
@@ -2571,7 +2525,7 @@ impl<'p> Runtime<'p, '_> {
                 .map(|i| {
                     let s = self.input_schema_in(fl.tir.module, i, true);
                     let key = s.shape_key();
-                    (i.name.name.clone(), s, key)
+                    (i.name.clone(), s, key)
                 })
                 .collect()
         })

@@ -197,9 +197,13 @@ fn wrong_inputs_are_refused_with_todays_message() {
         g.outside = false;
         c.programs += 1;
         for (m, module) in p.modules.iter().enumerate() {
-            for d in &module.ast.decls {
-                let prom::ast::Decl::Flow(f) = d else {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                let prom::ast::Decl::Flow(f) = decl else {
                     continue;
+                };
+                // What a run is given: the flow's declaration.
+                let prom::decls::Decl::Flow(sig) = &module.decls().decls[d] else {
+                    unreachable!("a flow")
                 };
                 let Some(ft) = types.flow(f) else {
                     continue;
@@ -232,7 +236,7 @@ fn wrong_inputs_are_refused_with_todays_message() {
                             continue;
                         }
                         given.insert(input.clone(), bad.clone());
-                        match rt.run(m, f, given) {
+                        match rt.run(m, sig, given) {
                             Err(Halt::Error(got)) => assert_eq!(
                                 got,
                                 e,

@@ -363,7 +363,9 @@ pub(crate) fn types_declared(p: &Project, types: &Types) -> bool {
         let declared = match types.get(id) {
             Type::Record { module, decl } => {
                 matches!(
-                    p.modules.get(*module).and_then(|m| m.ast.decls.get(*decl)),
+                    p.modules
+                        .get(*module)
+                        .and_then(|m| m.decls().decls.get(*decl)),
                     Some(Decl::Record(_))
                 ) && types.has_fields(id)
             }
@@ -371,7 +373,9 @@ pub(crate) fn types_declared(p: &Project, types: &Types) -> bool {
                 decl: Some((module, decl)),
                 ..
             } => matches!(
-                p.modules.get(*module).and_then(|m| m.ast.decls.get(*decl)),
+                p.modules
+                    .get(*module)
+                    .and_then(|m| m.decls().decls.get(*decl)),
                 Some(Decl::Choice(_))
             ),
             _ => true,
@@ -546,13 +550,10 @@ pub(crate) fn flows_of_project(
         .enumerate()
         .filter(|&(m, _)| p.lowers(m))
         .flat_map(|(m, module)| {
-            module
-                .ast
-                .decls
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| matches!(d, Decl::Flow(_)))
-                .map(move |(d, _)| (m, d))
+            module.decls().decls.iter().filter_map(move |d| match d {
+                Decl::Flow(f) => Some((m, f.decl)),
+                _ => None,
+            })
         })
         .collect();
     let FlowsAlone {

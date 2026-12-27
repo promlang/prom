@@ -10,7 +10,7 @@
 //! Only the paths that fail call these, so a run that goes well never
 //! does: each is kept out of line.
 
-use crate::ast::BinOp;
+use crate::ops::BinOp;
 
 /// The words of a built-in's phrase, as messages name it: `count of`,
 /// `sorted`, `mod`, `as text`. A name that is not a built-in's (`has`,

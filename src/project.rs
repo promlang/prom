@@ -68,12 +68,24 @@ pub struct Module {
     pub ast: Ast,
 }
 
+impl Module {
+    /// The module's declarations as run time reads them
+    /// ([`crate::decls`]): lowered from its tree the first time they are
+    /// read, and made again when the tree is replaced.
+    #[inline]
+    pub fn decls(&self) -> &crate::decls::ModuleDecls {
+        self.ast.decls()
+    }
+}
+
 /// The tree of a module: made when the project is, or, for the selfhost
 /// programs' declarations linked into prom, decoded the first time
 /// something reads it (spec/typed.md §6.52). Reads as the [`File`].
 pub struct Ast {
     tree: std::sync::OnceLock<Arc<File>>,
     make: Option<Box<dyn Fn() -> File + Send + Sync>>,
+    /// The declarations lowered from the tree ([`Module::decls`]).
+    decls: std::sync::OnceLock<crate::decls::ModuleDecls>,
 }
 
 impl Ast {
@@ -82,7 +94,15 @@ impl Ast {
         Ast {
             tree: std::sync::OnceLock::new(),
             make: Some(Box::new(make)),
+            decls: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The declarations lowered from the tree, lowered now if they were
+    /// not (the tree made now too, if it was not).
+    pub fn decls(&self) -> &crate::decls::ModuleDecls {
+        self.decls
+            .get_or_init(|| crate::runtime::tir::lower_decls(self.arc()))
     }
 
     /// The tree, made now if it was not.
@@ -99,6 +119,7 @@ impl From<Arc<File>> for Ast {
         Ast {
             tree: std::sync::OnceLock::from(tree),
             make: None,
+            decls: std::sync::OnceLock::new(),
         }
     }
 }

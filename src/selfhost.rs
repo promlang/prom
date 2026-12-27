@@ -872,7 +872,8 @@ pub(crate) enum DeclKind {
 impl Selfhost {
     /// The place among the declarations of module `m` of the flow or
     /// record `name`: from the names linked into prom when the program is,
-    /// without decoding the module's tree; else from the tree.
+    /// without decoding the module's tree; else from its declarations
+    /// ([`crate::decls`]).
     pub(crate) fn decl_of(&self, m: usize, kind: DeclKind, name: &str) -> Option<usize> {
         let module = self.project.modules.get(m)?;
         if let Some(names) = &self.names {
@@ -885,9 +886,9 @@ impl Selfhost {
             }
             return None;
         }
-        module.ast.decls.iter().position(|d| match (d, kind) {
-            (crate::ast::Decl::Flow(f), DeclKind::Flow) => f.name.name == name,
-            (crate::ast::Decl::Record(r), DeclKind::Record) => r.name.name == name,
+        module.decls().decls.iter().position(|d| match (d, kind) {
+            (crate::decls::Decl::Flow(f), DeclKind::Flow) => f.name == name,
+            (crate::decls::Decl::Record(r), DeclKind::Record) => r.name == name,
             _ => false,
         })
     }
@@ -3103,9 +3104,10 @@ pub mod linking {
             .map(|&(rel, flow)| {
                 let m = p.modules.iter().position(|m| m.rel == rel);
                 m.and_then(|m| {
-                    let d = p.modules[m].ast.decls.iter().position(
-                        |d| matches!(d, crate::ast::Decl::Flow(f) if f.name.name == flow),
-                    );
+                    let d =
+                        p.modules[m].decls().decls.iter().position(
+                            |d| matches!(d, crate::decls::Decl::Flow(f) if f.name == flow),
+                        );
                     Some((m, d?))
                 })
                 .ok_or_else(|| format!("the selfhost programs have no flow {flow} in {rel}"))
@@ -3215,6 +3217,12 @@ pub mod linking {
     /// fields and options are for. What the program says instead (the
     /// flows' bodies and types) is left out. Empty if it cannot be kept
     /// (never), and the file is then read when prom runs.
+    ///
+    /// At run time this tree is decoded only to lower the module's
+    /// declarations from it ([`crate::project::Module::decls`]), which is
+    /// all that reads it (spec/typed.md §6.78); the declarations
+    /// themselves go into the image with the lowered TIR's codec
+    /// (PROM-156 step 6).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn declarations(file: FileId, tree: &File) -> Vec<u8> {
         // A copy of the tree, through its bytes.

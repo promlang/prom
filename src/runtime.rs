@@ -4,7 +4,8 @@
 //! It assumes the project passed `prom check`; problems that check rules out
 //! are reported as plain errors here rather than diagnosed again.
 
-use crate::ast::*;
+use crate::decls::{Decl, FlowSig, InputSig, RecordShape, TypeName};
+use crate::ops::BinOp;
 use crate::project::{Model, Project, name_key};
 use crate::value::{FieldSchema, OptionSchema, Payload, Schema, Text, Value};
 use std::collections::HashMap;
@@ -137,7 +138,8 @@ pub struct Asked {
 /// The shape of a record type or of a choice with fields, kept in
 /// [`Shapes`].
 /// The fields of each record type and the options of each choice with
-/// fields met in the inputs of flows, by the address of the declaration, so
+/// fields met in the inputs of flows, by the module and place of the
+/// declaration ([`crate::decls`]), so
 /// that every input of a type shares one shape, in every run of a project,
 /// and a value checked for one flow is known to fit all of them (see
 /// [`crate::value::Payload`]). Kept in the [`Project`], whose declarations
@@ -152,7 +154,7 @@ pub struct Asked {
 /// lowering uses ([`Runtime::checked_types`]).
 #[derive(Default)]
 pub struct Shapes {
-    shapes: std::sync::RwLock<HashMap<usize, Shape>>,
+    shapes: std::sync::RwLock<HashMap<DeclAt, Shape>>,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
     /// How `checked` is worked out when nothing set it, for a project read
@@ -280,9 +282,15 @@ fn default_types(p: &Project) -> crate::types::Types {
 impl Shapes {
     /// Forgets the types kept, when the trees of the project are replaced
     /// (`crate::selfhost::load_cached`): they are found by the addresses of
-    /// the old trees.
+    /// the old trees. And the shapes and places of the record types and
+    /// choices, which were those of the old declarations.
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
+        self.shapes
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.types.take();
         #[cfg(prom_native)]
         {
             self.typed_native.take();
@@ -412,7 +420,7 @@ impl Shapes {
         self.code_cache.get().map(std::path::PathBuf::as_path)
     }
 
-    fn get(&self, at: usize) -> Option<Shape> {
+    fn get(&self, at: DeclAt) -> Option<Shape> {
         let shapes = self.shapes.read().unwrap_or_else(|e| e.into_inner());
         shapes.get(&at).map(|s| match s {
             Shape::Record(f, id) => Shape::Record(f.clone(), *id),
@@ -420,11 +428,14 @@ impl Shapes {
         })
     }
 
-    fn insert(&self, at: usize, shape: Shape) {
+    fn insert(&self, at: DeclAt, shape: Shape) {
         let mut shapes = self.shapes.write().unwrap_or_else(|e| e.into_inner());
         shapes.entry(at).or_insert(shape);
     }
 }
+
+/// A declaration: its module and its place there.
+type DeclAt = (usize, usize);
 
 enum Shape {
     Record(Arc<Vec<FieldSchema>>, u64),
@@ -582,37 +593,37 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     // ----- names -----
 
-    pub fn flow(&self, m: usize, name: &str) -> Option<&'p FlowDecl> {
-        self.p.modules[m].ast.decls.iter().find_map(|d| match d {
-            Decl::Flow(f) if f.name.name == name => Some(f),
+    /// The declarations of module `m` ([`crate::decls`]).
+    #[inline]
+    fn decls(&self, m: usize) -> &'p [crate::decls::Decl] {
+        &self.p.modules[m].decls().decls
+    }
+
+    pub fn flow(&self, m: usize, name: &str) -> Option<&'p FlowSig> {
+        self.decls(m).iter().find_map(|d| match d {
+            Decl::Flow(f) if f.name == name => Some(f),
             _ => None,
         })
     }
 
     /// The place of flow `name` among the declarations of module `m`.
-    fn flow_at(&self, m: usize, name: &str) -> Option<usize> {
-        self.p.modules[m]
-            .ast
-            .decls
-            .iter()
-            .position(|d| matches!(d, Decl::Flow(f) if f.name.name == name))
+    pub(crate) fn flow_at(&self, m: usize, name: &str) -> Option<usize> {
+        self.flow(m, name).map(|f| f.decl)
     }
 
-    pub fn flows(&self, m: usize) -> Vec<&'p FlowDecl> {
-        self.p.modules[m]
-            .ast
-            .decls
+    pub fn flows(&self, m: usize) -> Vec<&'p FlowSig> {
+        self.decls(m)
             .iter()
             .filter_map(|d| if let Decl::Flow(f) = d { Some(f) } else { None })
             .collect()
     }
 
     pub fn module(&self, m: usize, name: &str) -> Option<usize> {
-        for d in &self.p.modules[m].ast.decls {
+        for d in self.decls(m) {
             if let Decl::Use(u) = d
-                && u.local_name().name == name
+                && u.local == name
             {
-                return self.p.modules.iter().position(|x| x.rel == u.path());
+                return self.p.modules.iter().position(|x| x.rel == u.path);
             }
         }
         let key = name_key(name);
@@ -627,32 +638,33 @@ impl<'p, 'a> Runtime<'p, 'a> {
         if hits.len() == 1 { Some(hits[0]) } else { None }
     }
 
-    fn type_decl(&self, m: usize, q: &QualName) -> Option<(usize, &'p Decl)> {
+    /// The record type or choice the dotted name `q` names from module
+    /// `m`: its module, its place there and its declaration.
+    fn type_decl(&self, m: usize, q: &[String]) -> Option<(usize, usize, &'p Decl)> {
         let is_type = |d: &Decl, n: &str| {
-            matches!(d, Decl::Record(r) if r.name.name == n)
-                || matches!(d, Decl::Choice(c) if c.name.name == n)
+            matches!(d, Decl::Record(r) if r.name == n)
+                || matches!(d, Decl::Choice(c) if c.name == n)
         };
-        match q.parts.as_slice() {
+        match q {
             [n] => {
                 // The first declaration of each file, as `prom check` reads
                 // a name declared twice in one file: the one of module `m`,
                 // or else the only one in the project.
-                let hits = self.types().get(n.name.as_str())?;
+                let hits = self.types().get(n.as_str())?;
                 let &(t, d) = match hits.iter().find(|(t, _)| *t == m) {
                     Some(hit) => hit,
                     None if hits.len() == 1 => &hits[0],
                     None => return None,
                 };
-                Some((t, &self.p.modules[t].ast.decls[d]))
+                Some((t, d, &self.decls(t)[d]))
             }
             [module, n] => {
-                let t = self.module(m, &module.name)?;
-                self.p.modules[t]
-                    .ast
-                    .decls
+                let t = self.module(m, module)?;
+                self.decls(t)
                     .iter()
-                    .find(|d| is_type(d, &n.name))
-                    .map(|d| (t, d))
+                    .enumerate()
+                    .find(|(_, d)| is_type(d, n))
+                    .map(|(d, decl)| (t, d, decl))
             }
             _ => None,
         }
@@ -672,30 +684,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
         })
     }
 
-    /// Whether `e`, quoted text, is an answer: the checker found a value of
-    /// a choice without fields wanted there, and the text is spelled like
-    /// one of its answers (core.md §4.2). A flow lowered with every value
-    /// `dyn` makes it the answer too, as the dynamic engines did.
-    pub(crate) fn quoted_answer(&self, e: &Expr) -> bool {
-        let ExprKind::Str(s) = &e.kind else {
-            return false;
-        };
-        let types = self.checked_types();
-        types.expr(e).is_some_and(|t| {
-            types.variant(t).is_none()
-                && matches!(types.get(t), crate::types::Type::Choice { options, .. } if options.iter().any(|o| o == s))
-        })
-    }
-
     /// Where each record type and choice is declared ([`Shapes`]).
     fn types(&self) -> &'p HashMap<String, Vec<(usize, usize)>> {
         self.p.shapes.types.get_or_init(|| {
             let mut types: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
             for (t, module) in self.p.modules.iter().enumerate() {
-                for (d, decl) in module.ast.decls.iter().enumerate() {
+                for (d, decl) in module.decls().decls.iter().enumerate() {
                     let name = match decl {
-                        Decl::Record(r) => &r.name.name,
-                        Decl::Choice(c) => &c.name.name,
+                        Decl::Record(r) => &r.name,
+                        Decl::Choice(c) => &c.name,
                         _ => continue,
                     };
                     let at = types.entry(name.clone()).or_default();
@@ -708,58 +705,55 @@ impl<'p, 'a> Runtime<'p, 'a> {
         })
     }
 
-    pub fn schema(&self, m: usize, t: &TypeRef) -> Schema {
+    pub fn schema(&self, m: usize, t: &TypeName) -> Schema {
         self.schema_in(m, t, &mut vec![], false)
     }
 
     /// [`Runtime::schema`], with the shape of each record type (and choice
     /// with fields) the one the project keeps, as the inputs of flows have
     /// it: built once, the same wherever the type is met.
-    pub(crate) fn shared_schema(&self, m: usize, t: &TypeRef) -> Schema {
+    pub(crate) fn shared_schema(&self, m: usize, t: &TypeName) -> Schema {
         self.schema_in(m, t, &mut vec![], true)
     }
 
     /// `node.ask`, the type of a record written out: the option `ask` when
     /// `node` is a choice with fields that has it.
-    pub fn variant_kind(&self, m: usize, q: &QualName) -> Option<&'p str> {
-        let (last, prefix) = q.parts.split_last()?;
+    pub fn variant_kind(&self, m: usize, q: &[String]) -> Option<&'p str> {
+        let (last, prefix) = q.split_last()?;
         if prefix.is_empty() {
             return None;
         }
-        let pq = QualName {
-            parts: prefix.to_vec(),
-            span: q.span,
-        };
-        match self.type_decl(m, &pq)? {
-            (_, Decl::Choice(c)) if c.has_fields() => c
+        match self.type_decl(m, prefix)? {
+            (_, _, Decl::Choice(c)) if c.has_fields() => c
                 .options
                 .iter()
-                .find(|o| o.name.name == last.name)
-                .map(|o| o.name.name.as_str()),
+                .find(|o| o.name == *last)
+                .map(|o| o.name.as_str()),
             _ => None,
         }
     }
 
-    /// The shape of the record type `r`, declared in module `dm` (see
-    /// [`Runtime::schema_in`]).
+    /// The shape of the record type `r`, declaration `d` of module `dm`
+    /// (see [`Runtime::schema_in`]).
     fn record_shape(
         &self,
         dm: usize,
-        r: &RecordDecl,
-        above: &mut Vec<(usize, Above)>,
+        d: usize,
+        r: &RecordShape,
+        above: &mut Vec<(DeclAt, Above)>,
         shared: bool,
     ) -> Schema {
-        let at = r as *const RecordDecl as usize;
+        let at = (dm, d);
         if let Some((_, Above::Record(fields, id))) = above.iter().find(|(a, _)| *a == at) {
             return Schema::Again {
-                name: r.name.name.clone(),
+                name: r.name.clone(),
                 fields: fields.clone(),
                 id: *id,
             };
         }
         if shared && let Some(Shape::Record(fields, id)) = self.p.shapes.get(at) {
             return Schema::Record {
-                name: r.name.name.clone(),
+                name: r.name.clone(),
                 fields: fields.clone(),
                 id,
             };
@@ -772,7 +766,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 .iter()
                 .map(|f| {
                     FieldSchema::new(
-                        f.name.name.clone(),
+                        f.name.clone(),
                         self.schema_in(dm, &f.ty, above, shared),
                         f.optional,
                         f.desc.clone(),
@@ -786,7 +780,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             self.p.shapes.insert(at, Shape::Record(fields.clone(), id));
         }
         Schema::Record {
-            name: r.name.name.clone(),
+            name: r.name.clone(),
             fields,
             id,
         }
@@ -802,21 +796,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
     fn schema_in(
         &self,
         m: usize,
-        t: &TypeRef,
-        above: &mut Vec<(usize, Above)>,
+        t: &TypeName,
+        above: &mut Vec<(DeclAt, Above)>,
         shared: bool,
     ) -> Schema {
         match t {
-            TypeRef::YesNo(_) => Schema::Bool,
-            TypeRef::List(i, _) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
-            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
-            TypeRef::OneOf(opts, _) => Schema::Choice {
+            TypeName::YesNo => Schema::Bool,
+            TypeName::List(i) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
+            TypeName::Table(i) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
+            TypeName::OneOf(opts) => Schema::Choice {
                 name: None,
-                options: opts.iter().map(|o| (o.name.clone(), None)).collect(),
+                options: opts.iter().map(|o| (o.clone(), None)).collect(),
             },
-            TypeRef::Named(q) => {
-                if let [n] = q.parts.as_slice() {
-                    match n.name.as_str() {
+            TypeName::Named(q) => {
+                if let [n] = q.as_slice() {
+                    match n.as_str() {
                         "text" => return Schema::Text,
                         "number" => return Schema::Number,
                         "integer" => return Schema::Integer,
@@ -824,21 +818,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
                 match self.type_decl(m, q) {
-                    Some((dm, Decl::Record(r))) => self.record_shape(dm, r, above, shared),
-                    Some((dm, Decl::Choice(c))) if c.has_fields() => {
-                        let at = c as *const ChoiceDecl as usize;
+                    Some((dm, d, Decl::Record(r))) => self.record_shape(dm, d, r, above, shared),
+                    Some((dm, d, Decl::Choice(c))) if c.has_fields() => {
+                        let at = (dm, d);
                         if let Some((_, Above::Variant(options, id))) =
                             above.iter().find(|(a, _)| *a == at)
                         {
                             return Schema::AgainVariant {
-                                name: c.name.name.clone(),
+                                name: c.name.clone(),
                                 options: options.clone(),
                                 id: *id,
                             };
                         }
                         if shared && let Some(Shape::Variant(options, id)) = self.p.shapes.get(at) {
                             return Schema::Variant {
-                                name: c.name.name.clone(),
+                                name: c.name.clone(),
                                 options: options.clone(),
                                 id,
                             };
@@ -850,7 +844,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 .options
                                 .iter()
                                 .map(|o| OptionSchema {
-                                    name: o.name.name.clone(),
+                                    name: o.name.clone(),
                                     desc: o.desc.clone(),
                                     fields: o
                                         .fields
@@ -858,7 +852,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                         .flatten()
                                         .map(|f| {
                                             FieldSchema::new(
-                                                f.name.name.clone(),
+                                                f.name.clone(),
                                                 self.schema_in(dm, &f.ty, above, shared),
                                                 f.optional,
                                                 f.desc.clone(),
@@ -876,17 +870,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 .insert(at, Shape::Variant(options.clone(), id));
                         }
                         Schema::Variant {
-                            name: c.name.name.clone(),
+                            name: c.name.clone(),
                             options,
                             id,
                         }
                     }
-                    Some((_, Decl::Choice(c))) => Schema::Choice {
-                        name: Some(c.name.name.clone()),
+                    Some((_, _, Decl::Choice(c))) => Schema::Choice {
+                        name: Some(c.name.clone()),
                         options: c
                             .options
                             .iter()
-                            .map(|o| (o.name.name.clone(), o.desc.clone()))
+                            .map(|o| (o.name.clone(), o.desc.clone()))
                             .collect(),
                     },
                     _ => Schema::Any,
@@ -895,42 +889,32 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    pub fn input_schema(&self, m: usize, i: &Input) -> Schema {
+    pub fn input_schema(&self, m: usize, i: &InputSig) -> Schema {
         self.input_schema_in(m, i, false)
     }
 
-    fn input_schema_in(&self, m: usize, i: &Input, shared: bool) -> Schema {
-        let named;
-        let t = match &i.ty {
-            Some(t) => t,
-            None => {
-                named = TypeRef::Named(QualName {
-                    parts: vec![i.name.clone()],
-                    span: i.name.span,
-                });
-                &named
-            }
-        };
-        self.schema_in(m, t, &mut vec![], shared)
+    fn input_schema_in(&self, m: usize, i: &InputSig, shared: bool) -> Schema {
+        self.schema_in(m, &i.ty, &mut vec![], shared)
     }
 
-    /// The file a document given with `with` names, from the project's
-    /// folder, for lowering ([`tir::AskDoc`]): `None` when it names none.
-    pub(crate) fn document_path(&self, m: usize, q: &QualName) -> Option<String> {
+    /// The file a document given with `with` names (its dotted name `q`),
+    /// from the project's folder, for lowering ([`tir::AskDoc`]): `None`
+    /// when it names none.
+    pub(crate) fn document_path(&self, m: usize, q: &[String]) -> Option<String> {
         let p = self.p;
         let local = |mm: usize, n: &str| {
-            p.modules[mm].ast.decls.iter().find_map(|d| match d {
-                Decl::Knowledge(k) if k.name.name == n => Some(k.path.clone()),
+            self.decls(mm).iter().find_map(|d| match d {
+                Decl::Knowledge(k) if k.name == n => Some(k.path.clone()),
                 _ => None,
             })
         };
-        match q.parts.as_slice() {
-            [n] => local(m, &n.name).or_else(|| {
-                let key = name_key(&n.name);
+        match q {
+            [n] => local(m, n).or_else(|| {
+                let key = name_key(n);
                 let hits: Vec<_> = p.knowledge.iter().filter(|k| k.key == key).collect();
                 (hits.len() == 1).then(|| hits[0].rel.clone())
             }),
-            [module, n] => self.module(m, &module.name).and_then(|t| local(t, &n.name)),
+            [module, n] => self.module(m, module).and_then(|t| local(t, n)),
             _ => None,
         }
     }
@@ -959,13 +943,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
     pub fn run(
         &mut self,
         m: usize,
-        flow: &'p FlowDecl,
+        flow: &'p FlowSig,
         given: HashMap<String, Value>,
     ) -> Result<Value, Halt> {
         let inputs: Vec<Option<Value>> = flow
             .inputs
             .iter()
-            .map(|i| given.get(&i.name.name).cloned())
+            .map(|i| given.get(&i.name).cloned())
             .collect();
         // The run holds what it is given; a value the caller no longer has
         // can go when the run is done with it.
@@ -975,18 +959,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
         if !self.p.lowers(m) {
             return Err(Halt::Error(format!(
                 "cannot run `{}`: {} is not used by the file given, and the folder has errors (`prom check .` shows them)",
-                flow.name.name, self.p.modules[m].rel
+                flow.name, self.p.modules[m].rel
             )));
         }
         if self.depth > 0 || cfg!(target_arch = "wasm32") {
             // In WebAssembly there are no threads; the host sets the stack size.
-            return self.run_flow(m, flow, inputs);
+            return self.run_flow(m, flow.decl, inputs);
         }
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("prom-run".into())
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(scope, || self.run_flow(m, flow, inputs))
+                .spawn_scoped(scope, || self.run_flow(m, flow.decl, inputs))
                 .map_err(|e| Halt::Error(format!("cannot start the run: {e}")))?
                 .join()
                 .unwrap_or_else(|_| Err(Halt::Error("the run crashed".into())))
@@ -1000,16 +984,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
     pub(crate) fn run_here(
         &mut self,
         m: usize,
-        flow: &'p FlowDecl,
+        flow: &'p FlowSig,
         given: HashMap<String, Value>,
     ) -> Result<Value, Halt> {
         let inputs: Vec<Option<Value>> = flow
             .inputs
             .iter()
-            .map(|i| given.get(&i.name.name).cloned())
+            .map(|i| given.get(&i.name).cloned())
             .collect();
         drop(given);
-        self.run_flow(m, flow, inputs)
+        self.run_flow(m, flow.decl, inputs)
     }
 
     /// [`Runtime::run_here`] of the flow that is declaration `decl` of
@@ -1028,20 +1012,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
             drop(given);
             return self.typed_run_at(m, decl, inputs);
         }
-        match self.p.modules[m].ast.decls.get(decl) {
+        match self.decls(m).get(decl) {
             Some(Decl::Flow(f)) => self.run_here(m, f, given),
             _ => Err(Halt::Error(format!("no flow is declaration {decl}"))),
         }
     }
 
-    /// Runs `flow` with `inputs`, one for each input it declares, in order.
+    /// Runs the flow that is declaration `decl` of module `m` with
+    /// `inputs`, one for each input it declares, in order.
     fn run_flow(
         &mut self,
         m: usize,
-        flow: &'p FlowDecl,
+        decl: usize,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        self.typed_run(m, flow, inputs)
+        self.typed_run_at(m, decl, inputs)
     }
 
     /// Asks question `q` of flow `flow` of module `m` about `values`

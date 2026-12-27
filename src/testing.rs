@@ -1,10 +1,9 @@
 //! `prom test`: run each `test` with pretended answers and compare the path
 //! (or the stop message) with what the test expects.
 
-use crate::ast::*;
+use crate::decls::{Decl, Expect, FlowSig, Lit, TestCase, dotted};
 use crate::project::Project;
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime, StepKey};
-use crate::span::{FileId, Span};
 use crate::trace;
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -55,46 +54,43 @@ pub struct TestReport {
 }
 
 /// A value written in a test (no variables: bare names are answers).
-pub fn literal(e: &Expr) -> Result<Value, String> {
+pub fn literal(e: &Lit) -> Result<Value, String> {
     literal_in(e, &|_| None)
 }
 
 /// A value written in a test, where `variant` tells the option a type
-/// written out names, if it is one of a choice with fields: `node.ask`
-/// in `node.ask { ... }` and `node.done`.
-pub fn literal_in(
-    e: &Expr,
-    variant: &dyn Fn(&QualName) -> Option<String>,
-) -> Result<Value, String> {
-    let literal = |e: &Expr| literal_in(e, variant);
+/// written out names (as dotted parts), if it is one of a choice with
+/// fields: `node.ask` in `node.ask { ... }` and `node.done`.
+pub fn literal_in(e: &Lit, variant: &dyn Fn(&[String]) -> Option<String>) -> Result<Value, String> {
+    let literal = |e: &Lit| literal_in(e, variant);
     let kind =
-        |q: &QualName| variant(q).map(|k| ("kind".to_string(), Value::Choice(k.as_str().into())));
-    Ok(match &e.kind {
-        ExprKind::Int(n) => Value::Int(*n),
-        ExprKind::Float(f) => Value::Num(*f),
-        ExprKind::Str(s) => Value::text(s.as_str()),
-        ExprKind::Bool(b) => Value::Bool(*b),
-        ExprKind::Missing => Value::Missing,
-        ExprKind::Var(n) => Value::Choice(n.as_str().into()),
-        ExprKind::Unary(UnOp::Neg, i) => match literal(i)? {
+        |q: &[String]| variant(q).map(|k| ("kind".to_string(), Value::Choice(k.as_str().into())));
+    Ok(match e {
+        Lit::Int(n) => Value::Int(*n),
+        Lit::Float(f) => Value::Num(*f),
+        Lit::Str(s) => Value::text(s.as_str()),
+        Lit::Bool(b) => Value::Bool(*b),
+        Lit::Missing => Value::Missing,
+        Lit::Name(n) => Value::Choice(n.as_str().into()),
+        Lit::Neg(i) => match literal(i)? {
             Value::Int(n) => Value::Int(n.checked_neg().ok_or(crate::runtime::says::TOO_LARGE)?),
             Value::Num(n) => Value::Num(-n),
             _ => return Err("`-` needs a number".into()),
         },
-        ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Result<_, _>>()?),
-        ExprKind::Record { fields, ty } => {
+        Lit::List(items) => Value::list(items.iter().map(literal).collect::<Result<_, _>>()?),
+        Lit::Record { fields, ty } => {
             let mut out = BTreeMap::new();
             for (k, v) in fields {
-                out.insert(k.name.clone(), literal(v)?);
+                out.insert(k.clone(), literal(v)?);
             }
-            out.extend(ty.as_ref().and_then(kind));
+            out.extend(ty.as_deref().and_then(kind));
             Value::record(out)
         }
-        ExprKind::Field(..) => match e.as_qual().as_ref().and_then(kind) {
+        Lit::Path(q) => match kind(q) {
             Some(k) => Value::record(BTreeMap::from([k])),
             None => return Err("tests can only use plain values".into()),
         },
-        _ => return Err("tests can only use plain values".into()),
+        Lit::Other => return Err("tests can only use plain values".into()),
     })
 }
 
@@ -117,64 +113,29 @@ fn same_result(want: &Value, got: &Value) -> bool {
     }
 }
 
-fn ask_names(stmts: &[Stmt], out: &mut Vec<String>) {
-    for s in stmts {
-        match s {
-            Stmt::Ask(a) => out.push(a.name.name.clone()),
-            Stmt::If {
-                then, otherwise, ..
-            } => {
-                ask_names(then, out);
-                if let Some(b) = otherwise {
-                    ask_names(b, out);
-                }
-            }
-            Stmt::When(g) => {
-                for arm in &g.arms {
-                    ask_names(&arm.body, out);
-                }
-                if let Some(b) = &g.otherwise {
-                    ask_names(b, out);
-                }
-            }
-            Stmt::ForEach { body, .. }
-            | Stmt::ForRange { body, .. }
-            | Stmt::RepeatWhile { body, .. } => ask_names(body, out),
-            Stmt::Together { branches, .. } => ask_names(branches, out),
-            _ => {}
-        }
-    }
-}
-
-fn has_ask(flow: &FlowDecl, name: &str) -> bool {
-    let mut names = vec![];
-    ask_names(&flow.body, &mut names);
-    names.iter().any(|n| n == name)
-}
-
 /// `q`, `module.q`, `flow.q`, `module.flow.q` → the question it names.
-fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &QualName) -> Option<StepKey> {
+fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &[String]) -> Option<StepKey> {
     let key = |module: usize, f: &str, s: &str| StepKey {
         module,
         flow: f.to_string(),
         step: s.to_string(),
     };
-    match q.parts.as_slice() {
-        [s] => Some(key(m, flow, &s.name)),
+    match q {
+        [s] => Some(key(m, flow, s)),
         [a, s] => {
-            if let Some(t) = rt.module(m, &a.name) {
-                let hits: Vec<&FlowDecl> = rt
+            if let Some(t) = rt.module(m, a) {
+                let hits: Vec<&FlowSig> = rt
                     .flows(t)
                     .into_iter()
-                    .filter(|f| has_ask(f, &s.name))
+                    .filter(|f| f.asks.iter().any(|n| n == s))
                     .collect();
                 if let [f] = hits.as_slice() {
-                    return Some(key(t, &f.name.name, &s.name));
+                    return Some(key(t, &f.name, s));
                 }
             }
-            Some(key(m, &a.name, &s.name))
+            Some(key(m, a, s))
         }
-        [a, f, s] => rt.module(m, &a.name).map(|t| key(t, &f.name, &s.name)),
+        [a, f, s] => rt.module(m, a).map(|t| key(t, f, s)),
         _ => None,
     }
 }
@@ -189,7 +150,6 @@ pub fn question_name(p: &Project, m: usize, flow: &str, key: &StepKey) -> Option
     };
     let rt = Runtime::new(p, &none);
     let short = &p.modules[key.module].short;
-    let span = Span::new(FileId(0), 0, 0);
     let candidates: [&[&str]; 4] = [
         &[&key.step],
         &[&key.flow, &key.step],
@@ -197,16 +157,7 @@ pub fn question_name(p: &Project, m: usize, flow: &str, key: &StepKey) -> Option
         &[short, &key.flow, &key.step],
     ];
     candidates.into_iter().find_map(|parts| {
-        let q = QualName {
-            parts: parts
-                .iter()
-                .map(|n| Ident {
-                    name: n.to_string(),
-                    span,
-                })
-                .collect(),
-            span,
-        };
+        let q: Vec<String> = parts.iter().map(|n| n.to_string()).collect();
         (resolve_step(&rt, m, flow, &q).as_ref() == Some(key)).then(|| parts.join("."))
     })
 }
@@ -228,7 +179,7 @@ pub fn run_tests_in(
         if !only(m) || !p.lowers(m) {
             continue;
         }
-        for d in &module.ast.decls {
+        for d in &module.decls().decls {
             let Decl::Test(t) = d else { continue };
             let outcome = run_one(p, m, t, live);
             reports.push(TestReport {
@@ -243,14 +194,14 @@ pub fn run_tests_in(
 
 /// What a test runs: its flow, its inputs and its pretended answers.
 pub struct Plan<'p> {
-    pub flow: &'p FlowDecl,
+    pub flow: &'p FlowSig,
     pub inputs: HashMap<String, Value>,
     pub answers: HashMap<StepKey, VecDeque<Value>>,
 }
 
 /// The flow, inputs and pretended answers of test `t` in module `m`, or why
 /// the test cannot run.
-pub fn plan<'p>(p: &'p Project, m: usize, t: &TestDecl) -> Result<Plan<'p>, String> {
+pub fn plan<'p>(p: &'p Project, m: usize, t: &TestCase) -> Result<Plan<'p>, String> {
     // Resolve names with a runtime that never asks anything.
     let none = Pretend {
         answers: Mutex::new(HashMap::new()),
@@ -258,7 +209,7 @@ pub fn plan<'p>(p: &'p Project, m: usize, t: &TestDecl) -> Result<Plan<'p>, Stri
     };
     let names = Runtime::new(p, &none);
     let flow = match &t.flow {
-        Some(n) => names.flow(m, &n.name),
+        Some(n) => names.flow(m, n),
         None => {
             let all = names.flows(m);
             if all.len() == 1 { Some(all[0]) } else { None }
@@ -267,28 +218,28 @@ pub fn plan<'p>(p: &'p Project, m: usize, t: &TestDecl) -> Result<Plan<'p>, Stri
     let Some(flow) = flow else {
         return Err("cannot tell which flow this test is for".into());
     };
-    let fname = flow.name.name.clone();
+    let fname = flow.name.clone();
 
-    let variant = |q: &QualName| names.variant_kind(m, q).map(str::to_string);
-    let literal = |e: &Expr| literal_in(e, &variant);
+    let variant = |q: &[String]| names.variant_kind(m, q).map(str::to_string);
+    let literal = |e: &Lit| literal_in(e, &variant);
     let mut inputs = HashMap::new();
     for (n, e) in &t.inputs {
         match literal(e) {
             Ok(v) => {
-                inputs.insert(n.name.clone(), v);
+                inputs.insert(n.clone(), v);
             }
-            Err(err) => return Err(format!("input `{}`: {err}", n.name)),
+            Err(err) => return Err(format!("input `{n}`: {err}")),
         }
     }
     let mut answers: HashMap<StepKey, VecDeque<Value>> = HashMap::new();
     for pr in &t.pretends {
         let Some(key) = resolve_step(&names, m, &fname, &pr.target) else {
-            return Err(format!("no question `{}`", pr.target.text()));
+            return Err(format!("no question `{}`", dotted(&pr.target)));
         };
         for v in &pr.values {
             match literal(v) {
                 Ok(v) => answers.entry(key.clone()).or_default().push_back(v),
-                Err(err) => return Err(format!("pretend `{}`: {err}", pr.target.text())),
+                Err(err) => return Err(format!("pretend `{}`: {err}", dotted(&pr.target))),
             }
         }
     }
@@ -299,7 +250,7 @@ pub fn plan<'p>(p: &'p Project, m: usize, t: &TestDecl) -> Result<Plan<'p>, Stri
     })
 }
 
-fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcome {
+fn run_one(p: &Project, m: usize, t: &TestCase, live: Option<&dyn Ai>) -> Outcome {
     let Plan {
         flow,
         inputs,
@@ -313,15 +264,15 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
         live: None,
     };
     let names = Runtime::new(p, &none);
-    let fname = flow.name.name.clone();
-    let variant = |q: &QualName| names.variant_kind(m, q).map(str::to_string);
-    let literal = |e: &Expr| literal_in(e, &variant);
+    let fname = flow.name.clone();
+    let variant = |q: &[String]| names.variant_kind(m, q).map(str::to_string);
+    let literal = |e: &Lit| literal_in(e, &variant);
     let expected: Result<Vec<StepKey>, String> = match &t.expect {
         Some(Expect::Steps(steps)) => steps
             .iter()
             .map(|q| {
                 resolve_step(&names, m, &fname, q)
-                    .ok_or_else(|| format!("no question `{}`", q.text()))
+                    .ok_or_else(|| format!("no question `{}`", dotted(q)))
             })
             .collect(),
         _ => Ok(vec![]),

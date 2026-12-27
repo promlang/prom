@@ -838,7 +838,11 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
     }
     let mut runs = 0;
     let mut failed = 0;
-    for flow in rt.flows(0) {
+    // The checker's types of each flow, found by its tree.
+    for flow in p.modules[0].ast.decls.iter().filter_map(|d| match d {
+        crate::ast::Decl::Flow(f) => Some(f),
+        _ => None,
+    }) {
         let ft = types.flow(flow).expect("typed");
         for seed in 0..30u64 {
             let mut g = Gen::new(&layouts, seed * 7919 + flow.inputs.len() as u64);

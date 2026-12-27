@@ -422,7 +422,7 @@ fn example(schema: &Schema) -> Json {
     }
 }
 
-fn literal_json(e: &prom::ast::Expr) -> Json {
+fn literal_json(e: &prom::decls::Lit) -> Json {
     testing::literal(e)
         .map(|v| v.to_json())
         .unwrap_or(Json::Null)
@@ -437,7 +437,7 @@ pub fn flows_json(file: &str, source: &str, docs: &Docs) -> Json {
     let none = Answers::default();
     let rt = Runtime::new(&l.project, &none);
     let all = rt.flows(m);
-    let decls = &l.project.modules[m].ast.decls;
+    let decls = &l.project.modules[m].decls().decls;
     let flows: Vec<Json> = all
         .iter()
         .map(|f| {
@@ -446,33 +446,28 @@ pub fn flows_json(file: &str, source: &str, docs: &Docs) -> Json {
                 .iter()
                 .map(|i| {
                     let s = rt.input_schema(m, i);
-                    json!({"name": i.name.name, "type": s.describe(), "shape": shape(&s)})
+                    json!({"name": i.name, "type": s.describe(), "shape": shape(&s)})
                 })
                 .collect();
             let tests: Vec<Json> = decls
                 .iter()
                 .filter_map(|d| match d {
-                    prom::ast::Decl::Test(t) => Some(t),
+                    prom::decls::Decl::Test(t) => Some(t),
                     _ => None,
                 })
                 .filter(|t| match &t.flow {
-                    Some(n) => n.name == f.name.name,
+                    Some(n) => *n == f.name,
                     None => all.len() == 1,
                 })
                 .map(|t| {
                     let inputs: serde_json::Map<String, Json> = t
                         .inputs
                         .iter()
-                        .map(|(n, e)| (n.name.clone(), literal_json(e)))
+                        .map(|(n, e)| (n.clone(), literal_json(e)))
                         .collect();
                     let mut pretend = serde_json::Map::new();
                     for p in &t.pretends {
-                        let step = p
-                            .target
-                            .parts
-                            .last()
-                            .map(|s| s.name.clone())
-                            .unwrap_or_default();
+                        let step = p.target.last().cloned().unwrap_or_default();
                         let list = pretend.entry(step).or_insert_with(|| json!([]));
                         if let Json::Array(a) = list {
                             a.extend(p.values.iter().map(literal_json));
@@ -481,7 +476,7 @@ pub fn flows_json(file: &str, source: &str, docs: &Docs) -> Json {
                     json!({"name": t.name, "inputs": inputs, "pretend": pretend})
                 })
                 .collect();
-            json!({"name": f.name.name, "inputs": inputs, "tests": tests})
+            json!({"name": f.name, "inputs": inputs, "tests": tests})
         })
         .collect();
     json!({"ok": ok, "flows": flows})

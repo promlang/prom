@@ -18,7 +18,7 @@
 
 use super::built::{Checked, Program};
 use super::{Calls, paint};
-use crate::ast::Decl;
+use crate::decls::Decl;
 use crate::project::Project;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -184,11 +184,11 @@ impl Drop for Scratch {
 fn pick_flow(project: &Project, name: Option<&str>) -> Result<(usize, String), String> {
     let flows_of = |m: usize| -> Vec<String> {
         project.modules[m]
-            .ast
+            .decls()
             .decls
             .iter()
             .filter_map(|d| match d {
-                Decl::Flow(f) => Some(f.name.name.clone()),
+                Decl::Flow(f) => Some(f.name.clone()),
                 _ => None,
             })
             .collect()
@@ -286,6 +286,11 @@ fn rel_path(project: &Project, p: &Path) -> String {
 /// flows each flow runs, the types lowering takes), as the executable
 /// carries it: `None` when the prom checker gave no types (never, for a
 /// project without errors read by it).
+///
+/// The trees are what the executable lowers its flows from when it
+/// starts: the one use of the tree left outside lowering (PROM-156 step
+/// 4, spec/typed.md §6.78), until the executable carries its lowered
+/// program instead (the lowered TIR's codec, step 6).
 fn checked(project: &Project, calls: &Calls) -> Option<Checked> {
     let typing = project.shapes.typing_now()?;
     let typing = crate::cache::value_codec::encode(&typing)?;

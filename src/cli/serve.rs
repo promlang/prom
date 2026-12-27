@@ -469,7 +469,7 @@ impl Server {
                     .iter()
                     .map(|i| {
                         json!({
-                            "name": i.name.name,
+                            "name": i.name,
                             "schema": rt.input_schema(m, i).to_json_schema(),
                         })
                     })
@@ -488,13 +488,13 @@ impl Server {
                     })
                     .unwrap_or(Json::Null);
                 let path = if self.folder {
-                    format!("/flows{}/{}", p.modules[m].rel, f.name.name)
+                    format!("/flows{}/{}", p.modules[m].rel, f.name)
                 } else {
-                    format!("/flows/{}", f.name.name)
+                    format!("/flows/{}", f.name)
                 };
                 flows.push(json!({
                     "module": p.modules[m].rel,
-                    "flow": f.name.name,
+                    "flow": f.name,
                     "path": path,
                     "inputs": inputs,
                     "result": result,
@@ -633,7 +633,7 @@ impl Server {
             }
         };
         let rt = Runtime::new(p, &self.providers);
-        rt.flow(m, flow).map(|f| (m, f.name.name.clone()))
+        rt.flow(m, flow).map(|f| (m, f.name.clone()))
     }
 
     fn read_body(
@@ -722,14 +722,14 @@ impl Server {
                 return Reply::error(404, format!("no flow `{name}`"));
             };
             for i in &flow.inputs {
-                let Some(v) = inputs.get(&i.name.name) else {
+                let Some(v) = inputs.get(&i.name) else {
                     return Reply::error(
                         400,
-                        format!("flow `{}` needs input `{}`", flow.name.name, i.name.name),
+                        format!("flow `{}` needs input `{}`", flow.name, i.name),
                     );
                 };
                 if let Err(e) = rt.input_schema(m, i).conform(v) {
-                    return Reply::error(400, format!("input `{}`: {e}", i.name.name));
+                    return Reply::error(400, format!("input `{}`: {e}", i.name));
                 }
             }
         }

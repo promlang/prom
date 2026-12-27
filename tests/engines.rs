@@ -421,8 +421,8 @@ fn cases() -> Vec<Case> {
             None => (0..p.modules.len()).collect(),
         };
         for m in modules {
-            for d in &p.modules[m].ast.decls {
-                let prom::ast::Decl::Test(t) = d else {
+            for d in &p.modules[m].decls().decls {
+                let prom::decls::Decl::Test(t) = d else {
                     continue;
                 };
                 let Ok(plan) = testing::plan(&p, m, t) else {
@@ -449,7 +449,7 @@ fn cases() -> Vec<Case> {
                 }
                 out.push(Case {
                     file,
-                    flow: plan.flow.name.name.clone(),
+                    flow: plan.flow.name.clone(),
                     input,
                     answers,
                     name: t.name.clone(),

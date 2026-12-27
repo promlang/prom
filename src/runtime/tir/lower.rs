@@ -1298,13 +1298,13 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             .iter()
             .map(|q| AskDoc {
                 name: q.text(),
-                path: self.rt.document_path(self.m, q),
+                path: self.rt.document_path(self.m, &name_parts(q)),
             })
             .collect();
         self.asks.push(AskInfo {
             name: a.name.name.clone(),
             prompt: a.prompt.clone(),
-            answer: self.rt.schema(self.m, &a.answer),
+            answer: self.rt.schema(self.m, &type_name(&a.answer)),
             using: a.using.as_ref().map(|u| u.name.clone()),
             with,
             fallback: has_fallback(&a.name.name, rest),
@@ -1805,7 +1805,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             // Every value `dyn`: that answer as a `dyn` value, as the
             // checker's type of the text says (a constant: it holds
             // whatever the checker says of the rest).
-            ExprKind::Str(s) if self.dynamic && self.rt.quoted_answer(e) => {
+            ExprKind::Str(s) if self.dynamic && self.quoted_answer(e) => {
                 self.note(R_ANSWER);
                 self.konst(Konst::Dyn(Value::Choice(s.as_str().into())), self.b.dyn_)
             }
@@ -2013,10 +2013,27 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         Some(self.konst(Konst::Option(k as u32), t))
     }
 
+    /// Whether `e`, quoted text, is an answer: the checker found a value of
+    /// a choice without fields wanted there, and the text is spelled like
+    /// one of its answers (core.md §4.2). A flow lowered with every value
+    /// `dyn` makes it the answer too, as the dynamic engines did.
+    fn quoted_answer(&self, e: &Expr) -> bool {
+        let ExprKind::Str(s) = &e.kind else {
+            return false;
+        };
+        let types = self.rt.checked_types();
+        types.expr(e).is_some_and(|t| {
+            types.variant(t).is_none()
+                && matches!(types.get(t), crate::types::Type::Choice { options, .. } if options.iter().any(|o| o == s))
+        })
+    }
+
     /// `a.b` whose first name is not a value: an option of a choice with
     /// fields written without fields (`node.done`), or a failure.
     fn not_a_value(&mut self, e: &Expr, field: &str) -> Reg {
-        let kind = e.as_qual().and_then(|q| self.rt.variant_kind(self.m, &q));
+        let kind = e
+            .as_qual()
+            .and_then(|q| self.rt.variant_kind(self.m, &name_parts(&q)));
         let Some(kind) = kind else {
             let msg = says::field_of_answer(field);
             return self.fail(&msg, self.b.dyn_);
@@ -2315,7 +2332,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         let named_kind = ty
             .as_ref()
             .filter(|q| q.parts.len() > 1)
-            .and_then(|q| self.rt.variant_kind(self.m, q));
+            .and_then(|q| self.rt.variant_kind(self.m, &name_parts(q)));
         if let Some(t) = target
             && let Some(r) = self.typed_record(t, fields, named_kind)
         {
@@ -2773,7 +2790,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             _ => None,
         }?;
         match &rt.p.modules[module].ast.decls[decl] {
-            Decl::Flow(f) => Some((module, decl, f)),
+            crate::ast::Decl::Flow(f) => Some((module, decl, f)),
             _ => None,
         }
     }

@@ -677,7 +677,7 @@ pub(crate) fn run_flow(
     let Some(flow) = flow else {
         let names = flows
             .iter()
-            .map(|f| f.name.name.as_str())
+            .map(|f| f.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         eprintln!("{cmd}: say which flow to run with --flow (flows: {names})");
@@ -701,12 +701,12 @@ pub(crate) fn run_flow(
     if let Some(t) = text {
         match flow.inputs.as_slice() {
             [one] => {
-                inputs.insert(one.name.name.clone(), Value::text(t));
+                inputs.insert(one.name.clone(), Value::text(t));
             }
             _ => {
                 eprintln!(
                     "{cmd}: `{}` has {} inputs; give them with --input '{{...}}'",
-                    flow.name.name,
+                    flow.name,
                     flow.inputs.len()
                 );
                 return ExitCode::from(2);
@@ -717,7 +717,7 @@ pub(crate) fn run_flow(
     if dev.estimate {
         let start = Start {
             module: m,
-            flow: &flow.name.name,
+            flow: &flow.name,
             inputs: &inputs,
             pretended: vec![],
         };
@@ -731,7 +731,7 @@ pub(crate) fn run_flow(
         };
         let title = format!(
             "flow {} in {}",
-            flow.name.name,
+            flow.name,
             project.modules[m].rel.trim_start_matches('/')
         );
         print_estimate(&project, m, &[(title, 0)], &est);
@@ -1356,8 +1356,8 @@ fn estimate_tests(
         if !in_scope(m) {
             continue;
         }
-        for d in &module.ast.decls {
-            let crate::ast::Decl::Test(t) = d else {
+        for d in &module.decls().decls {
+            let crate::decls::Decl::Test(t) = d else {
                 continue;
             };
             let asks_ai = needs_ai.next().unwrap_or(false);
@@ -1374,7 +1374,7 @@ fn estimate_tests(
         .iter()
         .map(|(m, _, plan)| Start {
             module: *m,
-            flow: &plan.flow.name.name,
+            flow: &plan.flow.name,
             inputs: &plan.inputs,
             pretended: plan.answers.keys().collect(),
         })

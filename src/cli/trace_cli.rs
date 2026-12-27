@@ -2,7 +2,7 @@
 //! `prom trace` and `prom replay` commands (spec/trace.md).
 
 use super::{load_checked, paint};
-use crate::ast::FlowDecl;
+use crate::decls::FlowSig;
 use crate::project::Project;
 use crate::runtime::{Halt, Runtime, StepKey, TraceEntry};
 use crate::testing;
@@ -44,7 +44,7 @@ pub struct Save<'a> {
 pub fn save(
     project: &Project,
     m: usize,
-    flow: &FlowDecl,
+    flow: &FlowSig,
     inputs: &HashMap<String, Value>,
     result: &Result<Value, Halt>,
     entries: &[TraceEntry],
@@ -56,7 +56,7 @@ pub fn save(
     let json = trace::to_json(&Run {
         project,
         module: m,
-        flow: &flow.name.name,
+        flow: &flow.name,
         inputs,
         started: trace::utc(clock.millis / 1000),
         ended: trace::utc((clock.millis + millis as u64) / 1000),
@@ -67,7 +67,7 @@ pub fn save(
         provider: how.provider,
         replay_of: how.replay_of,
     });
-    match trace::write(&project.root, clock.millis, &flow.name.name, &json) {
+    match trace::write(&project.root, clock.millis, &flow.name, &json) {
         Ok(path) => {
             let cwd = std::env::current_dir().unwrap_or_default();
             let shown = path.strip_prefix(&cwd).unwrap_or(&path);
@@ -541,7 +541,7 @@ fn print_result(result: &Result<Value, Halt>, color: bool) {
 fn print_test(
     p: &Project,
     m: usize,
-    flow: &FlowDecl,
+    flow: &FlowSig,
     rec: &Recorded,
     rt: &Runtime,
     result: &Result<Value, Halt>,
@@ -571,7 +571,7 @@ fn print_test(
             paint(color, "1;33", "note:")
         );
     }
-    let fname = flow.name.name.as_str();
+    let fname = flow.name.as_str();
     let name = |k: &StepKey| testing::question_name(p, m, fname, k);
 
     let started = rec.json["started"].as_str().unwrap_or("a past run");
@@ -588,14 +588,14 @@ fn print_test(
     let inputs = rec.input_values();
     for i in &flow.inputs {
         let v = inputs
-            .get(&i.name.name)
+            .get(&i.name)
             .map(|v| {
                 rt.input_schema(m, i)
                     .conform(v)
                     .unwrap_or_else(|_| v.clone())
             })
             .unwrap_or(Value::Missing);
-        out.push_str(&format!("    {}: {}\n", i.name.name, trace::literal(&v)));
+        out.push_str(&format!("    {}: {}\n", i.name, trace::literal(&v)));
     }
     let mut order: Vec<&StepKey> = vec![];
     let mut answers: HashMap<&StepKey, Vec<String>> = HashMap::new();

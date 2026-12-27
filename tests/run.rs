@@ -1744,6 +1744,24 @@ fn a_recursive_tree_is_walked() {
     assert_eq!(got, [("a tree of three".to_string(), Outcome::Pass)]);
 }
 
+/// The type of the answer of the first line of flow `flow`, an `ask`, as
+/// written (read from the tree).
+fn ask_answer(p: &project::Project, flow: &str) -> prom::decls::TypeName {
+    let f = p.modules[0]
+        .ast
+        .decls
+        .iter()
+        .find_map(|d| match d {
+            prom::ast::Decl::Flow(f) if f.name.name == flow => Some(f),
+            _ => None,
+        })
+        .expect("the flow");
+    let Stmt::Ask(a) = &f.body[0] else {
+        panic!("the first line is an ask")
+    };
+    prom::runtime::tir::type_name(&a.answer)
+}
+
 const TRIAGE: &str = "flow triage email as text, gives text, optional:
     ask kind, answer is one of urgent, \"needs reply\", spam:
         Sort it.
@@ -1868,10 +1886,7 @@ fn quoted_answers_reach_the_ai_verbatim() {
     let none = Scripted::new(vec![]);
     let rt = Runtime::new(&p, &none);
     let flow = rt.flows(0)[0];
-    let Stmt::Ask(a) = &flow.body[0] else {
-        panic!("the first line is an ask")
-    };
-    let schema = rt.schema(0, &a.answer).to_json_schema();
+    let schema = rt.schema(0, &ask_answer(&p, "triage")).to_json_schema();
     assert_eq!(
         schema["enum"],
         serde_json::json!(["urgent", "needs reply", "spam"])
@@ -1919,10 +1934,7 @@ fn variant_records() {
     let none = Scripted::new(vec![]);
     let rt = Runtime::new(&p, &none);
     let next = rt.flow(0, "next").unwrap();
-    let Stmt::Ask(a) = &next.body[0] else {
-        panic!("the first line is an ask")
-    };
-    let schema = rt.schema(0, &a.answer).to_json_schema();
+    let schema = rt.schema(0, &ask_answer(&p, "next")).to_json_schema();
     let any = schema["anyOf"].as_array().expect("anyOf");
     assert_eq!(any.len(), 3);
     assert_eq!(

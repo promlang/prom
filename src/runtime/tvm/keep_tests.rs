@@ -136,7 +136,11 @@ fn a_kept_program_is_the_program_made() {
     let types = rt.checked_types();
     let layouts = crate::typed::Layouts::new(types);
     let mut runs = 0;
-    for flow in rt.flows(0) {
+    // The checker's types of each flow, found by its tree.
+    for flow in made.modules[0].ast.decls.iter().filter_map(|d| match d {
+        crate::ast::Decl::Flow(f) => Some(f),
+        _ => None,
+    }) {
         let ft = types.flow(flow).expect("typed");
         for seed in 0..5u64 {
             let mut g = Gen::new(&layouts, seed * 31 + 7);
@@ -1027,8 +1031,8 @@ fn a_linked_program_is_the_program_made() {
     for t in 0..types.len() as u32 {
         let t = TypeId(t);
         if let crate::types::Type::Record { module, decl } = *types.get(t) {
-            let name = match &made.modules[module].ast.decls[decl] {
-                Decl::Record(r) => r.name.name.clone(),
+            let name = match &made.modules[module].decls().decls[decl] {
+                Decl::Record(r) => r.name.clone(),
                 _ => unreachable!("a record declared"),
             };
             let (got, _) = rr.typed_record(module, &name).expect("the record");
@@ -1055,7 +1059,11 @@ fn a_linked_program_is_the_program_made() {
     let types = rt.checked_types();
     let layouts = crate::typed::Layouts::new(types);
     let mut runs = 0;
-    for flow in rt.flows(0) {
+    // The checker's types of each flow, found by its tree.
+    for flow in made.modules[0].ast.decls.iter().filter_map(|d| match d {
+        crate::ast::Decl::Flow(f) => Some(f),
+        _ => None,
+    }) {
         let ft = types.flow(flow).expect("typed");
         for seed in 0..3u64 {
             let mut g = Gen::new(&layouts, seed * 31 + 7);
@@ -1106,17 +1114,17 @@ fn the_selfhost_programs_linked_into_prom_are_the_ones_made() {
         p.modules
             .iter()
             .map(|m| {
-                m.ast
+                m.decls()
                     .decls
                     .iter()
                     .map(|d| match d {
                         Decl::Flow(f) => format!(
                             "flow {} {:?}",
-                            f.name.name,
-                            f.inputs.iter().map(|i| &i.name.name).collect::<Vec<_>>()
+                            f.name,
+                            f.inputs.iter().map(|i| &i.name).collect::<Vec<_>>()
                         ),
-                        Decl::Record(r) => format!("record {}", r.name.name),
-                        Decl::Choice(c) => format!("choice {}", c.name.name),
+                        Decl::Record(r) => format!("record {}", r.name),
+                        Decl::Choice(c) => format!("choice {}", c.name),
                         _ => "other".to_string(),
                     })
                     .collect()

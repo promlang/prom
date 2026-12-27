@@ -38,10 +38,9 @@ pub use mem::{Crossings, same_value};
 #[cfg(prom_native)]
 pub(crate) use mem::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 
-use crate::ast::{Decl, Ident, QualName, TypeRef};
+use crate::decls::{Decl, TypeName};
 use crate::project::Project;
 use crate::runtime::Runtime;
-use crate::span::Span;
 use crate::types::{Type, TypeId, Types};
 use crate::value::{Schema, Value};
 
@@ -198,19 +197,19 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
         Type::List(i) => Schema::List(Box::new(schema_of(rt, p, types, *i)?)),
         Type::Table(i) => Schema::Table(Box::new(schema_of(rt, p, types, *i)?)),
         Type::Record { module, decl } => {
-            let Decl::Record(r) = &p.modules[*module].ast.decls[*decl] else {
+            let Decl::Record(r) = &p.modules[*module].decls().decls[*decl] else {
                 return None;
             };
-            rt.shared_schema(*module, &named(&r.name.name))
+            rt.shared_schema(*module, &named(&r.name))
         }
         Type::Choice {
             decl: Some((module, decl)),
             ..
         } => {
-            let Decl::Choice(c) = &p.modules[*module].ast.decls[*decl] else {
+            let Decl::Choice(c) = &p.modules[*module].decls().decls[*decl] else {
                 return None;
             };
-            rt.shared_schema(*module, &named(&c.name.name))
+            rt.shared_schema(*module, &named(&c.name))
         }
         Type::Choice { options, .. } => Schema::Choice {
             name: None,
@@ -223,13 +222,6 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
 }
 
 /// The type named `n`, as written in the module that declares it.
-fn named(n: &str) -> TypeRef {
-    let span = Span::new(crate::span::FileId(0), 0, 0);
-    TypeRef::Named(QualName {
-        parts: vec![Ident {
-            name: n.to_string(),
-            span,
-        }],
-        span,
-    })
+fn named(n: &str) -> TypeName {
+    TypeName::Named(vec![n.to_string()])
 }

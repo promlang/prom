@@ -295,7 +295,7 @@ fn bridges_take_values_as_the_runtime_does() {
         let at = target.display();
         for (m, d, bridge) in rt.bridges() {
             c.flows += 1;
-            let prom::ast::Decl::Flow(f) = &p.modules[m].ast.decls[d] else {
+            let prom::decls::Decl::Flow(f) = &p.modules[m].decls().decls[d] else {
                 unreachable!("a flow")
             };
             let names: Vec<&str> = bridge.inputs.iter().map(|(n, ..)| n.as_str()).collect();

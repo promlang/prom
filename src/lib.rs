@@ -18,6 +18,7 @@ pub mod cache;
 pub mod check_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
+pub mod decls;
 pub mod diag;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod estimate;
@@ -26,6 +27,7 @@ pub mod fmt;
 pub(crate) mod handoff;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lsp;
+pub mod ops;
 pub mod output;
 pub mod project;
 pub(crate) mod prom_types;

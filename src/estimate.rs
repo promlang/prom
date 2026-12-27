@@ -646,7 +646,16 @@ model = "m2"
                 continue;
             };
             for (s, planned) in starts.iter().zip(&groups) {
-                let flow = rt.flow(s.module, s.flow).unwrap();
+                // The questions as written: this test reads the tree.
+                let flow = p.modules[s.module]
+                    .ast
+                    .decls
+                    .iter()
+                    .find_map(|d| match d {
+                        Decl::Flow(f) if f.name.name == s.flow => Some(f),
+                        _ => None,
+                    })
+                    .unwrap();
                 let mut asks = vec![];
                 asks_in(&flow.body, &mut asks);
                 // Those whose model prom.toml has, in order.
@@ -662,7 +671,7 @@ model = "m2"
                         flow: s.flow.to_string(),
                         step: ask.name.name.clone(),
                     };
-                    let schema = rt.schema(s.module, &ask.answer);
+                    let schema = rt.schema(s.module, &crate::runtime::tir::type_name(&ask.answer));
                     let model = p.config.models.values().next().unwrap();
                     let req = AskRequest {
                         key: &key,

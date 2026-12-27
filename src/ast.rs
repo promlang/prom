@@ -401,27 +401,9 @@ pub enum ExprKind {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnOp {
-    Neg,
-    Not,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BinOp {
-    Or,
-    And,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Add,
-    Sub,
-    Mul,
-    Div,
-}
+/// The operators, shared with the typed IR, which outlives this tree
+/// (PROM-156).
+pub use crate::ops::{BinOp, UnOp};
 
 impl Expr {
     /// `a.b.c` as a list of names, if the expression is only a variable and field accesses.

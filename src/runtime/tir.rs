@@ -36,8 +36,11 @@ mod inline;
 pub(crate) mod keep;
 mod lift;
 mod lower;
+mod lower_decls;
 pub(crate) use lower::R_NEVER;
 pub(crate) use lower::walk_stmts;
+pub use lower_decls::type_name;
+pub(crate) use lower_decls::{lower_decls, parts as name_parts};
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -49,7 +52,9 @@ pub use own::{OwnCounts, Signatures};
 pub use bridge::Bridge;
 
 use super::Runtime;
-use crate::ast::{BinOp, Decl};
+use crate::ast::Decl as TreeDecl;
+use crate::decls::Decl;
+use crate::ops::BinOp;
 use crate::project::Project;
 use crate::typed::{Kind, Layouts};
 use crate::types::{Type, TypeId, Types};
@@ -2405,7 +2410,7 @@ impl<'p> Runtime<'p, '_> {
     /// [`Runtime::tir`], with every value `dyn` when `dynamic`
     /// (`lower::lower`).
     fn tir_lowered(&self, m: usize, decl: usize, layouts: &Layouts, dynamic: bool) -> Tir {
-        let Decl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
+        let TreeDecl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
             panic!("declaration {decl} of module {m} is not a flow");
         };
         let tir = lower::lower(self, m, decl, flow, layouts, dynamic);
@@ -2445,13 +2450,7 @@ impl<'p> Runtime<'p, '_> {
         let types = self.checked_types();
         let open = Layouts::new(types);
         let mut tirs = self.tir_lowered_all(&open);
-        let unsound: Vec<bool> = tirs
-            .iter()
-            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
-                Decl::Flow(f) => types.is_unsound(f),
-                _ => unreachable!("the TIR of a flow"),
-            })
-            .collect();
+        let unsound: Vec<bool> = tirs.iter().map(|t| self.is_unsound(t)).collect();
         let closed = self.closed_records(types, &tirs, &unsound);
         let layouts = match closed.iter().any(|&c| c) {
             true => {
@@ -2465,6 +2464,44 @@ impl<'p> Runtime<'p, '_> {
         };
         let sigs = self.tir_own_all(&mut tirs, &layouts);
         (layouts, tirs, sigs, unsound)
+    }
+
+    /// Whether the checker found that the types of the flow of `t` may
+    /// not hold (W0280): the checker's types, found by the flow's tree.
+    fn is_unsound(&self, t: &Tir) -> bool {
+        match &self.p.modules[t.module].ast.decls[t.decl] {
+            TreeDecl::Flow(f) => self.checked_types().is_unsound(f),
+            _ => unreachable!("the TIR of a flow"),
+        }
+    }
+
+    /// What `PROM_TYPES_DUMP` prints for the flow that is declaration
+    /// `decl` of module `m`: the type of each input and variable, and how
+    /// many reads may find a variable without a value. The checker's
+    /// types, found by the flow's tree: lowering's, as they are.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn types_dump(&self, m: usize, decl: usize) -> String {
+        let TreeDecl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
+            unreachable!("the TIR of a flow")
+        };
+        let types = self.checked_types();
+        let mut out = format!("types of flow {}:\n", flow.name.name);
+        match types.flow(flow) {
+            Some(ft) => {
+                for (n, t) in &ft.inputs {
+                    out.push_str(&format!("  input {n}: {}\n", types.show(*t, self.p)));
+                }
+                for (n, t) in &ft.vars {
+                    out.push_str(&format!("  {n}: {}\n", types.show(*t, self.p)));
+                }
+                out.push_str(&format!(
+                    "  reads that may find no value: {}\n",
+                    ft.maybe_unset_count()
+                ));
+            }
+            None => out.push_str("  (not checked)\n"),
+        }
+        out
     }
 
     /// Which record types the program of `tirs` closes (`closed`), the
@@ -2484,19 +2521,17 @@ impl<'p> Runtime<'p, '_> {
     /// where they run and integer comparisons made exact where they can be;
     /// ownership not yet explicit.
     fn tir_lowered_all(&self, layouts: &Layouts) -> Vec<Tir> {
-        let types = self.checked_types();
         let mut tirs = self.tir_each(layouts);
         // Small flows run in place (spec/typed.md §4.8), where the typed
         // engines would run them: not a flow whose types may not hold
         // (W0280, a value never of its type) or with two inputs of a name.
         let fit: Vec<bool> = tirs
             .iter()
-            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
+            .map(|t| match &self.p.modules[t.module].decls().decls[t.decl] {
                 Decl::Flow(f) => {
-                    let mut names: Vec<&str> =
-                        f.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                    let mut names: Vec<&str> = f.inputs.iter().map(|i| i.name.as_str()).collect();
                     names.sort_unstable();
-                    !types.is_unsound(f) && names.windows(2).all(|w| w[0] != w[1])
+                    !self.is_unsound(t) && names.windows(2).all(|w| w[0] != w[1])
                 }
                 _ => false,
             })
@@ -2560,9 +2595,9 @@ impl<'p> Runtime<'p, '_> {
             if !self.p.lowers(m) {
                 continue;
             }
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let Decl::Flow(_) = decl {
-                    flows.push((m, d));
+            for decl in &module.decls().decls {
+                if let Decl::Flow(f) = decl {
+                    flows.push((m, f.decl));
                 }
             }
         }
@@ -2664,9 +2699,9 @@ impl<'p> Runtime<'p, '_> {
         let layouts = Layouts::new(self.checked_types());
         let mut c = Counts::default();
         for (m, module) in self.p.modules.iter().enumerate() {
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let Decl::Flow(_) = decl {
-                    c.add(&self.tir(m, d, &layouts).count());
+            for decl in &module.decls().decls {
+                if let Decl::Flow(f) = decl {
+                    c.add(&self.tir(m, f.decl, &layouts).count());
                 }
             }
         }
@@ -2707,7 +2742,7 @@ impl<'p> Runtime<'p, '_> {
         let mut out = vec![];
         for (m, module) in self.p.modules.iter().enumerate() {
             for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let Decl::Flow(f) = decl {
+                if let TreeDecl::Flow(f) = decl {
                     out.push((m, d, Bridge::new(self, f, false)));
                 }
             }
@@ -2825,7 +2860,7 @@ flow shift p as point and n as integer, gives point:
         let rt = Runtime::new(&p, &NoAi);
         let layouts = Layouts::new(rt.checked_types());
         let decl = p.modules[0]
-            .ast
+            .decls()
             .decls
             .iter()
             .position(|d| matches!(d, Decl::Flow(_)))
