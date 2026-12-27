@@ -1,5 +1,5 @@
 //! Bridges (spec/typed.md §3.9, §5.3): how a flow lowered to TIR is
-//! called from the dynamic engine, and how it calls a flow that runs
+//! called from a flow with every value `dyn`, and how it calls a flow that runs
 //! there. One per flow, made from its signature: the conversions of T3
 //! (`FromDyn`, `ToDyn`, `adopt`) at its inputs and its result.
 
@@ -78,13 +78,13 @@ impl Bridge {
         result.to_dyn()
     }
 
-    /// A typed caller runs the flow on the dynamic engine: the values it
+    /// A typed caller runs the flow with every value `dyn`: the values it
     /// gives, as `Value`s.
     pub fn call_out(&self, args: &[Typed]) -> Vec<Value> {
         args.iter().map(|a| a.to_dyn()).collect()
     }
 
-    /// What the flow gave on the dynamic engine, typed: adopted (a value
+    /// What the flow gave with every value `dyn`, typed: adopted (a value
     /// of another type is an error, never undefined behaviour).
     pub fn back<'l>(&self, layouts: &'l Layouts, v: &Value) -> Result<Typed<'l>, String> {
         layouts

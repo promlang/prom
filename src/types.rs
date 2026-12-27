@@ -448,7 +448,7 @@ impl Types {
     /// `a` to `b` would fail whatever the value. The checker leaves such
     /// conversions to the runtime (spec/typed.md §2.4), which fails where
     /// the value is next checked; the typed engines run a flow that has one
-    /// on the dynamic virtual machine (§6.9). Conservative: `false` where a
+    /// with every value `dyn` (§6.9, §6.74). Conservative: `false` where a
     /// value might fit (an empty list, `missing`, a text for a choice).
     pub fn never_widens(&self, a: TypeId, b: TypeId) -> bool {
         let scalar = |t: &Type| {

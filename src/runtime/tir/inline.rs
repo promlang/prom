@@ -22,7 +22,7 @@
 //! place (which makes a new value, never changes one another register
 //! holds).
 //!
-//! The dynamic IR does the same (spec/ir.md §6); TIR did not until T10.
+//! The dynamic IR did the same (spec/ir.md §6); TIR did not until T10.
 
 use super::*;
 use std::collections::HashMap;

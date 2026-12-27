@@ -12,8 +12,8 @@
 //! code), so a faster but wrong engine does not go unnoticed.
 //!
 //! They run on the default engine (typed native code where it is built in);
-//! `PROM_ENGINE` picks another (`vm`, `vm-dyn`, `native-dyn`). On
-//! the native engines flows are compiled before the best time is taken, so
+//! `PROM_ENGINE=vm` picks the typed virtual machine. On
+//! the native engine flows are compiled before the best time is taken, so
 //! it leaves compiling out; each test then prints how long compiling took.
 //! `PROM_BENCH_NATIVE_CACHE=<folder>` keeps the compiled code in the cache of
 //! native code under that folder, so a second run loads it instead.

@@ -426,6 +426,14 @@ pub(super) enum Op {
     DropText {
         src: u32,
     },
+    /// Counts once more the `dyn` value at `src` (a clone kept in place).
+    DupDyn {
+        src: u32,
+    },
+    /// Drops the `dyn` value at `src`.
+    DropDyn {
+        src: u32,
+    },
     /// [`Op::DropText`] of the text at `a`, then of the one at `b`.
     DropText2 {
         a: u32,
@@ -524,6 +532,34 @@ pub(super) enum Op {
     },
     /// Instruction `i` of [`Code::insts`], run by `t_inst`.
     Slow {
+        i: u32,
+    },
+    /// Instruction `i` of [`Code::insts`], a `Dyn`, run by `t_dyn`.
+    Dyn {
+        i: u32,
+    },
+    /// `ToDyn` of the integer at `src`.
+    ToDynInt {
+        dst: u32,
+        src: u32,
+    },
+    /// `ToDyn` of the yes/no at `src`.
+    ToDynBool {
+        dst: u32,
+        src: u32,
+    },
+    /// `FromDyn` to an integer: the `dyn` value at `src` written at
+    /// `dst` when it is one; instruction `i` otherwise, with its check
+    /// and message.
+    FromDynInt {
+        dst: u32,
+        src: u32,
+        i: u32,
+    },
+    /// [`Op::FromDynInt`] to a yes/no.
+    FromDynBool {
+        dst: u32,
+        src: u32,
         i: u32,
     },
     /// `Convert` (`Conv::Widen`) of the register at `src`, of type `a`, to
@@ -1143,6 +1179,15 @@ fn copy_op(dst: u32, src: u32, size: usize) -> Op {
 /// few blocks, texts and `extra` words (a record kept in place: `spot`'s
 /// list and `extra` word), else one that walks the layout's pointers.
 fn count_ops(ptrs: &[Ptr], s: u32, t: TypeId, dup: bool) -> Vec<Op> {
+    // A `dyn` value (most registers of a flow that runs with every value
+    // `dyn`, spec/typed.md §6.74): its `Value` counted or dropped at once.
+    if let [Ptr::Dyn(k)] = ptrs {
+        let src = s + *k as u32;
+        return vec![match dup {
+            true => Op::DupDyn { src },
+            false => Op::DropDyn { src },
+        }];
+    }
     let simple = ptrs.len() <= 3
         && ptrs
             .iter()
@@ -1369,6 +1414,8 @@ fn frame_writes(op: &Op) -> Option<(u32, u32)> {
         | Op::DropBlock { .. }
         | Op::DropText { .. }
         | Op::DropText2 { .. }
+        | Op::DupDyn { .. }
+        | Op::DropDyn { .. }
         | Op::DropExtra { .. } => Some((0, 0)),
         _ => writes(op),
     }
@@ -2788,6 +2835,51 @@ pub(super) fn decode(
                             plan: (records.len() - 1) as u32,
                         },
                     );
+                }
+                // The operations of `dyn` values (most of a flow that runs
+                // with every value `dyn`, spec/typed.md §6.74): run
+                // without `t_inst`, and whole numbers and yes/no made and
+                // read at once.
+                Inst::Dyn { .. } => {
+                    insts.push(*i);
+                    let i = (insts.len() - 1) as u32;
+                    push(&mut ops, &mut unwind, Op::Dyn { i });
+                }
+                Inst::ToDyn { dst, src } => match l.get(ty(src)).kind {
+                    Kind::Integer => push(
+                        &mut ops,
+                        &mut unwind,
+                        Op::ToDynInt {
+                            dst: at(dst),
+                            src: at(src),
+                        },
+                    ),
+                    Kind::YesNo => push(
+                        &mut ops,
+                        &mut unwind,
+                        Op::ToDynBool {
+                            dst: at(dst),
+                            src: at(src),
+                        },
+                    ),
+                    _ => slow(&mut ops, &mut unwind),
+                },
+                Inst::FromDyn {
+                    dst: dst_reg,
+                    src,
+                    why,
+                } if !matches!(why, Why::Input(_))
+                    && matches!(l.get(ty(dst_reg)).kind, Kind::Integer | Kind::YesNo) =>
+                {
+                    let dst = dst_reg;
+                    insts.push(*i);
+                    let i = (insts.len() - 1) as u32;
+                    let (dst, src) = (at(dst), at(src));
+                    let op = match l.get(ty(dst_reg)).kind {
+                        Kind::Integer => Op::FromDynInt { dst, src, i },
+                        _ => Op::FromDynBool { dst, src, i },
+                    };
+                    push(&mut ops, &mut unwind, op);
                 }
                 _ => slow(&mut ops, &mut unwind),
             }

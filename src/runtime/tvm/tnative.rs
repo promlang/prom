@@ -188,7 +188,7 @@ pub(crate) struct Env {
     /// The flow's number in [`Program::flows`].
     flow: u32,
     /// Whether `code` is the flow's machine code (else a function that runs
-    /// it on the typed or the dynamic engine).
+    /// it typed or with every value `dyn`).
     compiled: AtomicBool,
     /// The [`INTERP`] function for the flow's words of arguments: what
     /// its machine code runs it on where it runs so deep that a flow it
@@ -1217,7 +1217,7 @@ macro_rules! interp_fns {
             }
         )*
         /// The code of a flow that is not compiled, by the words of
-        /// arguments it takes: runs it on the typed or the dynamic engine
+        /// arguments it takes: runs it typed or with every value `dyn`
         /// ([`interp`]).
         // SAFETY (each): a function pointer, called as its own type by
         // `call_code` and generated code.
@@ -1303,7 +1303,7 @@ impl<'p> Runtime<'p, '_> {
         let l = &prog.layouts;
         let tir = &fl.tir;
         if !fl.runs_typed() {
-            // On the dynamic engine: the values given as `Value`s.
+            // With every value `dyn`: the values given as `Value`s.
             let mut values = Vec::with_capacity(tir.inputs.len());
             for &r in &tir.inputs {
                 let (ty, p) = (fl.ty(r), fl.at(fr, r));
@@ -1393,6 +1393,8 @@ impl<'p> Runtime<'p, '_> {
         fr: *mut u8,
         out: *mut u8,
     ) -> Option<Result<(), Halt>> {
+        // The flows that run with every value `dyn` are not compiled: on
+        // their `dyn` operations machine code gains nothing (measured).
         if self.engine != Engine::Native || prog.dynamic {
             return None;
         }

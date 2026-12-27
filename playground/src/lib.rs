@@ -85,9 +85,11 @@ pub fn last_panic() -> String {
 }
 
 /// Picks the engine that runs flows from now on (`run`, `test`): `vm` (the
-/// typed virtual machine, spec/typed.md §6.6, the default), `vm-dyn` (the
-/// dynamic one, kept for one release). Gives whether the name is one of
-/// them (`tree`, the tree interpreter removed after prom 0.17, is not). A run request may also name its engine (`"engine": "vm-dyn"`).
+/// typed virtual machine, spec/typed.md §6.6, the default, and the only
+/// engine in WebAssembly; `native` runs on it too). Gives whether the name
+/// is one of them (`tree`, `vm-dyn` and `native-dyn`, the engines removed
+/// after prom 0.17, are not). A run request may also name its engine
+/// (`"engine": "vm"`).
 #[wasm_bindgen]
 pub fn set_engine(name: &str) -> bool {
     match Engine::named(name) {
@@ -823,10 +825,11 @@ mod tests {
         assert_eq!(r["text"], "");
     }
 
-    /// A run may name its engine: the typed virtual machine gives what the
-    /// dynamic one gives, question by question, `together` included.
+    /// A run may name its engine: the typed virtual machine, named, gives
+    /// what a run that names none gives, question by question, `together`
+    /// included; the engines removed after prom 0.17 are not taken.
     #[test]
-    fn the_typed_engine_runs_the_same() {
+    fn a_run_may_name_its_engine() {
         let runs = [
             (
                 "reply.prom",
@@ -857,15 +860,17 @@ mod tests {
             let n = answers.as_array().unwrap().len();
             for k in 0..=n {
                 let given: Vec<Json> = answers.as_array().unwrap()[..k].to_vec();
-                let mut req = json!({"inputs": inputs, "answers": given, "engine": "vm-dyn"});
-                let vm = run_json(file, src, &[], &req);
+                let mut req = json!({"inputs": inputs, "answers": given});
+                let default = run_json(file, src, &[], &req);
                 req["engine"] = json!("vm");
                 let typed = run_json(file, src, &[], &req);
-                assert_eq!(typed, vm, "{file} with {k} answer(s)");
+                assert_eq!(typed, default, "{file} with {k} answer(s)");
             }
         }
         assert!(set_engine("vm"));
-        assert!(!set_engine("fast"));
+        for gone in ["fast", "tree", "vm-dyn", "native-dyn"] {
+            assert!(!set_engine(gone), "{gone}");
+        }
     }
 
     /// A record type that holds itself shows, and runs, without going round

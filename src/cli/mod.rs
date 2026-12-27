@@ -93,8 +93,7 @@ Usage:
   prom --version                        Print the version
 
 Flows run on typed native code (Cranelift) where this build has it, else on
-the typed virtual machine. PROM_ENGINE picks another engine: vm, native,
-vm-dyn or native-dyn (the dynamic engines, kept for one release).
+the typed virtual machine. PROM_ENGINE picks one: native or vm.
 `run`, `test`, `check`, `replay` and `serve` take --native, as
 PROM_ENGINE=native does.
 

@@ -4,7 +4,7 @@
 //! ([`crate::types::Types`]): the type of each expression, the join of
 //! each variable, the reads that may find a variable without a value, and
 //! each flow's signature. Lowering keeps the order values are worked out
-//! in, as the dynamic IR does (`super::super::ir`); each register's type is
+//! in, as the dynamic IR did (removed after prom 0.17); each register's type is
 //! the checker's, and where the type an operation gives and the type a
 //! place holds differ, the conversion is explicit ([`L::coerce`]).
 
@@ -24,8 +24,8 @@ const R_ASK_ANSWER: &str = "`ask`: the answer";
 const R_DYN_PLACE: &str = "a typed value kept where the type is `dyn`";
 const R_DYN_VALUE: &str = "a `dyn` value kept where a type is known";
 const R_MISMATCH: &str = "types the checker does not reconcile (a checked widening)";
-/// A conversion that fails whatever the value: the flow is left to the
-/// dynamic virtual machine (`tvm::NEVER_FITS`).
+/// A conversion that fails whatever the value: the flow runs with every
+/// value `dyn` (`tvm::NEVER_FITS`).
 pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
 const R_FIELD: &str = "a field its record type does not declare";
 const R_VARIANT: &str = "a field of a choice with fields that several options have";
@@ -444,10 +444,36 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         if self.ty(r) == self.b.dyn_ {
             return r;
         }
+        // With every value `dyn` (§6.74): a literal just written to a
+        // temporary is written as a `dyn` constant instead (the typed one
+        // left unread, then taken out: `own::drop_unread_consts`).
+        if self.dynamic
+            && let Some(v) = self.just_written_const(r)
+        {
+            self.note(why);
+            return self.konst(Konst::Dyn(v), self.b.dyn_);
+        }
         let dst = self.temp(self.b.dyn_);
         self.note(why);
         self.emit(Inst::ToDyn { dst, src: r });
         dst
+    }
+
+    /// The `dyn` value of the whole number, yes/no or text the last
+    /// instruction of the block wrote to temporary `r`, written once.
+    fn just_written_const(&self, r: Reg) -> Option<Value> {
+        let Some(&Inst::Const { dst, k }) = self.blocks[self.cur as usize].0.last() else {
+            return None;
+        };
+        if dst != r || self.defs[r as usize] != 1 || self.regs[r as usize].role != Role::Temp {
+            return None;
+        }
+        match (&self.consts[k as usize], self.get(self.ty(r))) {
+            (Konst::Int(n), Type::Integer) => Some(Value::Int(*n)),
+            (Konst::Bool(b), Type::YesNo) => Some(Value::Bool(*b)),
+            (Konst::Text(t), Type::Text) => Some(Value::Text(t.clone())),
+            _ => None,
+        }
     }
 
     fn adopt_dyn(&mut self, r: Reg, ty: TypeId, w: Why, why: &'static str) -> Reg {
@@ -521,8 +547,8 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         }
         if self.types.never_widens(have, want) {
             // A value that cannot be of the type the checker gives the
-            // place: the flow runs on the dynamic virtual machine, which
-            // fails where the value is next checked (spec/typed.md §6.9).
+            // place: the flow runs with every value `dyn`, which fails
+            // where the value is next checked (spec/typed.md §6.9, §6.74).
             self.note(R_NEVER);
         }
         let d = self.as_dyn(r, R_MISMATCH);
@@ -1226,8 +1252,8 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             None => {
                 let mut about = vec![];
                 for i in &self.flow.inputs {
-                    // A loop item hides the input of its name, as on the
-                    // dynamic engines (`ir.rs`).
+                    // A loop item hides the input of its name, as it did on
+                    // the dynamic engines.
                     let name = i.name.name.as_str();
                     let r = self.lookup(name).unwrap_or(self.vars[name]);
                     let r = self.as_dyn(r, R_ASK_ABOUT);

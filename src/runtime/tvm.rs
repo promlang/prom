@@ -19,8 +19,9 @@
 //!   the callee's. Failures are returned (`Err(Halt)`), never unwound: the
 //!   flow that fails drops what its unwind list says it holds.
 //! - **Bridges** (§3.9, §5.3). A flow that cannot run typed (see [`Mode`])
-//!   runs whole on the dynamic virtual machine: a typed flow that runs it
-//!   gives it its values made `Value`s and adopts what it gives. Runs start
+//!   runs with every value `dyn` ([`Runtime::dynamic_program`], with the
+//!   flows it runs): a typed flow that runs it gives it its values made
+//!   `Value`s and adopts what it gives. Runs start
 //!   through the flow's bridge ([`super::tir::Bridge`]), with today's
 //!   checks and messages; what a run gives goes back through `ToDyn`.
 //! - **Kernel functions** ([`kernel`]) and the operations on `dyn` values
@@ -107,10 +108,6 @@ pub(crate) const RUNS_UNSOUND: &str = "runs a flow whose types may not hold";
 /// [`Mode::Dynamic`]: two inputs of one name (the last one is kept).
 pub(crate) const SAME_NAMES: &str = "two inputs of one name";
 
-/// [`Mode::Dynamic`]: `PROM_EVERY_FLOW_DYN` asks it of every flow.
-#[cfg(not(target_arch = "wasm32"))]
-const EVERY_FLOW: &str = "`PROM_EVERY_FLOW_DYN`";
-
 /// How each flow of `tirs` (every flow of project `p`, in order) runs:
 /// `unsound` says which flows' types may not hold (W0280).
 pub(crate) fn modes(p: &Project, tirs: &[Tir], unsound: &[bool]) -> Vec<Mode> {
@@ -193,6 +190,49 @@ pub(crate) fn modes_of(
 /// remembers ([`Schema::shape_key`]).
 pub(super) type InputShape = (String, Schema, Option<u64>);
 
+/// The fields of the records `DynOp::Record(k)` makes, for list `k`: each
+/// name, in order, and the value it takes (see [`Flow::records`]).
+pub(super) type RecordLayout = (u32, Box<[(crate::value::Name, u32)]>);
+
+#[cfg(test)]
+thread_local! {
+    /// For unit tests: runs started on this thread run with every value
+    /// `dyn`, as [`every_flow_dyn`] makes every run do.
+    pub(super) static EVERY_FLOW_DYN_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set by [`every_flow_dyn`].
+static EVERY_FLOW_DYN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes every run that starts from now on run with every value `dyn`
+/// ([`Runtime::dynamic_program`]), as the flows the typed engines do not
+/// run typed do: the lowering that does not trust the checker's types,
+/// which `tests/engines.rs` compares the typed engines with.
+/// `PROM_EVERY_FLOW_DYN=1` does the same for a whole process, a debugging
+/// aid.
+#[doc(hidden)]
+pub fn every_flow_dyn(on: bool) {
+    EVERY_FLOW_DYN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a run that starts now runs with every value `dyn`
+/// ([`every_flow_dyn`]).
+#[inline]
+fn runs_every_flow_dyn() -> bool {
+    #[cfg(test)]
+    if EVERY_FLOW_DYN_HERE.with(|c| c.get()) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ENV.get_or_init(|| std::env::var("PROM_EVERY_FLOW_DYN").is_ok_and(|v| v == "1")) {
+            return true;
+        }
+    }
+    EVERY_FLOW_DYN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A part of a list shared by several owners: what each flow keeps of a
 /// list made for all of them at once (one block rather than one each,
 /// spec/typed.md §6.52). Reads as the slice.
@@ -256,10 +296,6 @@ pub(crate) struct Flow {
     /// The size of a frame, in words.
     words: usize,
     pub mode: Mode,
-    /// For a flow of [`Runtime::dynamic_program`]: the name of each input
-    /// and the shape its declaration names, which `DynOp::Input` gives the
-    /// value given (made the first time).
-    pub(super) shapes: std::sync::OnceLock<Box<[InputShape]>>,
 }
 
 impl Flow {
@@ -537,17 +573,21 @@ impl Flows {
     }
 
     /// The number of `fl`, a flow of these.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn index_of(&self, fl: &Flow) -> usize {
         let at = (fl as *const Flow).addr();
         let head = self.head.as_ptr_range();
         if (head.start.addr()..head.end.addr()).contains(&at) {
             return (at - head.start.addr()) / std::mem::size_of::<Flow>();
         }
-        self.tail
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .tail
             .as_ref()
             .and_then(|t| t.index_of(at))
-            .expect("a flow of the program")
+            .expect("a flow of the program");
+        // Nothing is linked into the playground: every flow is in `head`.
+        #[cfg(target_arch = "wasm32")]
+        unreachable!("a flow of the program")
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -641,9 +681,36 @@ pub(crate) struct Program {
     /// Whether it is [`Runtime::dynamic_program`]: every value `dyn`, run
     /// on the typed virtual machine only.
     pub(crate) dynamic: bool,
+    /// For each flow: what its `dyn` operations work out once, made the
+    /// first time one runs ([`Program::dyn_parts`]). Kept apart from
+    /// [`Flow`], whose size the calls of every typed flow pay for
+    /// (measured, spec/typed.md §6.74).
+    dyn_parts: std::sync::OnceLock<Box<[DynParts]>>,
+}
+
+/// What the `dyn` operations of a flow work out once
+/// ([`Program::dyn_parts`]).
+#[derive(Default)]
+pub(super) struct DynParts {
+    /// The name of each input and the shape its declaration names, which
+    /// `DynOp::Input` gives the value given (made the first time).
+    pub(super) shapes: std::sync::OnceLock<Box<[InputShape]>>,
+    /// The fields of each record the flow makes (`DynOp::Record`), by the
+    /// list of their names: each name once, in order, with the value it
+    /// takes (the last one given), made the first time one runs.
+    pub(super) records: std::sync::OnceLock<Box<[RecordLayout]>>,
 }
 
 impl Program {
+    /// What the `dyn` operations of `fl`, a flow of this program, work out
+    /// once ([`DynParts`]).
+    pub(super) fn dyn_parts(&self, fl: &Flow) -> &DynParts {
+        let all = self
+            .dyn_parts
+            .get_or_init(|| (0..self.flows.len()).map(|_| DynParts::default()).collect());
+        &all[self.flows.index_of(fl)]
+    }
+
     /// The type table its TIR names.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn types<'s>(&'s self, rt: &'s Runtime<'_, '_>) -> &'s crate::types::Types {
@@ -904,11 +971,10 @@ impl Drop for TakenTyped {
 
 impl Engine {
     /// Whether runs on this engine take values made typed before them
-    /// ([`GivenTyped`], [`Runtime::adopt_ahead`]): on the typed engines,
-    /// unless blocks are counted (a run then starts with none made before
-    /// it).
+    /// ([`GivenTyped`], [`Runtime::adopt_ahead`]): unless blocks are
+    /// counted (a run then starts with none made before it).
     pub(crate) fn takes_typed(self) -> bool {
-        self.is_typed() && !counting()
+        !counting()
     }
 }
 
@@ -1578,17 +1644,6 @@ impl<'p> Runtime<'p, '_> {
         self.tvm.taken.take()
     }
 
-    /// What was given typed to this run ([`Runtime::give_typed`]) for a run
-    /// of `flow` that takes `Value`s only: put in `inputs`.
-    pub(super) fn given_as_values(&mut self, flow: &FlowDecl, inputs: &mut [Option<Value>]) {
-        self.tvm.take = None;
-        if let Some(g) = self.tvm.given.take()
-            && let Some(k) = flow.inputs.iter().position(|i| i.name.name == g.input)
-        {
-            g.into_values(k, inputs);
-        }
-    }
-
     /// The record type `name` declared in module `m`, as the typed engines
     /// lay it out: its id in [`Runtime::program_types`] and the layouts
     /// ([`Runtime::typed_layouts`]; waits for them).
@@ -2026,7 +2081,7 @@ impl<'p> Runtime<'p, '_> {
             }
         };
         // Debugging aids (spec/ir.md §7): the typed IR and the checker's
-        // types of the flows named, as the dynamic engines print them when
+        // types of the flows named, as the dynamic engines printed them when
         // they lower a flow.
         #[cfg(not(target_arch = "wasm32"))]
         for (var, tir) in [("PROM_TYPES_DUMP", false), ("PROM_TIR_DUMP", true)] {
@@ -2046,13 +2101,6 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
-        // A debugging aid, to compare the two lowerings: every flow runs
-        // with every value `dyn` ([`Runtime::dynamic_program`]).
-        #[cfg(not(target_arch = "wasm32"))]
-        let modes = match std::env::var_os("PROM_EVERY_FLOW_DYN") {
-            Some(_) => Some(vec![Mode::Dynamic(EVERY_FLOW); tirs.len()]),
-            None => modes,
-        };
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut prog = self.program_of(types, layouts, tirs, &unsound, modes);
         prog.kept = from_kept;
@@ -2096,7 +2144,7 @@ impl<'p> Runtime<'p, '_> {
             }
             for f in &prog.flows {
                 if let Mode::Dynamic(why) = f.mode {
-                    eprintln!("typed:   {} runs on the dynamic engine: {why}", f.tir.name);
+                    eprintln!("typed:   {} runs with every value `dyn`: {why}", f.tir.name);
                 }
                 if std::env::var("PROM_TYPED_STATS").is_ok_and(|v| v == "2") {
                     for b in &f.tir.blocks {
@@ -2126,6 +2174,30 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         prog
+    }
+
+    /// What `PROM_TYPES_DUMP` prints for `flow`: the type of each input
+    /// and variable, and how many reads may find a variable without a value.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn types_dump(&self, flow: &FlowDecl) -> String {
+        let types = self.checked_types();
+        let mut out = format!("types of flow {}:\n", flow.name.name);
+        match types.flow(flow) {
+            Some(ft) => {
+                for (n, t) in &ft.inputs {
+                    out.push_str(&format!("  input {n}: {}\n", types.show(*t, self.p)));
+                }
+                for (n, t) in &ft.vars {
+                    out.push_str(&format!("  {n}: {}\n", types.show(*t, self.p)));
+                }
+                out.push_str(&format!(
+                    "  reads that may find no value: {}\n",
+                    ft.maybe_unset_count()
+                ));
+            }
+            None => out.push_str("  (not checked)\n"),
+        }
+        out
     }
 
     /// The flows of `tirs` made ready to run: their slots, the flow each
@@ -2190,7 +2262,6 @@ impl<'p> Runtime<'p, '_> {
                     code: std::sync::OnceLock::new(),
                     zero: std::sync::OnceLock::new(),
                     mode,
-                    shapes: std::sync::OnceLock::new(),
                 }
             })
             .collect();
@@ -2205,24 +2276,60 @@ impl<'p> Runtime<'p, '_> {
             linked: None,
             crossings: Default::default(),
             dynamic: false,
+            dyn_parts: std::sync::OnceLock::new(),
         }
     }
 
-    /// The program a flow that does not run typed ([`Mode::Dynamic`]) runs
-    /// on, made the first time one runs: every flow of the project lowered
-    /// with every value `dyn` (`Runtime::tir_dynamic_all`), so that its
-    /// types hold whatever the checker said, each checking the values it is
-    /// given as it starts (spec/typed.md §6.74). It shares the typed
+    /// The program the flow that is declaration `decl` of module `m` runs
+    /// on when it does not run typed, made the first time one runs so:
+    /// flows lowered with every value `dyn` (`Runtime::tir_dynamic_from`),
+    /// so that their types hold whatever the checker said, each checking
+    /// the values it is given as it starts (spec/typed.md §6.74). For a
+    /// flow the typed program runs this way ([`Mode::Dynamic`]), one
+    /// program for every such flow and every flow they run; for another (a
+    /// record given from outside with a field its closed type does not
+    /// declare, or every flow with [`every_flow_dyn`]), one for it and the
+    /// flows it runs. Only those are lowered, as the dynamic virtual
+    /// machine lowered each flow as it first ran. It shares the typed
     /// program's layouts when that is made here (the values that cross are
     /// `dyn`, or lists of them, laid out alike in both).
-    fn dynamic_program(&self) -> &'p Program {
-        self.p.shapes.dynamic.get_or_init(|| {
+    fn dynamic_program(&self, m: usize, decl: usize) -> &'p Program {
+        let typed = self.p.shapes.typed.get().filter(|_| !runs_every_flow_dyn());
+        let shared = typed.is_some_and(|t| {
+            t.by_decl
+                .get(m, decl)
+                .is_some_and(|k| matches!(t.flows[k as usize].mode, Mode::Dynamic(_)))
+        });
+        // The one program of the flows the typed program runs so, or one of
+        // this flow's own.
+        let key = match shared {
+            true => (usize::MAX, usize::MAX),
+            false => (m, decl),
+        };
+        let mut made = self
+            .p
+            .shapes
+            .dynamic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prog = made.entry(key).or_insert_with(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let started = std::time::Instant::now();
             let types = self.checked_types();
             let layouts = match self.p.shapes.typed.get() {
                 Some(t) if t.linked.is_none() && !t.kept => t.layouts.clone(),
                 _ => Arc::new(Layouts::new(types)),
             };
-            let (tirs, _) = self.tir_dynamic_all(&layouts);
+            let roots: Vec<(usize, usize)> = match (typed, shared) {
+                (Some(t), true) => t
+                    .flows
+                    .iter()
+                    .filter(|f| matches!(f.mode, Mode::Dynamic(_)))
+                    .map(|f| (f.tir.module, f.tir.decl))
+                    .collect(),
+                _ => vec![(m, decl)],
+            };
+            let (tirs, _) = self.tir_dynamic_from(&layouts, &roots);
             // A debugging aid, as for the typed program: the TIR of the
             // flows named.
             #[cfg(not(target_arch = "wasm32"))]
@@ -2241,10 +2348,28 @@ impl<'p> Runtime<'p, '_> {
                     false => Mode::Typed,
                 })
                 .collect();
+            let n = tirs.len();
             let mut prog = self.program_of(types, layouts, tirs, &[], Some(modes));
             prog.dynamic = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!(
+                    "typed: {n} flow(s) lowered with every value `dyn` for {} in {} us",
+                    prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize]
+                        .tir
+                        .name,
+                    started.elapsed().as_micros()
+                );
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = n;
             Box::new(prog)
-        })
+        });
+        let prog: *const Program = &**prog;
+        // SAFETY: the program is boxed, and the box is never taken out of
+        // the map nor replaced while the project is lent (only
+        // `Shapes::clear_types`, which takes it whole, clears it).
+        unsafe { &*prog }
     }
 
     /// Runtime entry point of the typed engine: runs `flow` with `inputs`
@@ -2315,7 +2440,7 @@ impl<'p> Runtime<'p, '_> {
             },
             None => None,
         };
-        if !fl.runs_typed() {
+        if !fl.runs_typed() || runs_every_flow_dyn() {
             return self.dyn_run(m, decl, inputs);
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
@@ -2342,15 +2467,15 @@ impl<'p> Runtime<'p, '_> {
             Entered::Ran(out) => out,
             // A value given holds a field a closed record type does not
             // declare (spec/typed.md §6.35): no typed value is that value,
-            // so the flow runs on the dynamic engine, which gives what the
-            // typed engines would.
+            // so the flow runs with every value `dyn` (§6.74), which gives
+            // what the typed engines would.
             Entered::Closed(mut inputs, given) => {
                 if let Some((k, g)) = given {
                     g.into_values(k, &mut inputs);
                 }
                 if std::env::var_os("PROM_TYPED_STATS").is_some() {
                     eprintln!(
-                        "typed: {} given a field a closed record type does not declare: runs on the dynamic engine",
+                        "typed: {} given a field a closed record type does not declare: runs with every value `dyn`",
                         fl.tir.name
                     );
                 }
@@ -2409,7 +2534,7 @@ impl<'p> Runtime<'p, '_> {
         decl: usize,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        let prog = self.dynamic_program();
+        let prog = self.dynamic_program(m, decl);
         let fl = &prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize];
         let was = self
             .tvm
@@ -2435,9 +2560,9 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// The input shapes of flow `fl` of [`Runtime::dynamic_program`]
-    /// ([`Flow::shapes`]).
-    pub(super) fn input_shapes<'f>(&self, fl: &'f Flow) -> &'f [InputShape] {
-        fl.shapes.get_or_init(|| {
+    /// `prog` ([`DynParts::shapes`]).
+    pub(super) fn input_shapes<'f>(&self, prog: &'f Program, fl: &Flow) -> &'f [InputShape] {
+        prog.dyn_parts(fl).shapes.get_or_init(|| {
             let Decl::Flow(flow) = &self.p.modules[fl.tir.module].ast.decls[fl.tir.decl] else {
                 unreachable!("the TIR of a flow")
             };
@@ -3216,6 +3341,14 @@ impl<'p> Runtime<'p, '_> {
                         }
                         continue;
                     }
+                    Op::DupDyn { src } => {
+                        std::mem::forget((*(fr.add(src as usize) as *const Value)).clone());
+                        continue;
+                    }
+                    Op::DropDyn { src } => {
+                        std::ptr::drop_in_place(fr.add(src as usize) as *mut Value);
+                        continue;
+                    }
                     Op::DropText2 { a, b } => {
                         if rd(fr, a + DATA) > 1 {
                             std::ptr::drop_in_place(fr.add(a as usize) as *mut Text);
@@ -3475,6 +3608,17 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Slow { i } => match self.t_inst(prog, fl, fr, &code.insts[i as usize]) {
+                        Ok(()) => continue,
+                        Err(h) => h,
+                    },
+                    // The operations of flows that run with every value
+                    // `dyn` (spec/typed.md §6.74): out of this loop, whose
+                    // size every typed flow pays for (measured).
+                    Op::Dyn { .. }
+                    | Op::ToDynInt { .. }
+                    | Op::ToDynBool { .. }
+                    | Op::FromDynInt { .. }
+                    | Op::FromDynBool { .. } => match self.t_dyn_op(prog, fl, fr, code, *op) {
                         Ok(()) => continue,
                         Err(h) => h,
                     },
@@ -3942,6 +4086,58 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         s.default
+    }
+
+    /// The operations [`Op::Dyn`], [`Op::ToDynInt`], [`Op::ToDynBool`],
+    /// [`Op::FromDynInt`] and [`Op::FromDynBool`] of `t_exec`: whole
+    /// numbers and yes/no made `dyn` and read back at once, the rest
+    /// through `t_dyn` and `t_inst`, with their checks and messages.
+    #[inline(never)]
+    fn t_dyn_op(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        code: &ops::Code,
+        op: Op,
+    ) -> Result<(), Halt> {
+        // SAFETY: the registers the operations name are the flow's, in
+        // its frame `fr`, of the types the operations were made for.
+        unsafe {
+            match op {
+                Op::Dyn { i } => {
+                    let Inst::Dyn { op, dst, args } = code.insts[i as usize] else {
+                        unreachable!("a `Dyn`")
+                    };
+                    self.t_dyn(prog, fl, fr, op, dst, args)
+                }
+                Op::ToDynInt { dst, src } => {
+                    let v = Value::Int((fr.add(src as usize) as *const i64).read());
+                    std::ptr::write(fr.add(dst as usize) as *mut Value, v);
+                    Ok(())
+                }
+                Op::ToDynBool { dst, src } => {
+                    let v = Value::Bool(*fr.add(src as usize) != 0);
+                    std::ptr::write(fr.add(dst as usize) as *mut Value, v);
+                    Ok(())
+                }
+                Op::FromDynInt { dst, src, i } => match &*(fr.add(src as usize) as *const Value) {
+                    Value::Int(n) => {
+                        (fr.add(dst as usize) as *mut i64).write(*n);
+                        Ok(())
+                    }
+                    _ => self.t_inst(prog, fl, fr, &code.insts[i as usize]),
+                },
+                Op::FromDynBool { dst, src, i } => match &*(fr.add(src as usize) as *const Value) {
+                    Value::Bool(b) => {
+                        *fr.add(dst as usize) = u8::from(*b);
+                        Ok(())
+                    }
+                    _ => self.t_inst(prog, fl, fr, &code.insts[i as usize]),
+                },
+                _ => unreachable!("an operation on `dyn` values"),
+            }
+        }
     }
 
     /// The instructions [`Runtime::t_exec`] does not run in its loop.
@@ -4676,7 +4872,7 @@ impl<'p> Runtime<'p, '_> {
         res
     }
 
-    /// `Call` of a flow that runs on the dynamic engine: the values given
+    /// `Call` of a flow that runs with every value `dyn`: the values given
     /// as `Value`s, what it gives adopted.
     #[inline(never)]
     fn t_call_dyn(
@@ -4771,7 +4967,6 @@ impl<'p> Runtime<'p, '_> {
         let fi = prog.flows.index_of(fl);
         let (p, ai, depth, record, engine) =
             (self.p, self.ai, self.depth, self.record, self.engine);
-        let irs = &self.irs;
         let lent = Lent(fr);
         let tracked = track::snapshot();
         let tracked = &tracked;
@@ -4792,15 +4987,11 @@ impl<'p> Runtime<'p, '_> {
                             path: vec![],
                             trace: vec![],
                             depth,
-                            spare: vec![],
                             in_order: false,
                             record,
                             engine,
                             trusted: false,
                             keep_given: false,
-                            irs: irs.clone(),
-                            stack: vec![],
-                            frames: vec![],
                             tvm: Stack::default(),
                         };
                         rt.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));

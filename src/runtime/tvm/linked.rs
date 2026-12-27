@@ -712,6 +712,7 @@ fn empty_program() -> Program {
         linked: None,
         crossings: Default::default(),
         dynamic: false,
+        dyn_parts: OnceLock::new(),
     }
 }
 
@@ -941,6 +942,7 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
             linked: Some(types),
             crossings: Default::default(),
             dynamic: false,
+            dyn_parts: OnceLock::new(),
         },
         schemas: shaped,
         #[cfg(prom_native)]
@@ -1174,7 +1176,6 @@ impl Bytes {
                 zero: OnceLock::new(),
                 words,
                 mode,
-                shapes: OnceLock::new(),
             });
         }
         // Every byte is some flow's (when packed, only what is not; the

@@ -282,9 +282,6 @@ pub fn needs_field_name(name: &str) -> &'static str {
     }
 }
 
-/// `sort(...)` given more values than a list and a field name.
-pub const SORT_VALUES: &str = "`sorted` takes a list, and `sorted by` a list and a field name";
-
 #[cfg(test)]
 mod tests {
     use super::*;

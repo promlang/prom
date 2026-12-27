@@ -5,14 +5,11 @@
 //! Three kernels shaped like the selfhost workload (`bench/typed/kernels.prom`)
 //! are timed these ways:
 //!
-//! - **vm-dyn**: the prom flows on the dynamic virtual machine
-//!   (`PROM_ENGINE=vm-dyn`, the default before the typed engines);
-//! - **native-dyn**: the same flows on the dynamic native engine
-//!   (Cranelift), compiling left out (the best of several runs);
-//! - **vm**: the same flows on the typed virtual machine
+//! - **vm**: the prom flows on the typed virtual machine
 //!   (`PROM_ENGINE=vm`, spec/typed.md §6.6);
 //! - **native**: the same flows compiled from their typed IR
-//!   (`PROM_ENGINE=native`, the default, §6.2.1), compiling left out;
+//!   (`PROM_ENGINE=native`, the default, §6.2.1), compiling left out (the
+//!   best of several runs);
 //! - **typed**: hand-written Rust in the shape typed native code would have
 //!   (spec/typed.md §2-§4): records as plain structs passed and returned by
 //!   value, unboxed integers, `value::Text` for texts, lists as shared
@@ -834,25 +831,11 @@ fn typed_prototype() {
     let kernels: [(&str, i64); 3] = [("scan", 200_000), ("descend", 20_000), ("names", 200_000)];
     prom::runtime::compile_in_background(false);
     eprintln!(
-        "{:<8} {:>7} {:>10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10}",
-        "kernel", "n", "vm-dyn", "native-dyn", "vm", "native", "typed", "typed/arc", "rust"
+        "{:<8} {:>7} {:>10} {:>12} {:>10} {:>10} {:>10}",
+        "kernel", "n", "vm", "native", "typed", "typed/arc", "rust"
     );
     for (kernel, n) in kernels {
         let ways: Vec<Way> = vec![
-            (
-                "vm-dyn",
-                Box::new(|n| {
-                    Engine::set_default(Engine::VmDyn);
-                    run_prom(&p, kernel, n)
-                }),
-            ),
-            (
-                "native-dyn",
-                Box::new(|n| {
-                    Engine::set_default(Engine::NativeDyn);
-                    run_prom(&p, kernel, n)
-                }),
-            ),
             (
                 "vm",
                 Box::new(|n| {
@@ -908,19 +891,17 @@ fn typed_prototype() {
             }
             times.push(t);
         }
-        Engine::set_default(Engine::VmDyn);
+        Engine::set_default(Engine::Vm);
         let ms = |d: &Duration| format!("{:.2} ms", d.as_secs_f64() * 1e3);
         eprintln!(
-            "{:<8} {:>7} {:>10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10}",
+            "{:<8} {:>7} {:>10} {:>12} {:>10} {:>10} {:>10}",
             kernel,
             n,
             ms(&times[0]),
             ms(&times[1]),
             ms(&times[2]),
             ms(&times[3]),
-            ms(&times[4]),
-            ms(&times[5]),
-            ms(&times[6])
+            ms(&times[4])
         );
         if kernel == "names" {
             let (t, got) = best_of(7, || typed_rc::names_hashed(n, &k_rc).expect("hashed"));
@@ -930,7 +911,7 @@ fn typed_prototype() {
                 "names: typed, hashed, gives another result"
             );
             eprintln!(
-                "{:<8} {:>7} {:>56}  (typed, the table hashed)",
+                "{:<8} {:>7} {:>34}  (typed, the table hashed)",
                 kernel,
                 n,
                 ms(&t)

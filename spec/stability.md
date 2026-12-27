@@ -138,11 +138,11 @@ the wrong way. Human-readable output (the layout of
 - `prom.toml` keys other than those documented in core.md §2.1.
 - The engines (`--native`, `PROM_ENGINE`; core.md §10, typed.md §6):
   which engine runs flows, their names, their environment variables
-  (`PROM_NATIVE_STATS`, `PROM_TYPED_STATS`, `PROM_NATIVE_BACKGROUND`,
-  `PROM_BUILD_DYN`), the `native` cargo feature and the caches of machine
-  code may change or go in any release; the dynamic engines (`vm-dyn`,
-  `native-dyn`) go in the release after the one that made the typed
-  engines the default. What a program does is covered: the same on every
+  (`PROM_NATIVE_STATS`, `PROM_TYPED_STATS`, `PROM_NATIVE_BACKGROUND`),
+  the `native` cargo feature and the caches of machine code may change or
+  go in any release; the dynamic engines (`vm-dyn`, `native-dyn`) and
+  `PROM_BUILD_DYN` went in the release after the one that made the typed
+  engines the default (refused since). What a program does is covered: the same on every
   engine.
 - `prom build` (core.md §10, typed.md §6.2.1): experimental. The command, its
   options, what it needs to link (`libprom_rt.a`, `PROM_RT_LIB`, a C

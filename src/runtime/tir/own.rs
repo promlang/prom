@@ -2242,6 +2242,47 @@ fn dst_of(i: &Inst) -> Option<Reg> {
     lower_dst(&mut c)
 }
 
+/// Before ownership: takes out the constants written to a temporary that
+/// nothing reads (lowering with every value `dyn` writes a literal as a
+/// `dyn` constant where it is used as one, spec/typed.md §6.74, and may
+/// leave the typed constant it first wrote unread).
+pub(super) fn drop_unread_consts(tir: &mut Tir) {
+    let mut uses = vec![0usize; tir.regs.len()];
+    for b in &tir.blocks {
+        for i in &b.code {
+            each_reg(tir, i, &mut |r| uses[r as usize] += 1);
+        }
+        let mut t = b.end;
+        term_regs_mut(&mut t, &mut |r| uses[*r as usize] += 1);
+    }
+    for u in &tir.unwinds {
+        for p in u.iter() {
+            uses[p.reg as usize] += 1;
+        }
+    }
+    for r in &tir.inputs {
+        uses[*r as usize] += 1;
+    }
+    let regs = &tir.regs;
+    for b in &mut tir.blocks {
+        let mut k = 0;
+        while k < b.code.len() {
+            match b.code[k] {
+                // Named only where it is written.
+                Inst::Const { dst, .. }
+                    if uses[dst as usize] == 1 && regs[dst as usize].role == Role::Temp =>
+                {
+                    b.code.remove(k);
+                    if k < b.unwind.len() {
+                        b.unwind.remove(k);
+                    }
+                }
+                _ => k += 1,
+            }
+        }
+    }
+}
+
 /// Every register an instruction names, through the flow's tables.
 fn each_reg(tir: &Tir, i: &Inst, f: &mut impl FnMut(Reg)) {
     let mut c = *i;

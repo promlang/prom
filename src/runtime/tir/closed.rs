@@ -3,7 +3,7 @@
 //! program considered. Such a type needs no `extra` word.
 //!
 //! A typed value gets extra fields in two ways only, inside a typed
-//! program: made of a `Value` (`FromDyn`, what a flow on the dynamic engine
+//! program: made of a `Value` (`FromDyn`, what a flow with every value `dyn`
 //! gives), or widened from a value of another record type that has more
 //! fields, or has extra fields itself (`Convert` with [`Conv::Widen`]).
 //! Every other instruction makes a record of its declared fields (`Record`,
@@ -22,10 +22,10 @@
 //! Every other record type is closed.
 //!
 //! The values a run is given from outside (its inputs: `prom run`, tests,
-//! `prom serve`, a flow on the dynamic engine running a typed one, the
+//! `prom serve`, a flow with every value `dyn` running a typed one, the
 //! selfhost programs' trees) do not open a type: a value given there that
 //! holds a field a closed type does not declare cannot be made typed
-//! (`typed::mem::CLOSED`), and the run then runs on the dynamic engine,
+//! (`typed::mem::CLOSED`), and the run then runs with every value `dyn`,
 //! which gives the same result (`Runtime::typed_run`).
 
 use super::{Conv, Inst, Tir};

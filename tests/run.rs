@@ -2186,7 +2186,7 @@ fn together_reads_the_names_around_it() {
     diags.extend(prom::selfhost::problems_of(&p));
     assert!(diags.is_empty(), "{diags:?}");
     // On every engine: the typed ones read the loop item too.
-    let engines = [Engine::Vm, Engine::Native, Engine::VmDyn, Engine::NativeDyn];
+    let engines = [Engine::Vm, Engine::Native];
     for (engine, in_order) in engines.into_iter().flat_map(|e| [(e, false), (e, true)]) {
         let mut rt = Runtime::new(&p, &Echo);
         rt.in_order = in_order;

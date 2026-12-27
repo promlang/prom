@@ -371,22 +371,23 @@ fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
     }
 }
 
-/// A cut, changed or old entry of `.prom-cache/selfhost/` (on the typed
-/// engines, `.prom-cache/selfhost-typed/`) is a miss on every engine: the
-/// file is read again by the prom parser, the report is the same as
-/// without the cache, and the entry is written again. On the typed
-/// engines, what is read from the cache is loaded typed and given to the
-/// run as it is (spec/typed.md §6.11); a bad entry never gets that far.
+/// A cut, changed or old entry of `.prom-cache/selfhost-typed/` is a miss
+/// on every engine: the file is read again by the prom parser, the report
+/// is the same as without the cache, and the entry is written again. What
+/// is read from the cache is loaded typed and given to the run as it is (spec/typed.md §6.11); a bad entry never gets that far.
 #[test]
 fn bad_selfhost_entries_are_misses_on_every_engine() {
     let dir = support();
     let args = ["check", "--selfhost", "--json", "."];
     // The selfhost programs run on their machine code linked into prom
-    // whatever the program's engine (spec/typed.md §6.55); on `vm-dyn`
-    // they are made to run on that engine (`PROM_SELFHOST_LINKED=0`), so
-    // that the entries of `Value`s are tested too.
+    // whatever the program's engine (spec/typed.md §6.55); with `vm-made`
+    // they run on the typed VM with the program made when they run
+    // (`PROM_SELFHOST_LINKED=0`).
     let run = |engine: &str, args: &[&str]| {
-        let linked = if engine == "vm-dyn" { "0" } else { "1" };
+        let (engine, linked) = match engine {
+            "vm-made" => ("vm", "0"),
+            e => (e, "1"),
+        };
         let out = Command::new(env!("CARGO_BIN_EXE_prom"))
             .args(args)
             .current_dir(&dir)
@@ -398,7 +399,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
         (out.stdout, out.status.code())
     };
     let want = run(
-        "vm-dyn",
+        "vm-made",
         &["check", "--selfhost", "--json", "--no-cache", "."],
     );
     let selfhost_entries = || {
@@ -409,7 +410,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
         e.sort();
         e
     };
-    for engine in ["vm-dyn", "vm", "native"] {
+    for engine in ["vm-made", "vm", "native"] {
         let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
         assert_eq!(run(engine, &args), want, "{engine}, cold");
         // The project's entry is written by the check after the one that
@@ -422,13 +423,9 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
                 (e, b)
             })
             .collect();
-        // The typed engines keep the project's files in one entry too,
-        // found by the target checked (spec/typed.md §6.53, §6.54).
-        let whole = match engine {
-            "vm-dyn" => 0,
-            _ => 1,
-        };
-        assert_eq!(good.len(), 3 + whole, "an entry for each file");
+        // The project's files are kept in one entry too, found by the
+        // target checked (spec/typed.md §6.53, §6.54).
+        assert_eq!(good.len(), 3 + 1, "an entry for each file");
         assert_eq!(run(engine, &args), want, "{engine}, warm");
         for how in 0..8 {
             for (e, bytes) in &good {
@@ -611,7 +608,7 @@ fn the_selfhost_programs_linked_into_prom_need_no_cache() {
         let stats = String::from_utf8_lossy(&out.stderr).to_string();
         ((out.stdout, out.status.code()), stats)
     };
-    let (want, _) = run("vm-dyn", true);
+    let (want, _) = run("vm", false);
     for engine in ["vm", "native"] {
         let _ = std::fs::remove_dir_all(&user);
         let (got, stats) = run(engine, true);
@@ -675,7 +672,7 @@ fn bad_native_code_packs_are_misses() {
             .args(["check", "--selfhost", "--json", "--no-cache", "."])
             .current_dir(&dir)
             .env("NO_COLOR", "1")
-            .env("PROM_ENGINE", "vm-dyn")
+            .env("PROM_ENGINE", "vm")
             .env("PROM_CACHE_DIR", "")
             .output()
             .unwrap();

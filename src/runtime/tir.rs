@@ -235,7 +235,7 @@ pub enum Why {
     /// A value given to input named by the text: today's check of the
     /// values given to a flow (`vm_start`), with its message.
     Input(u32),
-    /// What a flow on the dynamic engine gave (a bridge, §5.3).
+    /// What a flow with every value `dyn` gave (a bridge, §5.3).
     Result,
 }
 
@@ -569,7 +569,7 @@ pub enum Inst {
         once: bool,
     },
     /// Runs another flow ([`CallInfo`]), with the calling convention of
-    /// §5.1, or through its bridge when it runs on the dynamic engine.
+    /// §5.1, or through its bridge when it runs with every value `dyn`.
     Call {
         dst: Reg,
         call: u32,
@@ -766,7 +766,7 @@ pub struct Tir {
     pub together_reads: Vec<Box<[Reg]>>,
     /// The most rounds a `repeat while` runs ([`Inst::Tick`]).
     pub max_repeat: u64,
-    /// How the flow is called from the dynamic engine and calls it.
+    /// How the flow is called from a flow with every value `dyn` and calls it.
     pub bridge: Bridge,
     /// Why each instruction on `dyn` values, `ToDyn` and `FromDyn` was
     /// made: how many times each reason.
@@ -2338,7 +2338,7 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// Which record types the program of `tirs` closes (`closed`), the
-    /// flows on the dynamic engine as `unsound` and the flows make them.
+    /// flows with every value `dyn` as `unsound` and the flows make them.
     pub(crate) fn closed_records(
         &self,
         types: &Types,
@@ -2355,7 +2355,7 @@ impl<'p> Runtime<'p, '_> {
     /// ownership not yet explicit.
     fn tir_lowered_all(&self, layouts: &Layouts) -> Vec<Tir> {
         let types = self.checked_types();
-        let mut tirs = self.tir_each(layouts, false);
+        let mut tirs = self.tir_each(layouts);
         // Small flows run in place (spec/typed.md §4.8), where the typed
         // engines would run them: not a flow whose types may not hold
         // (W0280, a value never of its type) or with two inputs of a name.
@@ -2378,14 +2378,43 @@ impl<'p> Runtime<'p, '_> {
         tirs
     }
 
-    /// Every flow of the project lowered with every value `dyn`, ownership
-    /// explicit and verified: the program a flow whose types may not hold
-    /// runs on, and every flow it runs (spec/typed.md §6.74). No flow is
-    /// put in place where it runs: each call checks the values given as
-    /// the flow it runs starts (`DynOp::Input`).
-    pub(crate) fn tir_dynamic_all(&self, layouts: &Layouts) -> (Vec<Tir>, Signatures) {
-        let mut tirs = self.tir_each(layouts, true);
+    /// The flows `roots` (by module and declaration), and every flow they
+    /// run, in turn, lowered with every value `dyn`, ownership explicit and
+    /// verified: the program a flow whose types may not hold runs on
+    /// (spec/typed.md §6.74). No flow is put in place where it runs: each
+    /// call checks the values given as the flow it runs starts
+    /// (`DynOp::Input`).
+    pub(crate) fn tir_dynamic_from(
+        &self,
+        layouts: &Layouts,
+        roots: &[(usize, usize)],
+    ) -> (Vec<Tir>, Signatures) {
+        let mut seen: std::collections::HashSet<(usize, usize)> = roots.iter().copied().collect();
+        let mut next = roots.to_vec();
+        let mut tirs = vec![];
+        let (p, ai) = (self.p, self.ai);
+        let shared = SharedLayouts(layouts);
+        // The flows found in turn, each lowered on its own (on threads, as
+        // `tir_each` does), then the flows they run.
+        while !next.is_empty() {
+            let mut made: Vec<Option<Tir>> = next.iter().map(|_| None).collect();
+            par_each(&mut made, |k, out| {
+                let rt = Runtime::new(p, ai);
+                let (m, d) = next[k];
+                *out = Some(rt.tir_lowered(m, d, shared.get(), true));
+            });
+            next.clear();
+            for t in made.into_iter().map(|t| t.expect("lowered")) {
+                for c in &t.calls {
+                    if seen.insert((c.module, c.decl)) {
+                        next.push((c.module, c.decl));
+                    }
+                }
+                tirs.push(t);
+            }
+        }
         for t in &mut tirs {
+            own::drop_unread_consts(t);
             exact::exact(t);
         }
         let sigs = self.tir_own_all(&mut tirs, layouts);
@@ -2393,7 +2422,7 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// Each flow of the project lowered on its own ([`Runtime::tir_lowered`]).
-    fn tir_each(&self, layouts: &Layouts, dynamic: bool) -> Vec<Tir> {
+    fn tir_each(&self, layouts: &Layouts) -> Vec<Tir> {
         let mut flows = vec![];
         // Not the flows of a module a run never reaches, which may have
         // errors (spec/typed.md §6.64).
@@ -2415,7 +2444,7 @@ impl<'p> Runtime<'p, '_> {
         par_each(&mut made, |k, out| {
             let rt = Runtime::new(p, ai);
             let (m, d) = flows[k];
-            *out = Some(rt.tir_lowered(m, d, shared.get(), dynamic));
+            *out = Some(rt.tir_lowered(m, d, shared.get(), false));
         });
         made.into_iter().map(|t| t.expect("lowered")).collect()
     }
@@ -2494,16 +2523,6 @@ impl<'p> Runtime<'p, '_> {
                 _ => Ok(()),
             });
         v.verify().and(calls)
-    }
-
-    /// The TIR of flow `decl` of module `m` with ownership explicit
-    /// ([`Runtime::tir_owned_all`]), for `PROM_TIR_DUMP`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn tir_owned(&self, m: usize, decl: usize, layouts: &Layouts) -> Tir {
-        let (tirs, _) = self.tir_owned_all(layouts);
-        tirs.into_iter()
-            .find(|t| t.module == m && t.decl == decl)
-            .expect("a flow of the project")
     }
 
     /// Makes and verifies the TIR of every flow of the project, ownership

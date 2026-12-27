@@ -2487,6 +2487,14 @@ impl Layouts {
         p: *const u8,
         mut cx: Option<&mut Crossings>,
     ) -> Value {
+        // Whole numbers and yes/no, the most common, at once: no block.
+        match self.get(t).kind {
+            // SAFETY: as the caller promises.
+            Kind::Integer => return Value::Int(unsafe { (p as *const i64).read() }),
+            // SAFETY: as the caller promises.
+            Kind::YesNo => return Value::Bool(unsafe { *p } != 0),
+            _ => {}
+        }
         // A block that crossed before: its `Value` again.
         if let Some(c) = cx.as_deref_mut()
             && let Some(b) = unsafe { crossing_block(&self.get(t).kind, p) }
@@ -3070,6 +3078,20 @@ impl Layouts {
         dst: *mut u8,
         mut cx: Option<&mut Crossings>,
     ) -> Result<(), String> {
+        // Whole numbers and yes/no, the most common, at once: no block.
+        match (&self.get(t).kind, v) {
+            // SAFETY: room for a value of `t`, as the caller promises.
+            (Kind::Integer, Value::Int(n)) => {
+                unsafe { (dst as *mut i64).write(*n) };
+                return Ok(());
+            }
+            // SAFETY: as above.
+            (Kind::YesNo, Value::Bool(b)) => {
+                unsafe { *dst = u8::from(*b) };
+                return Ok(());
+            }
+            _ => {}
+        }
         let key = value_addr(v).map(|a| (a, t.0));
         if let (Some(c), Some(key)) = (cx.as_deref_mut(), key)
             && let Some(&b) = c.blocks.get(&key)
@@ -3718,8 +3740,8 @@ unsafe fn set_bit(bits: *mut u8, b: u32) {
 /// What making a value typed ([`Layouts::adopt_in`]) fails with, at the
 /// end of its message, when the value holds a field its record type does
 /// not declare and the type is closed (spec/typed.md §6.35): no typed
-/// value can be that value, so the run that was given it runs on the
-/// dynamic engine instead ([`is_closed_error`]). Not a message anyone sees.
+/// value can be that value, so the run that was given it runs with
+/// every value `dyn` instead ([`is_closed_error`]). Not a message anyone sees.
 pub(crate) const CLOSED: &str = "a field a closed record type does not declare";
 
 /// Whether `e`, an error of [`Layouts::adopt_in`], is [`CLOSED`].

@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{FieldSchema, OptionSchema, Payload, Record, Schema, Text, Value};
+use crate::value::{FieldSchema, OptionSchema, Payload, Schema, Text, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, Weak};
@@ -15,24 +15,24 @@ use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-mod ir;
+mod engine;
 mod native;
 pub(crate) mod says;
 mod text_fn;
 pub mod tir;
 mod tvm;
-mod vm;
+pub use engine::Engine;
 #[cfg(prom_native)]
 pub use native::PROM_RT_ABI;
 pub use native::{
-    NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
-    use_typed_native_code,
+    NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_typed_native_code,
 };
 use text_fn::TextFn;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
+pub use tvm::every_flow_dyn;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::kept_program_there;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,7 +41,6 @@ pub(crate) use tvm::linked::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::{GivenTyped, TakenTyped};
-pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -144,9 +143,6 @@ pub struct Asked {
 /// [`crate::value::Payload`]). Kept in the [`Project`], whose declarations
 /// never move or change.
 ///
-/// It also keeps the IR of the flows of the project, lowered the first time
-/// a run needs one ([`vm::IrCache`]).
-///
 /// And where the record types and choices are declared, by name: for each
 /// module that declares one, the first declaration of that name there
 /// ([`Runtime::type_decl`]), so finding a type does not look through every
@@ -157,7 +153,6 @@ pub struct Asked {
 #[derive(Default)]
 pub struct Shapes {
     shapes: std::sync::RwLock<HashMap<usize, Shape>>,
-    ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
     /// How `checked` is worked out when nothing set it, for a project read
@@ -179,11 +174,12 @@ pub struct Shapes {
     code_ahead: Mutex<Option<std::thread::JoinHandle<Option<tvm::LoadedPack>>>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
-    /// The flows lowered with every value `dyn`, for those that do not run
-    /// typed (`Runtime::dynamic_program`), made after `typed`, whose
-    /// layouts it may share.
-    dynamic: std::sync::OnceLock<Box<tvm::Program>>,
-    /// Where the native engines (`native`, `native-dyn`) keep the code
+    /// For each flow that does not run typed and has run, by its module
+    /// and declaration: it and the flows it runs lowered with every value
+    /// `dyn` (`Runtime::dynamic_program`), made after `typed`, whose
+    /// layouts they may share. Only added to while the project is lent.
+    dynamic: std::sync::Mutex<HashMap<(usize, usize), Box<tvm::Program>>>,
+    /// Where the native engine keeps the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
     /// (`crate::selfhost`), the same for every project they check.
@@ -299,6 +295,10 @@ impl Shapes {
                 code.free();
             }
         }
+        self.dynamic
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.typed.take();
         self.kept.take();
         self.to_keep
@@ -407,6 +407,7 @@ impl Shapes {
 
     /// Where the code of this project's flows is kept, if it is kept apart
     /// ([`Shapes::keep_code_in`]).
+    #[cfg(prom_native)]
     pub(crate) fn code_cache(&self) -> Option<&std::path::Path> {
         self.code_cache.get().map(std::path::PathBuf::as_path)
     }
@@ -470,8 +471,6 @@ pub struct Runtime<'p, 'a> {
     pub path: Vec<StepKey>,
     pub trace: Vec<TraceEntry>,
     depth: usize,
-    /// Lists for frames and the values given to `run`, to use again.
-    spare: Vec<Vec<Option<Value>>>,
     /// Run the branches of `together` one after another, in written order,
     /// instead of at the same time. Same results; used where answers come
     /// from a queue in asking order (the playground), and always on wasm.
@@ -486,7 +485,8 @@ pub struct Runtime<'p, 'a> {
     /// selfhost programs what they gave before). The typed engines then
     /// make them typed without today's check of outside values first; a
     /// value of another type still fails the run, with another message,
-    /// never undefined behaviour. The dynamic engines check as always.
+    /// never undefined behaviour. A flow that runs with every value `dyn`
+    /// checks as always.
     pub trusted: bool,
     /// The lists and tables given to a run on the typed engines are kept
     /// among the crossings of the project's runs, as those a run gives
@@ -502,14 +502,6 @@ pub struct Runtime<'p, 'a> {
     /// ([`Runtime::max_depth`]).
     #[cfg(target_arch = "wasm32")]
     pub(crate) max_depth: usize,
-    /// The IR of the flows run so far, by their number in the project's
-    /// cache (see [`vm::IrCache`]).
-    irs: Vec<Option<&'p ir::Ir>>,
-    /// The registers of the frames of the virtual machine.
-    stack: Vec<Option<Value>>,
-    /// The flows the loop of the virtual machine is running others in
-    /// (see `vm::Frame`).
-    frames: Vec<vm::Frame>,
     /// The frames of the typed engine.
     tvm: tvm::Stack,
 }
@@ -546,15 +538,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
             depth: 0,
             #[cfg(target_arch = "wasm32")]
             max_depth: MAX_DEPTH,
-            spare: vec![],
             in_order: false,
             record: false,
             engine: Engine::default_engine(),
             trusted: false,
             keep_given: false,
-            irs: vec![],
-            stack: vec![],
-            frames: vec![],
             tvm: tvm::Stack::default(),
         }
     }
@@ -600,9 +588,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 self.tn_native(prog);
                 #[cfg(not(prom_native))]
                 let _ = prog;
-            }
-            _ => {
-                self.checked_types();
             }
         }
     }
@@ -701,8 +686,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// Whether `e`, quoted text, is an answer: the checker found a value of
     /// a choice without fields wanted there, and the text is spelled like
-    /// one of its answers (core.md §4.2). The dynamic engines make it the
-    /// answer, as the typed ones do.
+    /// one of its answers (core.md §4.2). A flow lowered with every value
+    /// `dyn` makes it the answer too, as the dynamic engines did.
     pub(crate) fn quoted_answer(&self, e: &Expr) -> bool {
         let ExprKind::Str(s) = &e.kind else {
             return false;
@@ -712,11 +697,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
             types.variant(t).is_none()
                 && matches!(types.get(t), crate::types::Type::Choice { options, .. } if options.iter().any(|o| o == s))
         })
-    }
-
-    /// The shape of the record type declared by `r` in module `m`.
-    pub(crate) fn record_schema(&self, m: usize, r: &RecordDecl) -> Schema {
-        self.record_shape(m, r, &mut vec![], true)
     }
 
     /// Where each record type and choice is declared ([`Shapes`]).
@@ -1046,9 +1026,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         decl: usize,
         mut given: HashMap<String, Value>,
     ) -> Result<Value, Halt> {
-        if matches!(self.engine, Engine::Vm | Engine::Native)
-            && let Some(inputs) = self.typed_inputs_at(m, decl, &mut given)
-        {
+        if let Some(inputs) = self.typed_inputs_at(m, decl, &mut given) {
             drop(given);
             return self.typed_run_at(m, decl, inputs);
         }
@@ -1058,31 +1036,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    /// An empty list of values, from the ones given back, so that running a
-    /// flow allocates nothing for its frame most of the time.
-    fn spare(&mut self) -> Vec<Option<Value>> {
-        self.spare.pop().unwrap_or_default()
-    }
-
-    fn give_back(&mut self, mut v: Vec<Option<Value>>) {
-        if self.spare.len() < 64 {
-            v.clear();
-            self.spare.push(v);
-        }
-    }
-
     /// Runs `flow` with `inputs`, one for each input it declares, in order.
     fn run_flow(
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
-        mut inputs: Vec<Option<Value>>,
+        inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        if matches!(self.engine, Engine::Vm | Engine::Native) {
-            return self.typed_run(m, flow, inputs);
-        }
-        self.given_as_values(flow, &mut inputs);
-        self.vm_run(m, flow, inputs)
+        self.typed_run(m, flow, inputs)
     }
 
     /// Asks question `q` about `values` (worked out by the engine), and
@@ -1316,13 +1277,6 @@ fn add(a: Value, b: &Value) -> Result<Value, Halt> {
 }
 
 // ----- built-ins for text, lists and files (spec §5.10) -----
-
-fn text_arg(name: &str, v: Value) -> Result<Text, Halt> {
-    match v {
-        Value::Text(s) => Ok(s),
-        other => Err(Halt::Error(says::needs_text(name, other.kind()))),
-    }
-}
 
 fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
     match v {

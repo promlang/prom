@@ -4,7 +4,7 @@ and the front end written in prom on every engine (spec/typed.md §6.19,
 T11).
 
     scripts/bench.py [--prom target/release/prom] [--runs 5]
-                     [--engines native,vm,vm-dyn,native-dyn]
+                     [--engines native,vm]
                      [--only fib,text] [--budget 4] [--phases]
                      [--no-selfhost] [--json target/bench/results.json]
                      [--label "..."] [--no-build]
@@ -49,7 +49,7 @@ import sys
 import time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENGINES = ["native", "vm", "vm-dyn", "native-dyn"]
+ENGINES = ["native", "vm"]
 PHI = 1.618033988749895
 
 # name, file (under the work folder), flow, size, smaller size, work(n).

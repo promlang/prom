@@ -4,10 +4,11 @@
 > language or of any promise in [`stability.md`](stability.md). The IRs,
 > their instructions, their numbering and the runtime entry points may
 > change in any release, without notice. No file format, flag or API
-> exposes them; `PROM_IR_DUMP` and `PROM_TIR_DUMP` (§7) print them for
-> debugging only.
+> exposes them; `PROM_TIR_DUMP` (§7) prints the typed IR for debugging
+> only.
 
-prom has one front end (lexer, parser, checker) and two IRs:
+prom has one front end (lexer, parser, checker) and one IR, the typed IR.
+Until prom 0.17 it had two:
 
 - the **typed IR** (TIR), which the default engines run. Each flow is
   lowered to it from the parse tree and the checker's types; its values
@@ -28,17 +29,26 @@ prom has one front end (lexer, parser, checker) and two IRs:
 
 - the **dynamic IR**, the subject of the rest of this document, which ran
   every program before the typed engines became the default (PROM-60).
-  It stays for one release, then goes:
+  It was kept for one release and **removed after prom 0.17** (PROM-157,
+  typed.md §6.74), with its engines:
   - the **dynamic virtual machine** (`src/runtime/vm.rs`,
-    `PROM_ENGINE=vm-dyn`) runs it; the typed engines also run on it the
+    `PROM_ENGINE=vm-dyn`) ran it; the typed engines also ran on it the
     flows they do not run typed (a flow where the checker warned W0280, and
-    every flow that runs one: typed.md §6.6);
-  - the **dynamic native engine** (§9, `PROM_ENGINE=native-dyn`) compiles
+    every flow that runs one: typed.md §6.6). They now run those flows
+    themselves, lowered to the typed IR with every value `dyn`
+    (typed.md §6.74);
+  - the **dynamic native engine** (§9, `PROM_ENGINE=native-dyn`) compiled
     it to machine code with Cranelift, inside the `prom` process, with the
     Rust runtime as its kernel, and also ahead of time into an executable
     (`prom build` with `PROM_BUILD_DYN=1`).
 
-The dynamic IR is shaped for both of those: explicit control flow,
+  `PROM_ENGINE=vm-dyn` and `PROM_ENGINE=native-dyn` are now refused, as
+  `PROM_ENGINE=tree` is, and so is `PROM_BUILD_DYN=1` by `prom build`.
+  What follows describes the dynamic IR as it was, kept because the
+  design of the typed IR (typed.md) refers to it; none of it runs any
+  more.
+
+The dynamic IR was shaped for both of those: explicit control flow,
 registers, operations typed where the types are known, and every service
 the code needs from the runtime behind a small set of entry points (§5),
 which are the boundary between native code and the runtime kernel. The
@@ -48,7 +58,8 @@ functions, typed.md §6.1).
 The tree interpreter that came before the virtual machines was kept
 behind `PROM_ENGINE=tree` to compare with until it was removed after prom
 0.17 (typed.md §6.72); `PROM_ENGINE=tree` is now refused. `tests/engines.rs`
-checks that all engines give the same results.
+checks that all engines give the same results: `native`, `vm`, and every
+flow lowered with every value `dyn`.
 
 ## 1. Flows and frames
 
@@ -280,18 +291,19 @@ shapes of its record types), so the many runs of `prom test`, of a server
 or of the prom checker share it. A runtime keeps its own list of the IR it
 has used, by flow number, so a `run` finds its callee without a lock.
 
-`PROM_IR_DUMP=flow1,flow2` prints the instructions of the named flows to
-standard error when they are lowered. `PROM_TIR_DUMP=flow1,flow2` prints
+`PROM_IR_DUMP=flow1,flow2` printed the instructions of the named flows to
+standard error when they were lowered (nothing since the dynamic IR was
+removed). `PROM_TIR_DUMP=flow1,flow2` prints
 their typed IR ([`typed.md`](typed.md) §2.7), with ownership explicit;
 the typed engines run it. `PROM_TYPES_DUMP=flow1,flow2` prints the
 checker's type of each input and variable of the named flows, and how
 many reads may find a variable without a value. `PROM_ENGINE` picks the
 engine: `native` (typed native code, the default where it is built in),
-`vm` (the typed virtual machine, the default elsewhere), `vm-dyn` (the
-virtual machine of this IR) or `native-dyn` (§9); typed.md §6.9.
-`PROM_ENGINE=tree` (or `PROM_INTERP=tree`), the tree interpreter removed
-after prom 0.17, is refused: the command stops with exit code 2 and a
-line naming the engines (typed.md §6.72).
+or `vm` (the typed virtual machine, the default elsewhere); typed.md §6.9.
+`PROM_ENGINE=tree` (or `PROM_INTERP=tree`), the tree interpreter, and
+`PROM_ENGINE=vm-dyn` or `native-dyn`, the engines of this IR, all removed
+after prom 0.17, are refused: the command stops with exit code 2 and a
+line naming the engines (typed.md §6.72, §6.74).
 
 For example, this flow:
 
@@ -340,9 +352,8 @@ flow count_up (7 registers):
 
 Nothing here. What a program does is defined by `spec/core.md`; every
 engine follows it, and the IR is one way of doing so. The dynamic IR,
-its virtual machine and its native engine go one release after the typed
-engines became the default ([`typed.md`](typed.md) §6.9); until then,
-they change only as the typed engines need them to.
+its virtual machine and its native engine went one release after the
+typed engines became the default ([`typed.md`](typed.md) §6.9, §6.74).
 
 ## 9. The dynamic native engine
 
@@ -447,8 +458,9 @@ and never beat the virtual machine, so it was left out; the cache is what
 makes short runs cheap.
 
 **Ahead of time: `prom build`.** `PROM_BUILD_DYN=1 prom build` (core.md
-§10; without it, `prom build` compiles the typed IR, typed.md §6.2.1)
-lowers every flow of the project and compiles each with the same code generator, for
+§10; without it, `prom build` compiled the typed IR, typed.md §6.2.1, as
+it now always does: `PROM_BUILD_DYN=1` is refused since prom 0.17)
+lowered every flow of the project and compiles each with the same code generator, for
 the host, as position-independent code, into one object file written
 with `cranelift-object` (`src/runtime/native/aot.rs`). The object holds:
 

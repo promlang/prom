@@ -774,6 +774,22 @@ fn run(
     got
 }
 
+/// What flow `name` gives with every value `dyn` ([`Runtime::dynamic_program`]),
+/// the lowering that does not trust the checker's types: what the typed
+/// engines give is compared with it, as it was with the dynamic virtual
+/// machine's before (removed after prom 0.17, PROM-157).
+fn run_dyn(
+    p: &Project,
+    name: &str,
+    inputs: &[(String, Value)],
+    in_order: bool,
+) -> Result<Value, Halt> {
+    super::EVERY_FLOW_DYN_HERE.with(|c| c.set(true));
+    let got = run_on(p, Engine::Vm, name, inputs, in_order);
+    super::EVERY_FLOW_DYN_HERE.with(|c| c.set(false));
+    got
+}
+
 fn run_on(
     p: &Project,
     engine: Engine,
@@ -832,7 +848,7 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
                 .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
                 .collect();
             let in_order = seed % 2 == 0;
-            let want = run(&p, Engine::VmDyn, &flow.name.name, &inputs, in_order);
+            let want = run_dyn(&p, &flow.name.name, &inputs, in_order);
             let got = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
             assert!(
                 same(&want, &got),
@@ -1082,7 +1098,7 @@ fn edges_give_what_the_virtual_machine_gives() {
             .map(|(k, v)| (k.to_string(), v))
             .collect();
         for in_order in [false, true] {
-            let want = run(&p, Engine::VmDyn, flow, &inputs, in_order);
+            let want = run_dyn(&p, flow, &inputs, in_order);
             let got = run(&p, Engine::Vm, flow, &inputs, in_order);
             assert!(
                 same(&want, &got),
@@ -1094,11 +1110,13 @@ fn edges_give_what_the_virtual_machine_gives() {
 }
 
 /// A flow where the checker warned of a value that may be missing (W0280)
-/// runs whole on the dynamic engine, and so does a flow that runs it: the
-/// value goes on as it does today, instead of failing where the typed code
-/// would take it to be there (spec/typed.md §6.6).
+/// does not run typed, and neither does a flow that runs it: they run with
+/// every value `dyn`, and the value goes on as it does today, instead of
+/// failing where the typed code would take it to be there (spec/typed.md
+/// §6.6, §6.74). What each gives is what it gave on the dynamic virtual
+/// machine.
 #[test]
-fn flows_that_ignore_w0280_run_on_the_dynamic_engine() {
+fn flows_that_ignore_w0280_run_with_every_value_dyn() {
     let src = "
 assessment has:
     amount: number, optional
@@ -1129,6 +1147,17 @@ flow safe a as assessment, gives number:
     assert_eq!(mode("bump"), Mode::Dynamic(UNSOUND));
     assert_eq!(mode("calls_risky"), Mode::Dynamic(RUNS_UNSOUND));
     assert_eq!(mode("safe"), Mode::Typed);
+    let mut wants = [
+        r#"Err(Error("can't compare a missing value with a whole number: only numbers are more or less than each other"))"#,
+        r#"Ok(Bool(true))"#,
+        r#"Err(Error("can't add a missing value and a whole number"))"#,
+        r#"Ok(Int(8))"#,
+        r#"Err(Error("can't compare a missing value with a whole number: only numbers are more or less than each other"))"#,
+        r#"Ok(Text("big 8"))"#,
+        r#"Ok(Int(0))"#,
+        r#"Ok(Int(8))"#,
+    ]
+    .into_iter();
     for (flow, input) in [
         ("risky", "assessment"),
         ("bump", "assessment"),
@@ -1140,9 +1169,12 @@ flow safe a as assessment, gives number:
             Value::record([("amount".to_string(), Value::Int(7))].into()),
         ] {
             let inputs = vec![(input.to_string(), v)];
-            let want = run(&p, Engine::VmDyn, flow, &inputs, false);
             let got = run(&p, Engine::Vm, flow, &inputs, false);
-            assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
+            assert_eq!(
+                format!("{got:?}"),
+                wants.next().unwrap(),
+                "{flow} {inputs:?}"
+            );
         }
     }
 }
@@ -1150,7 +1182,8 @@ flow safe a as assessment, gives number:
 /// A flow with two inputs of one name (the checker refuses it, E0241, but
 /// the runtime is given what it is given) does not run typed: it runs with
 /// every value `dyn`, each input checked as it is declared, the last one
-/// kept, as does every flow a caller runs that way (spec/typed.md §6.74).
+/// kept (spec/typed.md §6.74). What each gives is what it gave on the
+/// dynamic virtual machine.
 #[test]
 fn flows_with_two_inputs_of_one_name_run_with_every_value_dyn() {
     let src = "
@@ -1176,22 +1209,45 @@ flow calls_numbers, gives text:
     assert_eq!(mode("twice_numbers"), Mode::Dynamic(SAME_NAMES));
     assert_eq!(mode("calls_twice"), Mode::Typed);
     let text = |s: &str| Value::Text(s.into());
-    for (flow, inputs) in [
-        ("twice", vec![("a", text("x"))]),
-        ("twice", vec![("a", Value::Int(1))]),
-        ("twice", vec![]),
-        ("twice_numbers", vec![("a", Value::Int(2))]),
-        ("twice_numbers", vec![("a", Value::Num(2.5))]),
-        ("calls_twice", vec![("b", text("y"))]),
-        ("calls_numbers", vec![]),
+    for (flow, inputs, want) in [
+        ("twice", vec![("a", text("x"))], r#"Ok(Text("x!"))"#),
+        (
+            "twice",
+            vec![("a", Value::Int(1))],
+            r#"Err(Error("input `a`: expected text, got 1"))"#,
+        ),
+        (
+            "twice",
+            vec![],
+            r#"Err(Error("flow `twice` needs input `a`"))"#,
+        ),
+        (
+            "twice_numbers",
+            vec![("a", Value::Int(2))],
+            r#"Ok(Text("2"))"#,
+        ),
+        (
+            "twice_numbers",
+            vec![("a", Value::Num(2.5))],
+            r#"Err(Error("input `a`: expected a whole number, got 2.5"))"#,
+        ),
+        (
+            "calls_twice",
+            vec![("b", text("y"))],
+            r#"Err(Error("flow `twice` needs input `a`"))"#,
+        ),
+        (
+            "calls_numbers",
+            vec![],
+            r#"Err(Error("flow `twice_numbers` needs input `a`"))"#,
+        ),
     ] {
         let inputs: Vec<(String, Value)> = inputs
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-        let want = run(&p, Engine::VmDyn, flow, &inputs, false);
         let got = run(&p, Engine::Vm, flow, &inputs, false);
-        assert!(same(&want, &got), "{flow} {inputs:?}: {want:?} / {got:?}");
+        assert_eq!(format!("{got:?}"), want, "{flow} {inputs:?}");
     }
 }
 
@@ -1302,38 +1358,96 @@ flow calls_shows, gives integer:
         )
     };
     let (int, num, text) = (Value::Int, Value::Num, |s: &str| Value::Text(s.into()));
-    let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
-        ("risky", vec![("assessment", rec(&[("amount", int(7))]))]),
-        ("risky", vec![("assessment", rec(&[("note", text("x"))]))]),
-        ("risky", vec![("assessment", rec(&[("amount", text("7"))]))]),
-        ("risky", vec![("assessment", int(3))]),
-        ("risky", vec![]),
-        ("bump", vec![("assessment", rec(&[("amount", num(2.5))]))]),
-        ("bump", vec![("assessment", rec(&[]))]),
-        ("calls_risky", vec![("a", rec(&[("amount", int(9))]))]),
+    // A flow, its inputs, and what it gave on the dynamic virtual machine.
+    type Case<'c> = (&'c str, Vec<(&'c str, Value)>, &'c str);
+    let cases: Vec<Case> = vec![
+        (
+            "risky",
+            vec![("assessment", rec(&[("amount", int(7))]))],
+            r#"Ok(Bool(true))"#,
+        ),
+        (
+            "risky",
+            vec![("assessment", rec(&[("note", text("x"))]))],
+            r#"Err(Error("can't compare a missing value with a whole number: only numbers are more or less than each other"))"#,
+        ),
+        (
+            "risky",
+            vec![("assessment", rec(&[("amount", text("7"))]))],
+            r#"Err(Error("input `assessment`: amount: expected number, got \"7\""))"#,
+        ),
+        (
+            "risky",
+            vec![("assessment", int(3))],
+            r#"Err(Error("input `assessment`: expected assessment, got 3"))"#,
+        ),
+        (
+            "risky",
+            vec![],
+            r#"Err(Error("flow `risky` needs input `assessment`"))"#,
+        ),
+        (
+            "bump",
+            vec![("assessment", rec(&[("amount", num(2.5))]))],
+            r#"Ok(Num(3.5))"#,
+        ),
+        (
+            "bump",
+            vec![("assessment", rec(&[]))],
+            r#"Err(Error("can't add a missing value and a whole number"))"#,
+        ),
+        (
+            "calls_risky",
+            vec![("a", rec(&[("amount", int(9))]))],
+            r#"Ok(Text("big 10"))"#,
+        ),
         (
             "calls_risky",
             vec![("a", rec(&[("amount", int(2)), ("extra", int(1))]))],
+            r#"Ok(Text("small 3"))"#,
         ),
-        ("outer", vec![("n", int(5))]),
-        ("outer", vec![("n", text("5"))]),
-        ("loops", vec![("a", rec(&[("amount", num(1.5))]))]),
-        ("loops", vec![("a", rec(&[]))]),
+        (
+            "outer",
+            vec![("n", int(5))],
+            r#"Ok(Text("small 3,small 5,big 7,big 9,big 11,"))"#,
+        ),
+        (
+            "outer",
+            vec![("n", text("5"))],
+            r#"Err(Error("input `n`: expected integer, got \"5\""))"#,
+        ),
+        (
+            "loops",
+            vec![("a", rec(&[("amount", num(1.5))]))],
+            r#"Ok(List([Text("1.5"), Text("3.0"), Text("4.5"), Text("1=2.5"), Text("2=3.5"), Text("3=4.5"), Text("6")]))"#,
+        ),
+        (
+            "loops",
+            vec![("a", rec(&[]))],
+            r#"Err(Error("can't add a missing value and a whole number"))"#,
+        ),
         (
             "deep",
             vec![("n", int(100)), ("a", rec(&[("amount", int(3))]))],
+            r#"Ok(Int(3))"#,
         ),
         (
             "deep",
             vec![("n", int(100_000)), ("a", rec(&[("amount", int(3))]))],
+            r#"Err(Error("flows ran each other more than 1000 levels deep; check that each flow that runs itself has a case that finishes without running itself again"))"#,
         ),
-        ("together_too", vec![("a", rec(&[("amount", int(4))]))]),
+        (
+            "together_too",
+            vec![("a", rec(&[("amount", int(4))]))],
+            r#"Ok(Text("5 8"))"#,
+        ),
         (
             "totals",
             vec![
                 ("p", rec(&[("left", int(1)), ("right", int(2))])),
                 ("a", rec(&[("amount", int(4))])),
             ],
+            r#"Ok(Int(7))"#,
         ),
         (
             "totals",
@@ -1341,28 +1455,38 @@ flow calls_shows, gives integer:
                 ("p", rec(&[("left", int(1)), ("right", text("two"))])),
                 ("a", rec(&[("amount", int(4))])),
             ],
+            r#"Err(Error("input `p`: right: expected integer, got \"two\""))"#,
         ),
         (
             "totals",
             vec![("p", rec(&[("left", int(1))])), ("a", rec(&[]))],
+            r#"Err(Error("input `p`: pair is missing `right`"))"#,
         ),
         (
             "asks",
             vec![("message", text("m")), ("a", rec(&[("amount", int(4))]))],
+            r#"Ok(Text("big 5"))"#,
         ),
-        ("wrong_with", vec![]),
-        ("shows_wrong", vec![]),
-        ("calls_shows", vec![]),
+        (
+            "wrong_with",
+            vec![],
+            r#"Err(Error("input `p`: right: expected integer, got \"two\""))"#,
+        ),
+        (
+            "shows_wrong",
+            vec![],
+            r#"Ok(List([Record({"left": Int(1), "right": Int(2)}), Record({"left": Int(1), "right": Text("two")})]))"#,
+        ),
+        ("calls_shows", vec![], r#"Ok(Int(2))"#),
     ];
-    for (flow, inputs) in cases {
+    for (flow, inputs, want) in cases {
         let inputs: Vec<(String, Value)> = inputs
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
         for in_order in [false, true] {
-            let want = run(&p, Engine::VmDyn, flow, &inputs, in_order);
             let got = run(&p, Engine::Vm, flow, &inputs, in_order);
-            assert!(same(&want, &got), "{flow} {inputs:?}: {want:?} / {got:?}");
+            assert_eq!(format!("{got:?}"), want, "{flow} {inputs:?}");
         }
     }
 }
@@ -1617,7 +1741,7 @@ fn miri_flows_run_typed() {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-        let want = run(&p, Engine::VmDyn, flow, &inputs, true);
+        let want = run_dyn(&p, flow, &inputs, true);
         let got = run(&p, Engine::Vm, flow, &inputs, true);
         assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
         if flow != "together_ask" {
@@ -1783,7 +1907,7 @@ fn miri_given_back_taken() {
     count_blocks(true);
     for depth in [0, 1, 3] {
         let inputs = [("depth".to_string(), Value::Int(depth))];
-        let want = run(&p, Engine::VmDyn, "packed", &inputs, true);
+        let want = run_dyn(&p, "packed", &inputs, true);
         let got = run(&p, Engine::Vm, "packed", &inputs, true);
         assert!(same(&want, &got), "{depth}: {want:?} / {got:?}");
     }
@@ -1876,7 +2000,7 @@ fn miri_given_adopted() {
     count_blocks(true);
     for depth in [0, 1, 3] {
         let inputs = [("depth".to_string(), Value::Int(depth))];
-        let pack = run(&p, Engine::VmDyn, "packed", &inputs, true).expect("a pack");
+        let pack = run_dyn(&p, "packed", &inputs, true).expect("a pack");
         // The same pack, one leaf given a field its type does not declare.
         let Value::Record(r) = &pack else {
             panic!("{pack:?}")
@@ -1894,7 +2018,7 @@ fn miri_given_adopted() {
         let open = Value::record(f);
         for given in [pack, open] {
             let inputs = [("p".to_string(), given)];
-            let want = run(&p, Engine::VmDyn, "weighed", &inputs, true);
+            let want = run_dyn(&p, "weighed", &inputs, true);
             let got = run(&p, Engine::Vm, "weighed", &inputs, true);
             assert!(same(&want, &got), "{depth}: {want:?} / {got:?}");
         }
@@ -2013,7 +2137,7 @@ fn values_shared_by_branches_that_run_at_once() {
     let want = if cfg!(miri) {
         run(&p, Engine::Vm, "stress", &inputs, true)
     } else {
-        run(&p, Engine::VmDyn, "stress", &inputs, false)
+        run_dyn(&p, "stress", &inputs, false)
     };
     assert!(want.is_ok(), "{want:?}");
     for in_order in [false, true] {

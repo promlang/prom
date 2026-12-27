@@ -1,6 +1,7 @@
 //! The operations of the typed engine on `dyn` values (`Inst::Dyn`):
-//! today's runtime operations on `Value`s, with today's messages, as the
-//! dynamic virtual machine does them (`super::super::vm`).
+//! the runtime operations on `Value`s, with their messages, as the dynamic
+//! virtual machine did them until prom 0.17; a flow lowered with every
+//! value `dyn` (spec/typed.md §6.74) runs on these alone.
 
 use super::super::text_fn::TextFn;
 use super::*;
@@ -10,10 +11,13 @@ impl<'p> Runtime<'p, '_> {
     /// `dst = op(lists[args])`. What is given to the operation (spec/typed.md
     /// §4.6: the values of a record or list, both values of `with`, the
     /// destination of `add`, `set t[k]` and `remove` and the value they
-    /// keep) is taken from its register; the rest is lent.
+    /// keep) is taken from its register; the rest is lent. Never put in
+    /// place in `t_exec`, which runs it (`Op::Dyn`): its size there would
+    /// slow every typed flow (measured, spec/typed.md §6.74).
+    #[inline(never)]
     pub(super) fn t_dyn(
         &mut self,
-        _prog: &'p Program,
+        prog: &'p Program,
         fl: &'p Flow,
         fr: *mut u8,
         op: DynOp,
@@ -113,11 +117,24 @@ impl<'p> Runtime<'p, '_> {
                 put(v);
             }
             DynOp::Record(k) => {
-                let mut fields = std::collections::BTreeMap::new();
-                for (i, &n) in fl.lists()[k as usize].iter().enumerate() {
-                    fields.insert(text(n).to_string(), take(i));
+                // Each value straight to its field, the names in order,
+                // made once (as the dynamic virtual machine did).
+                let layout = record_layout(prog, fl, k);
+                let mut r = crate::value::Record::with_capacity(layout.len());
+                if layout.len() == a.len() {
+                    for (name, i) in layout.iter() {
+                        r.push_last(name.clone(), take(*i as usize));
+                    }
+                } else {
+                    // A name given twice: the last value is kept.
+                    let mut values: Vec<Option<Value>> =
+                        (0..a.len()).map(|i| Some(take(i))).collect();
+                    for (name, i) in layout.iter() {
+                        let v = values[*i as usize].take().expect("a value once");
+                        r.push_last(name.clone(), v);
+                    }
                 }
-                put(Value::record(fields));
+                put(Value::Record(r));
             }
             DynOp::List => {
                 let items = (0..a.len()).map(take).collect();
@@ -165,7 +182,19 @@ impl<'p> Runtime<'p, '_> {
             DynOp::Input(k) => {
                 // SAFETY: `dst` is the input, given to the check: taken here.
                 let v = unsafe { std::ptr::read(out) };
-                let (name, schema, key) = &self.input_shapes(fl)[k as usize];
+                let (name, schema, key) = &self.input_shapes(prog, fl)[k as usize];
+                // A value of the input's shape as it is, or that remembers
+                // having it, is kept as it is (what `conform` would give).
+                let as_is = match (schema, &v) {
+                    (Schema::Text, Value::Text(_))
+                    | (Schema::Integer, Value::Int(_))
+                    | (Schema::Bool, Value::Bool(_)) => true,
+                    (_, v) => key.is_some_and(|k| v.has_shape(k)),
+                };
+                if as_is {
+                    put(v);
+                    return Ok(());
+                }
                 match schema.conform(&v) {
                     Ok(typed) => {
                         if let Some(k) = key {
@@ -278,4 +307,43 @@ impl<'p> Runtime<'p, '_> {
             _ => text_builtin(name, TextFn::of(name), args),
         }
     }
+}
+
+/// The fields of the records `DynOp::Record(k)` of flow `fl` makes: each
+/// name once, in order, with the place of its value among those given (the
+/// last of a name given twice), made the first time
+/// ([`super::DynParts::records`]).
+fn record_layout<'f>(prog: &'f Program, fl: &Flow, k: u32) -> &'f [(crate::value::Name, u32)] {
+    let all = prog.dyn_parts(fl).records.get_or_init(|| {
+        let mut out: Vec<RecordLayout> = vec![];
+        for b in fl.tir.blocks.iter() {
+            for inst in b.code.iter() {
+                let Inst::Dyn {
+                    op: DynOp::Record(k),
+                    ..
+                } = inst
+                else {
+                    continue;
+                };
+                if out.iter().any(|(j, _)| j == k) {
+                    continue;
+                }
+                let mut names = std::collections::BTreeMap::new();
+                for (i, &n) in fl.lists()[*k as usize].iter().enumerate() {
+                    names.insert(fl.texts()[n as usize].as_str(), i as u32);
+                }
+                let layout = names
+                    .into_iter()
+                    .map(|(n, i)| (crate::value::data_name(n), i))
+                    .collect();
+                out.push((*k, layout));
+            }
+        }
+        out.sort_by_key(|(k, _)| *k);
+        out.into()
+    });
+    let at = all
+        .binary_search_by_key(&k, |(j, _)| *j)
+        .expect("a record the flow makes");
+    &all[at].1
 }

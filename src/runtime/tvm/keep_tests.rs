@@ -411,7 +411,6 @@ flow total items as list of item, gives integer:
     for (engine, own) in [
         (Engine::Vm, false),
         (Engine::Native, false),
-        (Engine::VmDyn, false),
         (Engine::Vm, true),
     ] {
         let mut rt = Runtime::new(&p, &NoAi);
@@ -455,8 +454,7 @@ flow total items as list of item, gives integer:
 
 /// What a run gives in a field taken typed (`Runtime::take_typed`) is the
 /// list the `Value` would hold, item for item, and the `Value` holds the
-/// empty list instead; a run that is not typed takes nothing and gives
-/// the whole `Value`.
+/// empty list instead.
 #[test]
 fn what_is_taken_typed_is_what_the_run_gives() {
     const TAKEN: &str = "point has:
@@ -485,7 +483,7 @@ flow points_of n as integer, gives both:
         )
     };
     let want: Vec<Value> = (1..=3).map(point).collect();
-    for engine in [Engine::Vm, Engine::Native, Engine::VmDyn] {
+    for engine in [Engine::Vm, Engine::Native] {
         let mut rt = Runtime::new(&p, &NoAi);
         rt.engine = engine;
         let f = rt.flow(0, "points_of").unwrap();
@@ -497,22 +495,14 @@ flow points_of n as integer, gives both:
             panic!("{got:?}")
         };
         let given = r.get("points").cloned();
-        match rt.taken_typed() {
-            Some(t) => {
-                assert!(engine.is_typed(), "{engine:?}");
-                assert_eq!(given, Some(Value::list(vec![])), "{engine:?}");
-                let taken: Vec<Value> = (0..3)
-                    // SAFETY: values of `t.ty` made with `t.layouts`.
-                    .map(|i| unsafe { t.layouts.to_dyn(t.ty, t.get(i).unwrap()) })
-                    .collect();
-                assert!(t.get(3).is_none());
-                assert_eq!(taken, want, "{engine:?}");
-            }
-            None => {
-                assert!(!engine.is_typed(), "{engine:?}");
-                assert_eq!(given, Some(Value::list(want.clone())), "{engine:?}");
-            }
-        }
+        let t = rt.taken_typed().expect("taken typed");
+        assert_eq!(given, Some(Value::list(vec![])), "{engine:?}");
+        let taken: Vec<Value> = (0..3)
+            // SAFETY: values of `t.ty` made with `t.layouts`.
+            .map(|i| unsafe { t.layouts.to_dyn(t.ty, t.get(i).unwrap()) })
+            .collect();
+        assert!(t.get(3).is_none());
+        assert_eq!(taken, want, "{engine:?}");
         assert_eq!(r.get("n"), Some(&Value::Int(3)));
     }
 }

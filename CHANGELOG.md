@@ -175,6 +175,31 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Removed
 
+- The dynamic IR and its engines, `PROM_ENGINE=vm-dyn` (the dynamic virtual
+  machine, the default before the typed engines) and `native-dyn` (its
+  native code), kept for one release after the typed engines became the
+  default (PROM-157, M10 T7; spec/typed.md §6.74). The flows that ran on
+  them under the W0280 rule run on the typed engines with every value
+  `dyn` (above), with the same results, errors and traces. `PROM_ENGINE=vm-dyn`
+  and `native-dyn` are refused, as `tree` is, with exit code 2 and a line
+  naming the engines there are (`native`, `vm`), by every command and by
+  the executables `prom build` makes; `PROM_BUILD_DYN=1`, which made
+  `prom build` compile the dynamic IR, is refused by `prom build`;
+  `PROM_IR_DUMP` prints nothing (`PROM_TIR_DUMP` prints the IR that runs);
+  the playground's `set_engine("vm-dyn")` gives `false`. `prom-stage0`, on a
+  building machine that is not 64-bit little-endian (none builds prom),
+  runs the seed on the typed virtual machine instead of the dynamic one.
+  The tests that compared the engines with the dynamic virtual machine
+  compare `native` and `vm` with each other, with every flow run with
+  every value `dyn`, and with the outputs kept. 7,107 lines of Rust fewer
+  (the dynamic IR, its virtual machine and native code); `prom` is 397 KB
+  smaller (10.77 MB stripped for aarch64-apple-darwin) and the browser
+  playground's module 6.0% (5.5% with brotli). Programs whose flows all
+  run typed are as fast as before; a program that runs flows with every
+  value `dyn` pays about 0.3 ms more to start them, and a call of one
+  costs about twice what it did on the dynamic virtual machine (spec/typed.md
+  §6.74).
+
 - The tree interpreter (`PROM_ENGINE=tree`, or `PROM_INTERP=tree`), the
   engine that walked the syntax tree and was kept only to compare the
   others with (PROM-154, M10 T5; spec/typed.md §6.72): the first step of

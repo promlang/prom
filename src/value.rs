@@ -23,9 +23,9 @@ pub use text::{INLINE, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 /// read the values from before the block on other threads.
 ///
 /// The layout is fixed (`repr(u8)`: a one-byte tag, then the payload) so
-/// that code compiled by the native engine can read and write whole numbers,
-/// numbers and yes/no in place (`src/runtime/native/jit.rs`, which checks the
-/// layout before it relies on it).
+/// (the dynamic native engine, until prom 0.17, read and wrote whole numbers,
+/// numbers and yes/no in place); a `dyn` value of the typed engines is
+/// `size_of::<Value>()` bytes.
 #[derive(Clone, Debug)]
 #[repr(u8)]
 pub enum Value {
@@ -514,32 +514,6 @@ impl FieldSlice {
         }
     }
 
-    /// [`FieldSlice::get_name`], first at position `hint`, where the field
-    /// was found last time; `hint` then remembers where it is found now.
-    /// Records of one type keep their fields in one order, so a place in
-    /// the program that reads a field of such records mostly looks at one
-    /// position.
-    #[inline]
-    pub(crate) fn get_hinted(
-        &self,
-        k: &Name,
-        hint: &std::sync::atomic::AtomicU32,
-    ) -> Option<&Value> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let at = hint.load(Relaxed) as usize;
-        if let Some((n, v)) = self.0.get(at)
-            && Name::ptr_eq(n, k)
-        {
-            return Some(v);
-        }
-        let at = match self.0.iter().position(|(n, _)| Name::ptr_eq(n, k)) {
-            Some(i) => i,
-            None => self.0.iter().position(|(n, _)| same_name(n, k))?,
-        };
-        hint.store(at as u32, Relaxed);
-        Some(&self.0[at].1)
-    }
-
     /// [`FieldSlice::get`], first at position `hint`, where the field was
     /// found last time; `hint` then remembers where it is found now.
     #[inline]
@@ -874,20 +848,6 @@ impl Record {
 
     pub(crate) fn has_shape(&self, key: u64) -> bool {
         self.head().shape.load(Ordering::Relaxed) == key
-    }
-
-    /// A record whose `cap` fields (at most 64) are written in any order:
-    /// see [`RecordBuilder`].
-    pub(crate) fn builder(cap: usize) -> RecordBuilder {
-        assert!(
-            cap <= 64,
-            "a record built in any order has at most 64 fields"
-        );
-        RecordBuilder {
-            rec: Record::with_capacity(cap),
-            cap,
-            written: 0,
-        }
     }
 
     /// Whether two records share their fields (as `Arc::ptr_eq`).
@@ -1230,62 +1190,6 @@ impl Records<'_> {
     }
 }
 
-/// A record being made, its fields written in any order (each straight to
-/// its place, in the order of their names), then [`RecordBuilder::finish`]ed
-/// once every one is. Dropped before that, it drops the fields written.
-pub(crate) struct RecordBuilder {
-    /// The record, of length 0 until finished.
-    rec: Record,
-    cap: usize,
-    /// Which fields are written, one bit each.
-    written: u64,
-}
-
-impl RecordBuilder {
-    /// Writes field number `j` (counted in the order of the names): name
-    /// `k`, value `v`. Each field is written once.
-    #[inline]
-    pub(crate) fn put_at(&mut self, j: usize, k: Name, v: Value) {
-        assert!(
-            j < self.cap && self.written & (1 << j) == 0,
-            "a field written once"
-        );
-        // SAFETY: room for `cap` fields; field `j` is not written yet.
-        unsafe { self.rec.base().add(j).write((k, v)) };
-        self.written |= 1 << j;
-    }
-
-    /// The record, every field written.
-    #[inline]
-    pub(crate) fn finish(self) -> Record {
-        let all = if self.cap == 64 {
-            u64::MAX
-        } else {
-            (1u64 << self.cap) - 1
-        };
-        assert_eq!(self.written, all, "every field written");
-        let me = std::mem::ManuallyDrop::new(self);
-        // SAFETY: the record is moved out of the builder, which is never
-        // dropped; every field is written and the record not shared yet.
-        unsafe {
-            let rec = std::ptr::read(&me.rec);
-            (*rec.ptr.as_ptr()).len = me.cap as u32;
-            rec
-        }
-    }
-}
-
-impl Drop for RecordBuilder {
-    fn drop(&mut self) {
-        for j in 0..self.cap {
-            if self.written & (1 << j) != 0 {
-                // SAFETY: field `j` is written, and dropped once.
-                unsafe { std::ptr::drop_in_place(self.rec.base().add(j)) };
-            }
-        }
-    }
-}
-
 impl Deref for Record {
     type Target = FieldSlice;
     #[inline(always)]
@@ -1490,7 +1394,6 @@ impl Value {
             _ => false,
         }
     }
-
     pub(crate) fn set_shape(&self, key: u64) {
         match self {
             Value::List(l) => l.set_shape(key),
@@ -1992,27 +1895,6 @@ impl Schema {
                 conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::from_fields)
             }
             _ => self.read(&v.to_json()),
-        }
-    }
-
-    /// The record shape this is: a [`Schema::Record`], or the record a
-    /// [`Schema::Again`] points back to.
-    pub(crate) fn record_shape(&self) -> Option<Schema> {
-        match self {
-            Schema::Record { .. } => Some(self.clone()),
-            Schema::Again { .. } => self.again().filter(|s| matches!(s, Schema::Record { .. })),
-            _ => None,
-        }
-    }
-
-    /// Whether a record that has a shape still has it once a field of
-    /// shape `field` is set to `v` (`None`: a field the type does not
-    /// declare, which keeps any value).
-    pub(crate) fn fits_field(field: Option<&FieldSchema>, v: &Value) -> bool {
-        match (field, v) {
-            (None, _) => true,
-            (Some(f), Value::Missing) => f.optional,
-            (Some(f), v) => f.schema.fits(v),
         }
     }
 
@@ -2735,8 +2617,6 @@ pub(crate) mod tests {
         let mut f = Fields::new();
         f.insert(copy.clone(), Value::Int(1));
         assert!(matches!(f.get_name(&kept), Some(Value::Int(1))));
-        let hint = std::sync::atomic::AtomicU32::new(0);
-        assert!(matches!(f.get_hinted(&kept, &hint), Some(Value::Int(1))));
         f.insert(kept.clone(), Value::Int(2));
         assert_eq!(f.len(), 1);
         assert!(matches!(f.get_name(&copy), Some(Value::Int(2))));

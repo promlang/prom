@@ -1,29 +1,21 @@
-//! The dynamic native engine (kept for one release): the dynamic IR of a
-//! flow compiled to machine code with Cranelift, inside the `prom` process,
-//! the first time the flow runs (`PROM_ENGINE=native-dyn`). See `spec/ir.md` §9.
-//!
-//! A flow is either compiled whole or runs on the virtual machine whole;
-//! flows of both kinds run each other through the runtime entry points
-//! (`vm_call`, `vm_start`), so either can call the other.
-//!
-//! The machine code of a flow holds no address of the process that made
-//! it, so it is also kept between runs (`.prom-cache/native/`, see
-//! [`set_native_cache`]) and compiled ahead of time into an executable
-//! (`prom build`, `aot.rs`).
+//! What the native engine shares with the rest of prom: whether it is built
+//! in, what it has done (`PROM_NATIVE_STATS`), where it keeps machine code
+//! between runs (`.prom-cache/native/`, [`set_native_cache`]), and `prom
+//! build`, which compiles a program's flows ahead of time into an object
+//! file (`aot.rs`). The code generator is the typed native engine's
+//! (`super::tvm::tnative`, spec/typed.md §6.2.1).
 //!
 //! The engine is built only with the `native` feature (on by default) and
-//! never for WebAssembly; elsewhere [`AVAILABLE`] is `false` and the virtual
-//! machine runs every flow.
+//! never for WebAssembly; elsewhere [`AVAILABLE`] is `false` and the typed
+//! virtual machine runs every flow.
 
 #[cfg(prom_native)]
 mod aot;
+
 #[cfg(prom_native)]
-mod jit;
-#[cfg(prom_native)]
-pub(super) use jit::{
-    AVAILABLE, Jit, NativeFn, cache_root, code, note_typed, run, set_ahead_of_time, set_cache,
-    stats,
-};
+pub(in crate::runtime) const AVAILABLE: bool = true;
+#[cfg(not(prom_native))]
+pub(in crate::runtime) const AVAILABLE: bool = false;
 
 /// Defined only by a runtime of this very build of prom (`build.rs`,
 /// `PROM_NATIVE_BUILD`): the object `prom build` writes refers to it, so it
@@ -38,32 +30,36 @@ pub struct NativeObject {
     pub bytes: Vec<u8>,
     /// How many flows were compiled to machine code.
     pub native_flows: usize,
-    /// The flows left to the virtual machine, and why.
+    /// The flows left to the typed virtual machine, and why.
     pub vm_flows: Vec<(String, usize)>,
 }
 
 /// Keeps the machine code of compiled flows in `.prom-cache/native/` under
 /// `root` (the project root), or nowhere with `None` (the default). An
-/// entry is found by a fingerprint of the flow's IR and a key naming the
-/// build of prom, the target and the code generator's settings; it is
-/// used only when both match and its checksum is right, else the flow is
-/// compiled again and the entry written again.
+/// entry is found by a fingerprint of the flow and a key naming the build
+/// of prom, the target and the code generator's settings; it is used only
+/// when both match and its checksum is right, else the flow is compiled
+/// again and the entry written again.
 pub fn set_native_cache(root: Option<&std::path::Path>) {
-    #[cfg(prom_native)]
-    set_cache(root.map(std::path::Path::to_path_buf));
-    #[cfg(not(prom_native))]
-    let _ = root;
+    *CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root.map(std::path::Path::to_path_buf);
 }
 
-/// Every flow of `project`, lowered and compiled to an object file;
-/// `program` is put in it as `prom_program` (see `src/runtime/native/aot.rs`).
-/// With `typed`, the flows' typed IR is compiled instead (spec/typed.md
-/// §6.2.1; the default of `prom build`), and the executable runs them on
-/// the typed native engine.
+/// The project root whose `.prom-cache/native/` keeps compiled code, if
+/// the cache is on ([`set_native_cache`]).
+static CACHE_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg_attr(not(prom_native), allow(dead_code))]
+pub(in crate::runtime) fn cache_root() -> Option<std::path::PathBuf> {
+    CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Every flow of `project`, lowered to its typed IR and compiled to an
+/// object file (spec/typed.md §6.2.1); `program` is put in it as
+/// `prom_program` (see `src/runtime/native/aot.rs`). The executable runs
+/// the flows on the typed native engine.
 pub fn native_object(
     project: &crate::project::Project,
     program: &[u8],
-    typed: bool,
 ) -> Result<NativeObject, String> {
     #[cfg(prom_native)]
     {
@@ -73,52 +69,21 @@ pub fn native_object(
                 Err(super::Halt::NeedsAi("no AI while building".into()))
             }
         }
-        let mut rt = super::Runtime::new(project, &NoAi);
-        if typed {
-            return aot::typed_object(&rt, program);
-        }
-        let irs = rt.all_irs();
-        aot::object(&irs, program)
+        let rt = super::Runtime::new(project, &NoAi);
+        aot::typed_object(&rt, program)
     }
     #[cfg(not(prom_native))]
     {
-        let _ = (project, program, typed);
+        let _ = (project, program);
         Err("this build of prom has no native engine (the `native` feature)".into())
     }
 }
 
-/// The machine code of the flows of a program `prom build` made: its
-/// fingerprint and address. From then on, a flow runs that code when its
-/// fingerprint is in `table`, and on the virtual machine otherwise; no flow
-/// is compiled in the process.
-///
-/// # Safety
-///
-/// Each address is code compiled by this build of prom for the flow with
-/// that fingerprint (the program's `prom_flows`), alive as long as the
-/// process.
-pub unsafe fn use_native_code(table: &[(u128, *const u8)]) {
-    #[cfg(prom_native)]
-    set_ahead_of_time(
-        table
-            .iter()
-            // SAFETY: as the caller promises.
-            .map(|&(fp, at)| {
-                (fp, unsafe {
-                    std::mem::transmute::<*const u8, NativeFn>(at)
-                })
-            })
-            .collect(),
-    );
-    #[cfg(not(prom_native))]
-    let _ = table;
-}
-
 /// The machine code of the flows of a program `prom build` made from their
-/// typed IR (the default): its fingerprint and address. From then
-/// on, the typed native engine runs a flow on that code when its
-/// fingerprint is in `table`, and on the typed virtual machine otherwise;
-/// no flow is compiled in the process.
+/// typed IR: its fingerprint and address. From then on, the typed native
+/// engine runs a flow on that code when its fingerprint is in `table`, and
+/// on the typed virtual machine otherwise; no flow is compiled in the
+/// process.
 ///
 /// # Safety
 ///
@@ -141,47 +106,47 @@ pub unsafe fn use_typed_native_code(table: &[(u128, *const u8)]) {
     let _ = table;
 }
 
-#[cfg(not(prom_native))]
-mod off {
-    use super::super::ir::Ir;
-    use super::super::vm::IrCache;
-    use super::super::{Halt, Runtime};
-    use super::NativeStats;
-    use crate::value::Value;
+// ----- statistics -----
 
-    pub(in crate::runtime) const AVAILABLE: bool = false;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
-    /// Nothing to keep without the native engine.
-    #[derive(Default)]
-    pub(crate) struct Jit;
+static NATIVE_FLOWS: AtomicUsize = AtomicUsize::new(0);
+static INLINE_INS: AtomicUsize = AtomicUsize::new(0);
+static KERNEL_INS: AtomicUsize = AtomicUsize::new(0);
+static CACHED_FLOWS: AtomicUsize = AtomicUsize::new(0);
+static COMPILE_NS: AtomicU64 = AtomicU64::new(0);
+static VM_FLOWS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
-    /// Never made: no flow is compiled.
-    #[derive(Clone, Copy)]
-    pub(crate) enum NativeFn {}
-
-    pub(in crate::runtime) fn code(
-        _: &IrCache,
-        _: &Ir,
-        _: Option<&std::path::Path>,
-    ) -> Option<NativeFn> {
-        None
+/// Counts what the typed native engine did (spec/typed.md §6.2.1): flows
+/// compiled (or found), from the cache, left to the typed virtual machine
+/// (and why), instructions inline and through the kernel, and the time it
+/// took.
+#[cfg_attr(not(prom_native), allow(dead_code))]
+pub(in crate::runtime) fn note_typed(
+    native: usize,
+    cached: usize,
+    interpreted: usize,
+    why: &[String],
+    inline: usize,
+    kernel: usize,
+    took: Duration,
+) {
+    NATIVE_FLOWS.fetch_add(native, Ordering::Relaxed);
+    CACHED_FLOWS.fetch_add(cached, Ordering::Relaxed);
+    INLINE_INS.fetch_add(inline, Ordering::Relaxed);
+    KERNEL_INS.fetch_add(kernel, Ordering::Relaxed);
+    COMPILE_NS.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    let mut m = VM_FLOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if interpreted > 0 {
+        *m.entry("not typed".to_string()).or_default() += interpreted;
     }
-
-    pub(in crate::runtime) fn run(
-        _: &mut Runtime,
-        _: &Ir,
-        _: usize,
-        f: NativeFn,
-    ) -> Result<Value, Halt> {
-        match f {}
-    }
-
-    pub(in crate::runtime) fn stats() -> NativeStats {
-        NativeStats::default()
+    for w in why {
+        *m.entry(w.clone()).or_default() += 1;
     }
 }
-#[cfg(not(prom_native))]
-pub(super) use off::*;
 
 /// What the native engine has done in this process so far.
 #[derive(Clone, Debug, Default)]
@@ -192,21 +157,19 @@ pub struct NativeStats {
     /// Of those, the flows whose code was found in the cache
     /// (`.prom-cache/native/`) instead of compiled.
     pub cached_flows: usize,
-    /// Flows that run on the virtual machine instead, and why: the
+    /// Flows that run on the typed virtual machine instead, and why: the
     /// instruction or the problem that kept each from being compiled.
     pub vm_flows: Vec<(String, usize)>,
-    /// IR instructions compiled to machine code that does the common case
-    /// itself (whole numbers, yes/no, jumps) and calls the runtime kernel
-    /// only for the rest.
+    /// TIR instructions compiled to machine code that does the work itself.
     pub inline_instructions: usize,
-    /// IR instructions compiled to a call of the runtime kernel.
+    /// TIR instructions compiled to a call of the runtime kernel.
     pub kernel_instructions: usize,
     /// Time spent compiling.
     pub compile_time: std::time::Duration,
 }
 
 impl NativeStats {
-    /// How many flows run on the virtual machine instead.
+    /// How many flows run on the typed virtual machine instead.
     pub fn vm_flow_count(&self) -> usize {
         self.vm_flows.iter().map(|(_, n)| n).sum()
     }
@@ -245,5 +208,13 @@ impl NativeStats {
 
 /// What the native engine has done in this process so far.
 pub fn native_stats() -> NativeStats {
-    stats()
+    let vm = VM_FLOWS.lock().unwrap_or_else(|e| e.into_inner());
+    NativeStats {
+        native_flows: NATIVE_FLOWS.load(Ordering::Relaxed),
+        cached_flows: CACHED_FLOWS.load(Ordering::Relaxed),
+        vm_flows: vm.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+        inline_instructions: INLINE_INS.load(Ordering::Relaxed),
+        kernel_instructions: KERNEL_INS.load(Ordering::Relaxed),
+        compile_time: Duration::from_nanos(COMPILE_NS.load(Ordering::Relaxed)),
+    }
 }

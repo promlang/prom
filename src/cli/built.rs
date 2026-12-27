@@ -27,10 +27,6 @@ pub struct Program {
     pub flow: String,
     /// Each file, relative to the project root with `/`, and its text.
     pub files: Vec<(String, String)>,
-    /// Whether its flows were compiled from their typed IR
-    /// (the default, spec/typed.md §6.2.1; `PROM_BUILD_DYN=1` not): they run on the typed
-    /// native engine.
-    pub typed: bool,
     /// What the front end written in prom made of the project when it was
     /// built (spec/typed.md §6.58), so that the executable reads and
     /// checks nothing at start; whatever front end `prom build` was asked
@@ -71,7 +67,6 @@ impl Program {
             w.str(path);
             w.str(text);
         }
-        w.bool(self.typed);
         {
             let c = &self.checked;
             w.len(c.trees.len());
@@ -115,7 +110,6 @@ impl Program {
         for _ in 0..n {
             files.push((r.str()?.to_string(), r.str()?.to_string()));
         }
-        let typed = r.bool()?;
         let checked = {
             {
                 let n = r.len()?;
@@ -157,7 +151,6 @@ impl Program {
             entry,
             flow,
             files,
-            typed,
             checked,
         })
     }
@@ -300,8 +293,8 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
         );
         return ExitCode::SUCCESS;
     }
-    // `PROM_ENGINE=tree` asked for the tree interpreter, removed after
-    // prom 0.17: refused, as `prom` does.
+    // `PROM_ENGINE=tree`, `vm-dyn` or `native-dyn` asked for an engine
+    // removed after prom 0.17: refused, as `prom` does.
     if let Some(why) = crate::runtime::Engine::removed_in_env() {
         eprintln!("{name}: {why}");
         return ExitCode::from(2);
@@ -309,19 +302,11 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
     // The flows run on their compiled code unless `PROM_ENGINE` names
     // another engine.
     if std::env::var_os("PROM_ENGINE").is_none() {
-        crate::runtime::Engine::set_default(match program.typed {
-            true => crate::runtime::Engine::Native,
-            false => crate::runtime::Engine::NativeDyn,
-        });
+        crate::runtime::Engine::set_default(crate::runtime::Engine::Native);
     }
     // SAFETY: the table is the object's, made with the program by the same
     // build of prom (checked above, and by the linker: `prom_rt_abi_*`).
-    unsafe {
-        match program.typed {
-            true => crate::runtime::use_typed_native_code(table),
-            false => crate::runtime::use_native_code(table),
-        }
-    };
+    unsafe { crate::runtime::use_typed_native_code(table) };
     // `--no-cache` means nothing here: there is nothing to cache.
     args.retain(|a| a != "--no-cache");
     let flow = program.flow.clone();

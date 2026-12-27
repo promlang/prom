@@ -15,7 +15,7 @@
 //! flows without the flows' bodies, which the program replaces; the
 //! project with every tree ([`whole`], decoded from trees `build.rs` read
 //! too, [`ParseCache::prebuilt`]) is made only for what needs them: the
-//! dynamic engines, a run that leaves the typed ones, tests. They run on
+//! flows that run with every value `dyn`, tests. They run on
 //! the engine `PROM_ENGINE` picks, in one run of `checker.check_sources`:
 //! `parser.read_of` reads each file of the project (tokens, tree and syntax
 //! errors) and `checker.check` gives the whole document of `prom check
@@ -3314,17 +3314,6 @@ pub mod linking {
         w.buf
     }
 
-    /// The engine the seed's selfhost programs run on while prom is built:
-    /// the typed VM, on a 64-bit little-endian machine (where it lays out
-    /// values); elsewhere the dynamic one.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn seed_engine() -> Engine {
-        match cfg!(target_pointer_width = "64") && cfg!(target_endian = "little") {
-            true => Engine::Vm,
-            false => Engine::VmDyn,
-        }
-    }
-
     /// Where two seeds first differ, for a fixed point not reached.
     #[cfg(not(target_arch = "wasm32"))]
     fn first_difference(a: &[u8], b: &[u8]) -> String {
@@ -3352,7 +3341,11 @@ pub mod linking {
     pub fn build(target: &Target, seed: &[u8], fixed_point: bool) -> Result<Built, String> {
         let started = std::time::Instant::now();
         let mut notes = vec![];
-        Engine::set_default(seed_engine());
+        // The seed's selfhost programs run on the typed VM, on any building
+        // machine (spec/typed.md §6.57, §6.74): one that is not 64-bit
+        // little-endian ran them on the dynamic VM, removed after prom 0.17;
+        // none builds prom.
+        Engine::set_default(Engine::Vm);
         let seed = Seed::read(seed)?;
         run_seed(&seed)?;
         drop(seed);

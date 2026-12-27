@@ -7,9 +7,10 @@
 //! carries the project's files and what the front end made of them (its
 //! trees, the flows each flow runs and the types, spec/typed.md §6.58), so
 //! it reads and checks nothing at start, and each flow finds its compiled
-//! code by the fingerprint of its IR.
+//! code by the fingerprint of its typed IR.
 //!
-//! The flows of the project are compiled ahead of time to an object file
+//! The flows of the project are compiled ahead of time, from their typed IR
+//! (spec/typed.md §6.2.1), to an object file
 //! (`crate::runtime::native_object`), which also carries the project's files
 //! and a `main`; the system's C compiler (`cc`, or `CC`) links it against
 //! the prom runtime, `libprom_rt.a` (the `rt/` crate), found next to the
@@ -27,6 +28,15 @@ const USAGE: &str =
     "prom build: give a .prom file or a project folder, e.g. `prom build reply.prom -o reply`";
 
 pub fn cmd_build(args: &[String]) -> ExitCode {
+    // `PROM_BUILD_DYN=1` asked for the dynamic IR, removed with the dynamic
+    // engines after prom 0.17: refused, as `PROM_ENGINE=vm-dyn` is, rather
+    // than build what was not asked for.
+    if std::env::var("PROM_BUILD_DYN").is_ok_and(|v| v == "1") {
+        eprintln!(
+            "prom build: PROM_BUILD_DYN=1 is no longer taken: the dynamic engines were removed after prom 0.17; prom build compiles the typed IR"
+        );
+        return ExitCode::from(2);
+    }
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut target, mut out, mut flow_name) = (None, None, None);
     let mut use_cache = true;
@@ -113,12 +123,8 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("prom build: the front end written in prom gave no types to carry");
         return ExitCode::FAILURE;
     };
-    let mut program = program(&project, m, &flow, checked);
-    // The flows compiled from their typed IR (spec/typed.md §6.2.1), run by
-    // the typed native engine; from the dynamic IR, run by the dynamic
-    // native engine, with `PROM_BUILD_DYN=1` (for one release).
-    program.typed = !std::env::var("PROM_BUILD_DYN").is_ok_and(|v| v == "1");
-    let object = match crate::runtime::native_object(&project, &program.encode(), program.typed) {
+    let program = program(&project, m, &flow, checked);
+    let object = match crate::runtime::native_object(&project, &program.encode()) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("prom build: {e}");
@@ -261,7 +267,6 @@ fn program(project: &Project, m: usize, flow: &str, checked: Checked) -> Program
         entry: rel(&project.modules[m].path),
         flow: flow.to_string(),
         files,
-        typed: false,
         checked,
     }
 }

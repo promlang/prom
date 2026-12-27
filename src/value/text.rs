@@ -497,6 +497,7 @@ impl Text {
 
     /// A text kept in the value itself, as two words: equal texts kept so
     /// have equal words (see [`Text::same`]). `None` for a longer text.
+    #[cfg(any(prom_native, test))]
     #[inline(always)]
     pub(crate) fn words(&self) -> Option<[u64; 2]> {
         if !self.data.is_null() {

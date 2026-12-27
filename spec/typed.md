@@ -1566,7 +1566,8 @@ kernel functions as native code. So:
   same frames, as today's native engine falls back to the VM.
 
 The dynamic IR and its VM stay, behind `PROM_ENGINE=vm-dyn`, for one
-release after the typed engines become the default, then go.
+release after the typed engines become the default, then go. (They went
+after prom 0.17, §6.74.)
 
 ### 6.4. The tree interpreter
 
@@ -1575,7 +1576,9 @@ dynamic: it was the reference, small and obviously right, and the most
 independent check on the typed engines. It never saw a typed value. It
 was removed after prom 0.17 (§6.72), as the first step of moving
 lowering into prom: the four engines left are compared with each other,
-`vm-dyn` the reference.
+`vm-dyn` the reference (until it went too, §6.74: `native` and `vm` are
+compared with each other and with every flow run with every value
+`dyn`).
 
 ### 6.5. Staying byte for byte the same
 
@@ -2116,10 +2119,11 @@ the way:
   names before, `typed` and `typed-native`, still work. The dynamic IR's
   engines stay for one release as `vm-dyn` and `native-dyn` (`native-dyn`
   costs nothing to keep: its code is the one the W0280 rule needs anyway,
-  plus its code generator), then go with the dynamic IR. `tree` was
-  unchanged (until it was removed after prom 0.17, §6.72). In the library
-  they are `Engine::Vm`, `Native`, `VmDyn` and `NativeDyn` (and `Tree`
-  until then); `Engine::standard()` is the default.
+  plus its code generator), then go with the dynamic IR (they went after
+  prom 0.17, §6.74). `tree` was unchanged (until it was removed after
+  prom 0.17, §6.72). In the library they are `Engine::Vm`, `Native`,
+  `VmDyn` and `NativeDyn` (and `Tree` until then; `Vm` and `Native` only
+  since §6.74); `Engine::standard()` is the default.
 - **The default, by measuring** (below): `native` where prom is built
   with the `native` feature (the default features, and the release
   binaries since PROM-67, below), and `vm` where it is not (a build with
@@ -2143,11 +2147,12 @@ the way:
   TIR in the user's cache, or making it lazily, would remove it (PROM-66
   keeps it: §6.10).
 - **`prom build`** compiles from TIR (§6.2.1); `PROM_BUILD_DYN=1` compiles
-  the dynamic IR, for one release. An executable runs the engine it was
+  the dynamic IR, for one release (refused since §6.74). An executable runs the engine it was
   built for unless `PROM_ENGINE` names another.
 - **Falling back.** A flow the typed engines do not run typed (W0280, two
   inputs of one name, §6.6) runs on the dynamic virtual machine, which
-  every build keeps. Making the typed engines the default ran the rest of
+  every build keeps (since §6.74, on the typed engines with every value
+  `dyn`). Making the typed engines the default ran the rest of
   the test suite on them for the first time (`tests/run.rs` drives the
   runtime directly), which found four places where they differed from the
   dynamic engines on programs the checker accepts, now fixed and kept in
@@ -11029,7 +11034,8 @@ lowering or the image needs nothing of the seed.
 2. these are made the selfhost programs that run in the build script
    (`selfhost()` in `prom-stage0` gives them, `linking::seeded`), on the
    typed VM (the dynamic one on a building machine that is not 64-bit
-   little-endian), each flow lowered when first run;
+   little-endian, until it went: the typed VM there too since §6.74),
+   each flow lowered when first run;
 3. stage 1: they read the selfhost sources as they are now
    (`linking::read_sources`): the project of `SOURCES` is loaded without
    reading its files (`ParseCache::unread`), and one run of
@@ -11160,7 +11166,8 @@ and gives every target the same trees and types; what is target-specific
 (the program's layouts and the machine code) is made as before. A target
 that is not 64-bit little-endian still gets the trees (nothing linked, as
 before); a building machine that is not would run the seed on the dynamic
-VM (no such machine builds prom; not tried). The playground
+VM (no such machine builds prom; not tried; since §6.74 on the typed VM,
+which lays values out for the machine it runs on). The playground
 (`wasm32-unknown-unknown`) runs no seed and links nothing, as before; what a
 seed holds (the prom checker's typing of the selfhost programs beside their
 trees) is what it would need to lower them without the Rust checker.
@@ -13666,6 +13673,197 @@ as `playground/build.sh` makes it): 2,395,205 → 2,393,785 bytes, gzip -9
 what `.prom-cache/selfhost/` keeps changed with their hash. No format
 changed: spec/tokens.md and spec/ast.md describe the same output.
 
+### 6.74. The dynamic IR removed: flows that do not run typed run with every value `dyn` (M10 T7, PROM-157)
+
+The second step of moving lowering into prom (PROM-156): there is one
+lowering left to move, to TIR, and the dynamic IR (`src/runtime/ir.rs`),
+its virtual machine (`src/runtime/vm.rs`) and its native code
+(`src/runtime/native/jit.rs`, the IR half of `aot.rs`) go. They were kept
+for one release after the typed engines became the default (§6.9,
+§7 phase 8), and for one more thing: a flow the typed engines do not run
+typed handed over to them.
+
+**What ran there.** A flow runs typed unless its types may not hold
+(`tvm::modes_of`, §6.6, §6.9): the checker warned W0280 (a value that may
+be missing used without a check, `UNSOUND`); lowering found a value that
+is never of the type the checker gives its place (`NEVER_FITS`); two of
+its inputs have one name (`SAME_NAMES`); it runs one of these
+(`RUNS_UNSOUND`); and, decided as it starts, a record given from outside
+with a field its closed type does not declare (§6.39). Such a flow ran on
+the dynamic virtual machine, with every flow it ran.
+
+**Every value `dyn`.** Such a flow now runs on the typed engines, lowered
+with every value `dyn`: `Lower::checked` gives no type, so every
+expression is lowered as the checker's `unknown` is, each operation a
+`DynOp` on `Value`s that checks its operands as the dynamic engines did
+and fails with their messages (`code::TextFn`, now `text_fn.rs`, and
+`says.rs`, shared since T9). A flow lowered so is sound whatever the
+checker said: no value is ever of a type it was not checked to have. Each
+input is checked where the flow starts, in place, as `vm_start` did
+(`DynOp::Input`: today's `Schema::conform`, the value kept as it is when
+it remembers having its shape); a record literal is made with its fields
+in the order and with the last of two of one name, as the IR made it
+(`DynOp::Record`, the field order worked out once per flow); and a quoted
+answer is an answer (`Konst::Dyn(Value::Choice)`). The flows that run so
+are lowered the first time one runs (`Runtime::dynamic_program`, kept in
+`Shapes`): for the flows the typed program runs this way, one program for
+all of them and every flow they run, in turn (`Runtime::tir_dynamic_from`);
+for the closed-type case, one for that flow and the flows it runs. Only
+those are lowered, as the dynamic virtual machine lowered a flow as it
+first ran; ownership and verification are those of every typed program
+(§4). A call inside it stays in it; a typed flow that runs one goes through
+its bridge (§5.3), as it went to the dynamic engine. The program runs on
+the typed virtual machine whatever the engine (its operations are on
+`Value`s, which machine code does not make faster: measured, below).
+`PROM_TYPED_STATS` says which flows run so, and why ("runs with every
+value `dyn`: ..."), and how long making the program took.
+
+So that it costs what the dynamic virtual machine cost, the typed VM got
+operations for what such a flow does most: `dyn` operations run without
+`t_inst` (`Op::Dyn`), whole numbers and yes/no made `dyn` and read back at
+once (`Op::ToDynInt`, `ToDynBool`, `FromDynInt`, `FromDynBool`, the
+others through `t_inst` with their checks and messages), a `dyn` value
+counted and dropped at once (`Op::DupDyn`, `DropDyn`); whole numbers and
+yes/no cross between typed and `dyn` values without the crossing tables
+(`Layouts::to_dyn_in`, `adopt_in`); and lowering writes a literal used as
+a `dyn` value as a `dyn` constant (`Lower::just_written_const`, the typed
+constant then taken out: `own::drop_unread_consts`).
+
+**What went.** `src/runtime/ir.rs` and `ir/live.rs` (the dynamic IR and
+its lowering), `src/runtime/vm.rs` (its virtual machine),
+`src/runtime/native/jit.rs` and the IR half of `native/aot.rs` (its
+native code, `native-dyn`), the IR's half of the native cache, the
+handover in `typed_run_at`, `Engine::VmDyn` and `Engine::NativeDyn` (the
+engines are in `src/runtime/engine.rs`), `Shapes::ir`, the record builders
+and shape hints only the IR used (`value.rs`), and `PROM_BUILD_DYN`.
+8,553 lines of `src/` deleted by the removal and 1,031 added (the engine
+names, the per-flow parts of `dyn` operations, the typed VM's new
+operations, the tests that keep the dynamic VM's outputs); with the first
+step (every value `dyn`), 8,554 deleted and 1,447 added: 7,107 fewer.
+
+**Refused.** `PROM_ENGINE=vm-dyn` and `native-dyn` are refused as `tree`
+is (§6.72), by every command and by the executables `prom build` makes,
+with exit code 2 and
+
+```text
+prom: PROM_ENGINE=vm-dyn is no longer taken: the dynamic engines were removed after prom 0.17; PROM_ENGINE names native or vm
+```
+
+They were never promised past one release: spec/stability.md said the
+dynamic engines go in the release after the typed default, so they are
+not kept as names of another engine (a run asked of them is never quietly
+made elsewhere). `PROM_BUILD_DYN=1`, which spec/stability.md listed among
+what may change or go in any release, is refused by `prom build` (exit
+code 2: "prom build compiles the typed IR"). `PROM_IR_DUMP` prints nothing
+(`PROM_TIR_DUMP` prints the TIR, and marks a flow lowered with every value
+`dyn`). The playground's `set_engine("vm-dyn")` gives `false`.
+
+**stage0.** `prom-stage0` ran the seed's selfhost programs on the dynamic
+virtual machine on a building machine that is not 64-bit little-endian
+(§6.57). It runs them on the typed virtual machine there too: it lays
+values out for the machine it runs on (the playground runs it in 32-bit
+WebAssembly). No such machine builds prom, and none is tried: every
+target of CI and of the releases is 64-bit little-endian, or 32-bit
+little-endian WebAssembly. The playground never took its seed fallback
+(§6.63); its runs are typed, as before.
+
+**Equivalence**, before anything was deleted: every program of the
+repository and of the v0.9.0, v0.12.0 and v0.15.0 tags (examples, test
+fixtures, error fixtures, benchmark programs), and fixtures made for each
+reason a flow does not run typed (W0280, a value never of its place's
+type, two inputs of one name, a flow that runs one, an extra field given
+to a closed type): 509 targets, `prom check` and `prom test --offline` of
+each, and `prom run` of the flow of each of their 962 tests with its
+inputs, with every record given an extra field, with each input given a
+value of the wrong type, and with an input left out, answered by a fake
+provider and traces kept: 4,027 commands, run with main's `vm-dyn` and
+with this change on the default engine, `vm`, `native`, and both with
+every flow lowered with every value `dyn` (`PROM_EVERY_FLOW_DYN=1`, a
+test aid). Standard output, standard error, exit code and the traces
+(times and stamps aside) are the same, byte for byte, in all 4,027, in
+every configuration; run again on the final code, the same.
+
+**Tests.** `tests/engines.rs` compares `native` and `vm` with each other
+and with every flow run with every value `dyn` (`PROM_EVERY_FLOW_DYN`),
+on the same targets as before, the dynamic virtual machine no longer the
+reference; what the closed-type fixtures gave on it is kept as their
+expected output. The executables `prom build` makes are compared with
+`prom run` on `vm`. `tvm::tests` compares the typed engines with the
+flows lowered with every value `dyn`, and keeps, for the flows that ignore
+W0280, have two inputs of one name or do not run typed for another
+reason, what the dynamic virtual machine gave them. `tests/cli.rs`,
+`tests/run.rs` and `tests/cache.rs` run their cases on `native` and `vm`;
+the traces they replay are made on `vm`. New: `PROM_ENGINE=vm-dyn` and
+`native-dyn` are refused, by every command and by an executable, and
+`PROM_BUILD_DYN=1` by `prom build`. Gone with the IR: the two tests that
+lowered every flow of the repository to it with the checker's types
+(`tests/types.rs`; TIR lowers them in every other test). One golden
+changed: `tests/fixtures/typed/lowering.dump` loses its four
+`PROM_IR_DUMP` blocks (the dynamic IR of `totals`, `narrowed`,
+`from_tables` and `answers`, 63 lines); its types are the same. Also
+run: `cargo clippy` in the four configurations of CI,
+`scripts/temp-check.sh --workspace`, `scripts/wasm-vm.sh` (Node 24),
+`scripts/native-smoke.sh` and `scripts/refresh-seed.sh --check`.
+
+**Measured** on an Apple M1 Max shared with other work, release binaries
+of main and of this change. Wall time of the process, best / 10th
+percentile / median in ms, alternated at random, 30 rounds (`ab.py`,
+outputs compared with paths made the same: the same everywhere), and the
+instructions retired (`/usr/bin/time -l`, the fewest of 15, millions):
+
+| | main | PROM-157 | instructions |
+|---|---|---|---|
+| `--version` | 3.60 / 3.75 / 4.17 | 3.79 / 3.93 / 4.23 | 21.51 → 21.22 |
+| `check` of a two-line file | 4.14 / 4.32 / 4.81 | 4.27 / 4.43 / 4.78 | 26.69 → 26.32 |
+| `check examples/shop` | 4.34 / 4.57 / 4.94 | 4.22 / 4.60 / 5.07 | 27.43 → 27.16 |
+| `test examples/shop --offline` | 5.01 / 5.12 / 5.51 | 4.70 / 4.77 / 5.61 | 31.30 → 31.19 |
+| `run examples/reply --offline` | 4.53 / 4.66 / 5.05 | 4.56 / 4.69 / 5.03 | 28.19 → 28.12 |
+| `test` of `values.prom` (2 flows run with every value `dyn`) | 6.26 / 6.50 / 6.94 | 6.30 / 6.32 / 6.81 | 44.23 → 44.20 |
+| `test` of a file of 9 such flows | 6.94 / 7.25 / 7.83 | 7.26 / 7.35 / 8.09 | 51.58 → 55.74 |
+| `run` of one such flow calling another 3,000 times | 6.35 / 6.48 / 6.78 | 6.59 / 6.69 / 7.31 | 51.34 → 55.18 |
+| the same, 100,000 calls | 11.14 / 11.18 / 11.56 | 17.23 / 17.32 / 17.67 | 135.6 → 187.3 |
+
+Programs whose flows all run typed are where they were, within the noise
+(and a little fewer instructions: nothing makes the dynamic IR's
+tables). A program that runs flows with every value `dyn` pays to lower
+them with ownership and verification as every typed program is
+(`PROM_TYPED_STATS`: about 360 µs for 9 flows), where the dynamic virtual
+machine lowered each flow lazily in a few microseconds; and a call of
+such a flow costs about 60 ns more (on the program above, twice what the
+dynamic virtual machine's cost; a flow that does not call costs about
+what it did): it checks its inputs as it starts (`DynOp::Input`) in a frame of
+the typed VM, where the dynamic VM put small flows in place where they
+ran. Putting flows that work on `dyn` values in place (TIR's inliner
+refuses them, §5.2) is what would close it; only programs the checker
+warned about (W0280) and that call such flows in a loop pay it. Tried
+and left out: compiling these flows with Cranelift (no faster: their
+operations are calls on `Value`s); one program for each flow that runs
+so (lowers the flows they share again: slower over a test file).
+
+`scripts/bench.py`, main and this change alternated twice (best of the
+runs, ms; the machine loaded, so both columns are slower than on a quiet
+one), `native` / `vm`: startup 5.6 → 5.5 / 5.2 → 5.4, loops 121.5 →
+121.0 / 301.1 → 301.4, collatz 213.4 → 213.3 / 1022.9 → 1020.0, fib 33.4 →
+33.0 / 176.8 → 180.4, lists 50.7 → 50.0 / 132.9 → 132.9, records 20.7 →
+20.6 / 128.4 → 127.8, tables 257.6 → 254.2 / 355.2 → 353.6, text 173.7 →
+172.0 / 427.4 → 428.9, choices 50.3 → 50.7 / 221.3 → 220.4, scan 32.4 →
+31.8 / 143.4 → 142.3, descend 28.5 → 27.8 / 122.2 → 122.3, names 228.4 →
+232.3 / 337.1 → 338.8, `check selfhost` 40.5 → 40.5 / 40.1 → 40.6. Within
+the noise, but for `fib` on `vm`, 2% (cycles; instructions +0.5%): the
+first version of the typed VM's new operations, in its loop, made `loops`
+11% and `fib` 6% slower on `vm`, which `Runtime::t_dyn_op` (out of the
+loop, never put in place) and `Program::dyn_parts` (kept out of `Flow`)
+took back.
+
+**Size.** `prom` for aarch64-apple-darwin, stripped: 11,169,616 →
+10,772,536 bytes (−397,080, −3.6%). The browser playground's module
+(`wasm-opt -Oz`, as `playground/build.sh` makes it): 2,393,785 →
+2,250,970 bytes (−6.0%), gzip -9 944,652 → 892,834, brotli -q 11 725,143 →
+685,205 (−5.5%): it carried the dynamic VM, which it never ran.
+
+**Next** (PROM-156): one lowering is left, from the Rust syntax tree to
+TIR; it moves into prom, and then the tree goes.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -13682,7 +13880,7 @@ output. Gains are estimates from §8 except where measured.
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6, done: §6.6) | none | estimated 2-3× over today's VM; measured (§6.6): 204 → 243 ms (slower: the passes, conversions at `dyn` joins and an operation per TIR instruction), *descend* 1.5× faster |
 | 6 | Typed native code: JIT, cache, `prom build` (T7, done: §6.2.1) | none (`PROM_ENGINE=typed-native`, `PROM_BUILD_TYPED=1`) | estimated 6-10× over today: 20-35 ms; measured (§6.2.1): 201 → 183 ms (compiling included), the front end in one process 168 → 106 ms, *descend* 5.4× faster |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
-| 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
+| 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9; removed by PROM-157, §6.74) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
 | 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10, done: §4.8) | none | toward the 10 ms of the Rust front end; measured (§4.8): 72.6 → 65.3 ms (the front end in one process 53.1 → 42.8 ms; warm 35.7 → 33.9 ms), 3.7 times the Rust front end's 17.5 ms |
 | 10 | The front end written in prom becomes the default; the Rust one behind `--rust-frontend` and `PROM_FRONTEND=rust` for one release, then removed (T55, done: §6.55; removed by T62, §6.62) | yes | measured (§6.55): `prom check --selfhost --no-cache selfhost` 23.5 ms against the Rust front end's 20.7; a warm command 0.12 to 0.57 ms behind it, on `native` and `vm` alike |
 
