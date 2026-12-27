@@ -34,7 +34,7 @@ contextual: special only where the rest of its form follows, so no name a
 program uses today changes meaning (stability.md §2.1).
 
 §17 is the implementation plan, PR by PR, with the Rust each step lets us
-delete. §18 lists the open questions, each with a recommendation, and §19
+delete. §18 lists the decisions taken on the questions this design raised, and §19
 the new error codes.
 
 ---
@@ -1340,7 +1340,7 @@ Why `target/` grows, and what prom does instead:
   project no longer deletes its entries, so unused ones age out (§15.4);
   clearing one project's entries is `prom cache clear` computing that
   project's keys; many projects writing to one folder is safe by rule 5.
-  §18 Q16 asks for the decision.
+  §18 Q16 records the decision.
 
 ### 15.4. Collection
 
@@ -1485,75 +1485,77 @@ files is writing bytes; running the linker is §10).
 
 ---
 
-## 18. Open questions
+## 18. Decisions
 
-Each with the recommendation this design takes.
+Each question below was open when this design was written; the maintainers
+took every recommendation (2026-12-27), so each recommendation is now the
+decision, and the steps of §17 follow it.
 
 1. **Bytes counted from 1 or from 0?** Codecs and protocols count offsets
-   from 0, and every other language does. *Recommendation:* from 1, like
+   from 0, and every other language does. *Decided:* from 1, like
    characters and items: one rule for the whole language matters more than
    familiarity in the advanced corner, and offsets in prom code are
    computed, not copied from specifications.
 2. **`try` before an operation, or an outcome from every operation, or a
-   `?` that hands the failure to the caller?** *Recommendation:* `try` and
+   `?` that hands the failure to the caller?** *Decided:* `try` and
    `or stop` now (§6). A short form to hand a failure on (`x or finish with
    failure`) only once programs show the need; `finish with r` covers the
    same type today.
-3. **Catching `stop` in general** (core.md §11.5). *Recommendation:* no.
+3. **Catching `stop` in general** (core.md §11.5). *Decided:* no.
    `try` covers the world's failures, and `try wait for` a task's stop,
    because a task runs apart. A flow's `stop` stays a mistake to fix.
 4. **Hex literals (`0xcbf29ce484222325`)** for constants of hashes and file
-   formats. *Recommendation:* not now; decimal with a comment. Revisit when
+   formats. *Decided:* not now; decimal with a comment. Revisit when
    the kernel is in prom, if its constants become hard to read.
-5. **Which digest?** *Recommendation:* BLAKE3-256 for `digest of` and the
+5. **Which digest?** *Decided:* BLAKE3-256 for `digest of` and the
    store's keys (fast, no known collisions, needed once keys are shared
    across projects), in the Rust kernel first and in prom after S2 and S3;
    FNV stays for in-memory tables, where speed matters and collisions only
    cost time.
-6. **Permissions on the command line?** *Recommendation:* `prom run --allow
+6. **Permissions on the command line?** *Decided:* `prom run --allow
    read=data,write=out` for a single file without `prom.toml`, printed in
    the trace; no permission ever from an environment variable.
    Declarations in flow headers (`flow build, uses files:`) are not needed:
    the checker finds them, and `prom check` shows them.
 7. **Giving `wait` its meaning** (stability.md §4.3 reserved it for a flow
-   that pauses). *Recommendation:* yes: `wait 2 seconds`, `wait for p` and
+   that pauses). *Decided:* yes: `wait 2 seconds`, `wait for p` and
    `wait for t` are exactly "pause until"; a later pause for a person's
    approval can be `wait for approval ...` in the same family.
-8. **Tests and replay of system flows.** *Recommendation:* system flows
+8. **Tests and replay of system flows.** *Decided:* system flows
    are a third kind beside AI and deterministic flows. `prom replay` warns
    that their effects run again. Tests use `temporary folder` and their own
    files; `pretend` for system operations is not added until tests show the
    need.
-9. **Detached tasks** (Go's `go f()` without waiting). *Recommendation:*
+9. **Detached tasks** (Go's `go f()` without waiting). *Decided:*
    no; every task is waited for by its starter or its handle's last owner
    (§12.3). A long-lived worker is a task the entry flow waits for.
 10. **Waiting on several channels at once** (Go's `select`).
-    *Recommendation:* later, as `receive from any of a, b` giving which one
+    *Decided:* later, as `receive from any of a, b` giving which one
     and its value; nothing in `src/` needs it (serve and lsp use one
     channel with a timeout).
 11. **AI answers reaching commands and paths** (prompt injection).
-    *Recommendation:* not in this layer. Permissions bound the damage. A
+    *Decided:* not in this layer. Permissions bound the damage. A
     warning when an answer's text flows into `run command` or a written path
     can come later, once the checker tracks where values come from.
-12. **TLS and an HTTP client.** *Recommendation:* outside the system layer.
+12. **TLS and an HTTP client.** *Decided:* outside the system layer.
     Providers do HTTPS in their own programs and keep doing so; if prom
     needs TLS, it is a foreign library behind an unsafe module, not
     something written from scratch.
-13. **Deflate, JSON, TOML and Unicode tables in prom.** *Recommendation:*
+13. **Deflate, JSON, TOML and Unicode tables in prom.** *Decided:*
     after S3, as ordinary prom: inflate (about 300 lines) first, then JSON
     and TOML; the Unicode tables (NFC, `is a letter`) as data in a packed
     entry. Each removes a crate.
-14. **The linker.** *Recommendation:* keep running `cc` (§10) through M12;
+14. **The linker.** *Decided:* keep running `cc` (§10) through M12;
     an object writer in prom is M13's, and a linker of our own only if `cc`
     becomes the bottleneck.
-15. **Windows.** *Recommendation:* the design is neutral (paths with `/`,
+15. **Windows.** *Decided:* the design is neutral (paths with `/`,
     kinds of failure, no signals); the kernel is built for Unix first, and
     Windows follows `prom build`, which does not support it yet either.
 16. **One store per user** (§15.3), which reverses the decision recorded in
-    core.md §10. *Recommendation:* yes, for every entry keyed by content;
+    core.md §10. *Decided:* yes, for every entry keyed by content;
     the saved answers stay in the project.
 17. **Bounds-checked views of raw memory** inside `unsafe` (a `memory view`
-    with a length, checked on each access). *Recommendation:* add them with
+    with a length, checked on each access). *Decided:* add them with
     S12 if writing the allocator shows mistakes they would have caught;
     plain addresses first, as Rust's raw pointers.
 
