@@ -35,15 +35,20 @@ const R_LIST: &str = "a list of no known type";
 const R_OPS: &str = "an operator on values of types it does not take";
 const R_BUILTIN: &str = "a built-in on values of types it does not take";
 const R_STOP: &str = "`stop with` a value that is not text";
+const R_INPUT: &str = "an input of a flow whose types may not hold, checked as it starts";
 const R_STATEMENT: &str = "`add`, `set t[k]` or `remove` on a value of no known type";
 
-/// Lowers `flow` (declaration `decl` of module `m`) to TIR.
+/// Lowers `flow` (declaration `decl` of module `m`) to TIR. `dynamic`:
+/// with every value `dyn`, whatever the checker's types (a flow whose
+/// types may not hold, spec/typed.md §6.74): only where a variable may
+/// have no value yet is read from the checker.
 pub(super) fn lower<'p>(
     rt: &Runtime<'p, '_>,
     m: usize,
     decl: usize,
     flow: &'p FlowDecl,
     layouts: &Layouts,
+    dynamic: bool,
 ) -> Tir {
     let types = rt.checked_types();
     let find = |t: Type| types.find(&t).expect("the scalar types are in every table");
@@ -64,6 +69,7 @@ pub(super) fn lower<'p>(
         types,
         layouts,
         ft,
+        dynamic,
         b: basic,
         regs: vec![],
         defs: vec![],
@@ -86,14 +92,24 @@ pub(super) fn lower<'p>(
     };
     // Text 0 is empty: `Narrow` without a message of its own.
     l.text("");
-    let gives = ft.and_then(|ft| ft.gives).unwrap_or(l.b.dyn_);
+    let gives = l.gives();
     let mut inputs = vec![];
     for (k, i) in flow.inputs.iter().enumerate() {
         let ty = ft
             .and_then(|ft| ft.inputs.get(k))
+            .filter(|_| !dynamic)
             .map_or(l.b.dyn_, |(_, t)| *t);
         let r = l.reg(ty, Role::Input, Some(&i.name.name));
-        l.vars.entry(&i.name.name).or_insert(r);
+        match dynamic {
+            // Two inputs of one name: the last one is kept, as the inputs
+            // are given in order.
+            true => {
+                l.vars.insert(&i.name.name, r);
+            }
+            false => {
+                l.vars.entry(&i.name.name).or_insert(r);
+            }
+        }
         inputs.push(r);
     }
     if let Some(ft) = ft {
@@ -101,8 +117,22 @@ pub(super) fn lower<'p>(
             if l.vars.contains_key(name.as_str()) {
                 continue;
             }
+            let ty = if dynamic { l.b.dyn_ } else { ty };
             let r = l.reg(ty, Role::Var, Some(name));
             l.vars.insert(name.as_str(), r);
+        }
+    }
+    // Every value `dyn`: the values given are checked first, each as its
+    // declaration says, in order (`vm_start`).
+    if dynamic {
+        let none = l.list(vec![]);
+        for (k, &r) in inputs.iter().enumerate() {
+            l.note(R_INPUT);
+            l.emit(Inst::Dyn {
+                op: DynOp::Input(k as u32),
+                dst: r,
+                args: none,
+            });
         }
     }
     let mut flagged = HashSet::new();
@@ -150,6 +180,8 @@ struct L<'r, 'p, 'a, 'l> {
     types: &'p Types,
     layouts: &'l Layouts,
     ft: Option<&'p FlowTypes>,
+    /// Every value `dyn` ([`lower`]).
+    dynamic: bool,
     b: Basic,
     regs: Vec<RegInfo>,
     /// How many instructions write each register.
@@ -499,6 +531,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
 
     /// The checker's type of `e`, when it knows one.
     fn checked(&self, e: &Expr) -> Option<TypeId> {
+        if self.dynamic {
+            return None;
+        }
         self.types.expr(e).filter(|&t| t != self.b.dyn_)
     }
 
@@ -1133,7 +1168,10 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     }
 
     fn gives(&self) -> TypeId {
-        self.ft.and_then(|ft| ft.gives).unwrap_or(self.b.dyn_)
+        self.ft
+            .and_then(|ft| ft.gives)
+            .filter(|_| !self.dynamic)
+            .unwrap_or(self.b.dyn_)
     }
 
     /// `r` as a value of type `ty` that a statement or built-in checks
@@ -1699,6 +1737,13 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ExprKind::Float(f) => self.konst(Konst::Num(*f), self.b.num),
             // Quoted text spelled like an answer, where the checker found
             // a choice: that answer (core.md §4.2).
+            // Every value `dyn`: that answer as a `dyn` value, as the
+            // checker's type of the text says (a constant: it holds
+            // whatever the checker says of the rest).
+            ExprKind::Str(s) if self.dynamic && self.rt.quoted_answer(e) => {
+                self.note(R_ANSWER);
+                self.konst(Konst::Dyn(Value::Choice(s.as_str().into())), self.b.dyn_)
+            }
             ExprKind::Str(s) => match self.checked(e).and_then(|t| self.option_of(t, s)) {
                 Some(r) => r,
                 None => self.konst(Konst::Text(Text::constant(s.as_str())), self.b.text),
@@ -2221,6 +2266,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ExprKind::Record { fields, .. } => fields.iter().any(|(_, v)| self.holds_dyn(v)),
             ExprKind::List(items) => items.iter().any(|v| self.holds_dyn(v)),
             ExprKind::Missing => false,
+            _ if self.dynamic => true,
             _ => self.types.expr(e).is_some_and(|t| self.holds_dyn_type(t)),
         }
     }
@@ -2628,7 +2674,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             let msg = format!("no flow `{}`", run.target.text());
             return self.fail(&msg, self.b.dyn_);
         };
-        let cft = self.types.flow(callee);
+        let cft = self.types.flow(callee).filter(|_| !self.dynamic);
         let n = callee.inputs.len();
         let inputs: Vec<TypeId> = (0..n)
             .map(|k| {
@@ -2914,7 +2960,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             togethers: self.togethers,
             together_reads: vec![],
             max_repeat: self.rt.p.config.max_repeat,
-            bridge: Bridge::new(self.rt, self.flow),
+            bridge: Bridge::new(self.rt, self.flow, self.dynamic),
             reasons: self.reasons,
             dyn_ty,
             owned: false,

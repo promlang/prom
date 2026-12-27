@@ -323,6 +323,11 @@ pub enum DynOp {
     SetEntry(u32),
     /// `remove b from a` (`a` the destination).
     Remove(u32),
+    /// The value given to input `k` of the flow (`a`, changed in place)
+    /// given the shape its declaration names, as a flow whose values are
+    /// all `dyn` checks its inputs when it starts (`vm_start`, with its
+    /// messages; spec/typed.md §6.74).
+    Input(u32),
 }
 
 /// An instruction: does one thing, may fail (a failure ends the flow with
@@ -1121,7 +1126,7 @@ impl Tir {
             i,
             Inst::With { .. }
                 | Inst::Dyn {
-                    op: DynOp::Push(_) | DynOp::SetEntry(_) | DynOp::Remove(_),
+                    op: DynOp::Push(_) | DynOp::SetEntry(_) | DynOp::Remove(_) | DynOp::Input(_),
                     ..
                 }
         );
@@ -2103,6 +2108,7 @@ impl Tir {
                     DynOp::Push(k) => format!("push {}", self.texts[k as usize].as_str()),
                     DynOp::SetEntry(k) => format!("set_entry {}", self.texts[k as usize].as_str()),
                     DynOp::Remove(k) => format!("remove {}", self.texts[k as usize].as_str()),
+                    DynOp::Input(k) => format!("input {k}"),
                     DynOp::Record(k) => {
                         let names: Vec<&str> = self.lists[k as usize]
                             .iter()
@@ -2263,10 +2269,16 @@ impl<'p> Runtime<'p, '_> {
     /// naming the flow). `layouts` are those of the project's types
     /// (`Runtime::checked_types`).
     pub(crate) fn tir(&self, m: usize, decl: usize, layouts: &Layouts) -> Tir {
+        self.tir_lowered(m, decl, layouts, false)
+    }
+
+    /// [`Runtime::tir`], with every value `dyn` when `dynamic`
+    /// (`lower::lower`).
+    fn tir_lowered(&self, m: usize, decl: usize, layouts: &Layouts, dynamic: bool) -> Tir {
         let Decl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
             panic!("declaration {decl} of module {m} is not a flow");
         };
-        let tir = lower::lower(self, m, decl, flow, layouts);
+        let tir = lower::lower(self, m, decl, flow, layouts, dynamic);
         let v = Verifier {
             tir: &tir,
             types: self.checked_types(),
@@ -2343,6 +2355,45 @@ impl<'p> Runtime<'p, '_> {
     /// ownership not yet explicit.
     fn tir_lowered_all(&self, layouts: &Layouts) -> Vec<Tir> {
         let types = self.checked_types();
+        let mut tirs = self.tir_each(layouts, false);
+        // Small flows run in place (spec/typed.md §4.8), where the typed
+        // engines would run them: not a flow whose types may not hold
+        // (W0280, a value never of its type) or with two inputs of a name.
+        let fit: Vec<bool> = tirs
+            .iter()
+            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
+                Decl::Flow(f) => {
+                    let mut names: Vec<&str> =
+                        f.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                    names.sort_unstable();
+                    !types.is_unsound(f) && names.windows(2).all(|w| w[0] != w[1])
+                }
+                _ => false,
+            })
+            .collect();
+        inline::inline_all(&mut tirs, &fit, layouts);
+        for t in &mut tirs {
+            exact::exact(t);
+        }
+        tirs
+    }
+
+    /// Every flow of the project lowered with every value `dyn`, ownership
+    /// explicit and verified: the program a flow whose types may not hold
+    /// runs on, and every flow it runs (spec/typed.md §6.74). No flow is
+    /// put in place where it runs: each call checks the values given as
+    /// the flow it runs starts (`DynOp::Input`).
+    pub(crate) fn tir_dynamic_all(&self, layouts: &Layouts) -> (Vec<Tir>, Signatures) {
+        let mut tirs = self.tir_each(layouts, true);
+        for t in &mut tirs {
+            exact::exact(t);
+        }
+        let sigs = self.tir_own_all(&mut tirs, layouts);
+        (tirs, sigs)
+    }
+
+    /// Each flow of the project lowered on its own ([`Runtime::tir_lowered`]).
+    fn tir_each(&self, layouts: &Layouts, dynamic: bool) -> Vec<Tir> {
         let mut flows = vec![];
         // Not the flows of a module a run never reaches, which may have
         // errors (spec/typed.md §6.64).
@@ -2364,29 +2415,9 @@ impl<'p> Runtime<'p, '_> {
         par_each(&mut made, |k, out| {
             let rt = Runtime::new(p, ai);
             let (m, d) = flows[k];
-            *out = Some(rt.tir(m, d, shared.get()));
+            *out = Some(rt.tir_lowered(m, d, shared.get(), dynamic));
         });
-        let mut tirs: Vec<Tir> = made.into_iter().map(|t| t.expect("lowered")).collect();
-        // Small flows run in place (spec/typed.md §4.8), where the typed
-        // engines would run them: not a flow whose types may not hold
-        // (W0280, a value never of its type) or with two inputs of a name.
-        let fit: Vec<bool> = tirs
-            .iter()
-            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
-                Decl::Flow(f) => {
-                    let mut names: Vec<&str> =
-                        f.inputs.iter().map(|i| i.name.name.as_str()).collect();
-                    names.sort_unstable();
-                    !types.is_unsound(f) && names.windows(2).all(|w| w[0] != w[1])
-                }
-                _ => false,
-            })
-            .collect();
-        inline::inline_all(&mut tirs, &fit, layouts);
-        for t in &mut tirs {
-            exact::exact(t);
-        }
-        tirs
+        made.into_iter().map(|t| t.expect("lowered")).collect()
     }
 
     /// Ownership made explicit in `tirs` ([`Runtime::tir_lowered_all`]),
@@ -2528,7 +2559,7 @@ impl<'p> Runtime<'p, '_> {
         for (m, module) in self.p.modules.iter().enumerate() {
             for (d, decl) in module.ast.decls.iter().enumerate() {
                 if let Decl::Flow(f) = decl {
-                    out.push((m, d, Bridge::new(self, f)));
+                    out.push((m, d, Bridge::new(self, f, false)));
                 }
             }
         }

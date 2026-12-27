@@ -162,6 +162,20 @@ impl<'p> Runtime<'p, '_> {
                     _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
                 }
             }
+            DynOp::Input(k) => {
+                // SAFETY: `dst` is the input, given to the check: taken here.
+                let v = unsafe { std::ptr::read(out) };
+                let (name, schema, key) = &self.input_shapes(fl)[k as usize];
+                match schema.conform(&v) {
+                    Ok(typed) => {
+                        if let Some(k) = key {
+                            typed.set_shape(*k);
+                        }
+                        put(typed);
+                    }
+                    Err(e) => return Err(Halt::Error(format!("input `{name}`: {e}"))),
+                }
+            }
             DynOp::Remove(k) => {
                 // SAFETY: `dst` is given to `remove`: taken here.
                 let table = unsafe { std::ptr::read(out) };

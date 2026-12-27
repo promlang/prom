@@ -1147,6 +1147,226 @@ flow safe a as assessment, gives number:
     }
 }
 
+/// A flow with two inputs of one name (the checker refuses it, E0241, but
+/// the runtime is given what it is given) does not run typed: it runs with
+/// every value `dyn`, each input checked as it is declared, the last one
+/// kept, as does every flow a caller runs that way (spec/typed.md §6.74).
+#[test]
+fn flows_with_two_inputs_of_one_name_run_with_every_value_dyn() {
+    let src = "
+flow twice a as text and a, gives text:
+    finish with a + \"!\"
+
+flow twice_numbers a as integer and a as number, gives text:
+    finish with a as text
+
+flow calls_twice b as text, gives text:
+    set r to run twice with a: b
+    finish with r + \"?\"
+
+flow calls_numbers, gives text:
+    set r to run twice_numbers with a: 3
+    finish with r
+";
+    let (p, _) = from_memory(&[("main.prom", src)]);
+    let rt = Runtime::new(&p, &FirstOption);
+    let prog = rt.typed_program();
+    let mode = |name: &str| prog.flows.iter().find(|f| f.tir.name == name).unwrap().mode;
+    assert_eq!(mode("twice"), Mode::Dynamic(SAME_NAMES));
+    assert_eq!(mode("twice_numbers"), Mode::Dynamic(SAME_NAMES));
+    assert_eq!(mode("calls_twice"), Mode::Typed);
+    let text = |s: &str| Value::Text(s.into());
+    for (flow, inputs) in [
+        ("twice", vec![("a", text("x"))]),
+        ("twice", vec![("a", Value::Int(1))]),
+        ("twice", vec![]),
+        ("twice_numbers", vec![("a", Value::Int(2))]),
+        ("twice_numbers", vec![("a", Value::Num(2.5))]),
+        ("calls_twice", vec![("b", text("y"))]),
+        ("calls_numbers", vec![]),
+    ] {
+        let inputs: Vec<(String, Value)> = inputs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let want = run(&p, Engine::VmDyn, flow, &inputs, false);
+        let got = run(&p, Engine::Vm, flow, &inputs, false);
+        assert!(same(&want, &got), "{flow} {inputs:?}: {want:?} / {got:?}");
+    }
+}
+
+/// Flows that do not run typed (W0280, a value never of its type, and the
+/// flows that run those), with every value `dyn`: loops, tables, `together`,
+/// `ask`, the depth limit, records of other types given, values of other
+/// types and missing inputs, each with what it gave on the dynamic virtual
+/// machine (spec/typed.md §6.74).
+#[test]
+fn untyped_flows_give_what_they_gave() {
+    let src = "
+assessment has:
+    amount: number, optional
+    note: text, optional
+
+pair has:
+    left: integer
+    right: integer
+
+flow risky assessment, gives yes/no:
+    finish with amount of assessment is more than 5
+
+flow bump assessment, gives number:
+    finish with amount of assessment + 1
+
+flow calls_risky a as assessment, gives text:
+    set r to run risky with assessment: a
+    set b to run bump with assessment: a
+    if r:
+        finish with \"big \" + b as text
+    finish with \"small \" + b as text
+
+flow outer n as integer, gives text:
+    set out to \"\"
+    for each i from 1 to n:
+        set a to assessment { amount: i * 2 }
+        set r to run calls_risky with a: a
+        set out to out + r + \",\"
+    finish with out
+
+flow loops a as assessment, gives list of text:
+    set out to an empty list
+    set t to table of number
+    for each i from 1 to 3:
+        set t[i as text] to amount of a + i
+        add (amount of a * i) as text to out
+    for each k in keys of t:
+        set v to t[k]
+        add k + \"=\" + (v + 0) as text to out
+    add count of out as text to out
+    finish with out
+
+flow deep n as integer and a as assessment, gives number:
+    if n is 0:
+        finish with amount of a + 0
+    finish with run deep with n: n - 1, a: a
+
+flow together_too a as assessment, gives text:
+    together:
+        set x to amount of a + 1
+        set y to amount of a * 2
+    finish with x as text + \" \" + y as text
+
+flow totals p as pair and a as assessment, gives number:
+    finish with left of p + right of p + amount of a
+
+flow asks message as text and a as assessment, gives text:
+    ask kind, answer is one of big, small:
+        Is this big or small?
+    when kind is big:
+        finish with \"big \" + (amount of a + 1) as text
+    otherwise:
+        finish with \"small \" + message
+
+flow total p as pair, gives integer:
+    finish with left of p + right of p
+
+flow wrong_with, gives integer:
+    set p to { left: 1, right: 2 }
+    set q to p with right: \"two\"
+    finish with run total with p: q
+
+flow shows_wrong, gives list of pair:
+    set p to { left: 1, right: 2 }
+    set q to p with right: \"two\"
+    finish with [p, q]
+
+flow calls_shows, gives integer:
+    set all to run shows_wrong
+    finish with count of all
+";
+    let (p, _) = from_memory(&[("main.prom", src)]);
+    let rt = Runtime::new(&p, &FirstOption);
+    let prog = rt.typed_program();
+    let typed: Vec<&str> = prog
+        .flows
+        .iter()
+        .filter(|f| f.runs_typed())
+        .map(|f| f.tir.name.as_str())
+        .collect();
+    assert_eq!(typed, ["total"]);
+    let rec = |fields: &[(&str, Value)]| {
+        Value::record(
+            fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    };
+    let (int, num, text) = (Value::Int, Value::Num, |s: &str| Value::Text(s.into()));
+    let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
+        ("risky", vec![("assessment", rec(&[("amount", int(7))]))]),
+        ("risky", vec![("assessment", rec(&[("note", text("x"))]))]),
+        ("risky", vec![("assessment", rec(&[("amount", text("7"))]))]),
+        ("risky", vec![("assessment", int(3))]),
+        ("risky", vec![]),
+        ("bump", vec![("assessment", rec(&[("amount", num(2.5))]))]),
+        ("bump", vec![("assessment", rec(&[]))]),
+        ("calls_risky", vec![("a", rec(&[("amount", int(9))]))]),
+        (
+            "calls_risky",
+            vec![("a", rec(&[("amount", int(2)), ("extra", int(1))]))],
+        ),
+        ("outer", vec![("n", int(5))]),
+        ("outer", vec![("n", text("5"))]),
+        ("loops", vec![("a", rec(&[("amount", num(1.5))]))]),
+        ("loops", vec![("a", rec(&[]))]),
+        (
+            "deep",
+            vec![("n", int(100)), ("a", rec(&[("amount", int(3))]))],
+        ),
+        (
+            "deep",
+            vec![("n", int(100_000)), ("a", rec(&[("amount", int(3))]))],
+        ),
+        ("together_too", vec![("a", rec(&[("amount", int(4))]))]),
+        (
+            "totals",
+            vec![
+                ("p", rec(&[("left", int(1)), ("right", int(2))])),
+                ("a", rec(&[("amount", int(4))])),
+            ],
+        ),
+        (
+            "totals",
+            vec![
+                ("p", rec(&[("left", int(1)), ("right", text("two"))])),
+                ("a", rec(&[("amount", int(4))])),
+            ],
+        ),
+        (
+            "totals",
+            vec![("p", rec(&[("left", int(1))])), ("a", rec(&[]))],
+        ),
+        (
+            "asks",
+            vec![("message", text("m")), ("a", rec(&[("amount", int(4))]))],
+        ),
+        ("wrong_with", vec![]),
+        ("shows_wrong", vec![]),
+        ("calls_shows", vec![]),
+    ];
+    for (flow, inputs) in cases {
+        let inputs: Vec<(String, Value)> = inputs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        for in_order in [false, true] {
+            let want = run(&p, Engine::VmDyn, flow, &inputs, in_order);
+            let got = run(&p, Engine::Vm, flow, &inputs, in_order);
+            assert!(same(&want, &got), "{flow} {inputs:?}: {want:?} / {got:?}");
+        }
+    }
+}
+
 #[test]
 fn operations_are_small() {
     assert!(

@@ -179,6 +179,10 @@ pub struct Shapes {
     code_ahead: Mutex<Option<std::thread::JoinHandle<Option<tvm::LoadedPack>>>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
+    /// The flows lowered with every value `dyn`, for those that do not run
+    /// typed (`Runtime::dynamic_program`), made after `typed`, whose
+    /// layouts it may share.
+    dynamic: std::sync::OnceLock<Box<tvm::Program>>,
     /// Where the native engines (`native`, `native-dyn`) keep the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
@@ -1046,7 +1050,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             && let Some(inputs) = self.typed_inputs_at(m, decl, &mut given)
         {
             drop(given);
-            return self.typed_run_at(m, decl, None, inputs);
+            return self.typed_run_at(m, decl, inputs);
         }
         match self.p.modules[m].ast.decls.get(decl) {
             Some(Decl::Flow(f)) => self.run_here(m, f, given),

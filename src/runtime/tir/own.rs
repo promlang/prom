@@ -634,6 +634,7 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
                         fx.gives.push(v);
                     }
                 }
+                DynOp::Input(_) => fx.gives.push(dst),
                 DynOp::Remove(_) => {
                     fx.gives.push(dst);
                     fx.reads.extend(a.iter().map(|&r| (r, WHOLE)));

@@ -20,6 +20,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- A flow the typed engines do not run typed (the checker warned W0280, a
+  value that may be missing used without a check; a value never of the type
+  the checker gives its place; two inputs of one name; a flow that runs one
+  of these; or a value given from outside with a field a closed record type
+  does not declare) runs on the typed engines too, lowered with every value
+  `dyn`, instead of on the dynamic virtual machine (PROM-157, M10 T7;
+  spec/typed.md §6.74). It gives the same results, errors and traces.
 - What `prom tokens` and `prom ast` print is written in prom (PROM-155,
   M10 T6; spec/typed.md §6.73). The JSON Lines of a file's tokens and the
   JSON of its tree moved from `src/tokens.rs` and `src/ast_dump.rs` to

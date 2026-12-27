@@ -1315,12 +1315,7 @@ impl<'p> Runtime<'p, '_> {
                     }
                 }
             }
-            let id = self.p.shapes.ir.id(tir.module, tir.decl);
-            let ir = self.ir_of(id, tir.module, tir.decl);
-            let Decl::Flow(flow) = &self.p.modules[tir.module].ast.decls[tir.decl] else {
-                unreachable!("a flow")
-            };
-            let v = self.vm_enter(ir, flow, values)?;
+            let v = self.dyn_run(tir.module, tir.decl, values)?;
             let size = l.get(tir.gives).size;
             // SAFETY: room for the value the flow gives, zeroed first.
             unsafe {
@@ -1329,7 +1324,7 @@ impl<'p> Runtime<'p, '_> {
                     l.drop_value(tir.gives, out);
                     return Err(Halt::Error(format!(
                         "flow `{}` gave a value of another type: {e}",
-                        flow.name.name
+                        tir.bridge.flow
                     )));
                 }
             }
@@ -1398,7 +1393,7 @@ impl<'p> Runtime<'p, '_> {
         fr: *mut u8,
         out: *mut u8,
     ) -> Option<Result<(), Halt>> {
-        if self.engine != Engine::Native {
+        if self.engine != Engine::Native || prog.dynamic {
             return None;
         }
         let native = self.tn_native(prog);

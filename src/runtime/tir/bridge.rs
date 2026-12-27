@@ -22,10 +22,12 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn new(rt: &Runtime, flow: &FlowDecl) -> Bridge {
+    /// `dynamic`: of the flow lowered with every value `dyn`, which checks
+    /// its inputs itself (`DynOp::Input`).
+    pub(crate) fn new(rt: &Runtime, flow: &FlowDecl, dynamic: bool) -> Bridge {
         let types = rt.checked_types();
         let dyn_type = types.find(&Type::Dyn).expect("`dyn` is in every table");
-        let (inputs, gives) = match types.flow(flow) {
+        let (inputs, gives) = match types.flow(flow).filter(|_| !dynamic) {
             Some(ft) => (
                 ft.inputs
                     .iter()

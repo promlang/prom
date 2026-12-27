@@ -88,7 +88,9 @@ pub(crate) enum Mode {
     /// (unless [`Runtime::in_order`]), the values they read marked shared
     /// first (spec/typed.md §4.5). Not compiled to native code.
     Together,
-    /// On the dynamic virtual machine, whole, for the reason given.
+    /// Lowered with every value `dyn`, for the reason given, as is every
+    /// flow it runs: on the program [`Runtime::dynamic_program`] makes
+    /// (spec/typed.md §6.74).
     Dynamic(&'static str),
 }
 
@@ -104,6 +106,10 @@ pub(crate) const NEVER_FITS: &str = "a value that is never of the checker's type
 pub(crate) const RUNS_UNSOUND: &str = "runs a flow whose types may not hold";
 /// [`Mode::Dynamic`]: two inputs of one name (the last one is kept).
 pub(crate) const SAME_NAMES: &str = "two inputs of one name";
+
+/// [`Mode::Dynamic`]: `PROM_EVERY_FLOW_DYN` asks it of every flow.
+#[cfg(not(target_arch = "wasm32"))]
+const EVERY_FLOW: &str = "`PROM_EVERY_FLOW_DYN`";
 
 /// How each flow of `tirs` (every flow of project `p`, in order) runs:
 /// `unsound` says which flows' types may not hold (W0280).
@@ -182,7 +188,11 @@ pub(crate) fn modes_of(
     modes
 }
 
-/// A flow, ready to run.
+/// An input of a flow of [`Runtime::dynamic_program`]: its name, the
+/// shape its declaration names, and the key a value of that shape
+/// remembers ([`Schema::shape_key`]).
+pub(super) type InputShape = (String, Schema, Option<u64>);
+
 /// A part of a list shared by several owners: what each flow keeps of a
 /// list made for all of them at once (one block rather than one each,
 /// spec/typed.md §6.52). Reads as the slice.
@@ -246,6 +256,10 @@ pub(crate) struct Flow {
     /// The size of a frame, in words.
     words: usize,
     pub mode: Mode,
+    /// For a flow of [`Runtime::dynamic_program`]: the name of each input
+    /// and the shape its declaration names, which `DynOp::Input` gives the
+    /// value given (made the first time).
+    pub(super) shapes: std::sync::OnceLock<Box<[InputShape]>>,
 }
 
 impl Flow {
@@ -624,6 +638,9 @@ pub(crate) struct Program {
     /// The crossings ([`crate::typed::Crossings`]) runs of the project
     /// keep from one to the next.
     crossings: std::sync::Mutex<crate::typed::Crossings>,
+    /// Whether it is [`Runtime::dynamic_program`]: every value `dyn`, run
+    /// on the typed virtual machine only.
+    pub(crate) dynamic: bool,
 }
 
 impl Program {
@@ -2029,6 +2046,13 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
+        // A debugging aid, to compare the two lowerings: every flow runs
+        // with every value `dyn` ([`Runtime::dynamic_program`]).
+        #[cfg(not(target_arch = "wasm32"))]
+        let modes = match std::env::var_os("PROM_EVERY_FLOW_DYN") {
+            Some(_) => Some(vec![Mode::Dynamic(EVERY_FLOW); tirs.len()]),
+            None => modes,
+        };
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut prog = self.program_of(types, layouts, tirs, &unsound, modes);
         prog.kept = from_kept;
@@ -2166,6 +2190,7 @@ impl<'p> Runtime<'p, '_> {
                     code: std::sync::OnceLock::new(),
                     zero: std::sync::OnceLock::new(),
                     mode,
+                    shapes: std::sync::OnceLock::new(),
                 }
             })
             .collect();
@@ -2179,7 +2204,47 @@ impl<'p> Runtime<'p, '_> {
             kept_sum: None,
             linked: None,
             crossings: Default::default(),
+            dynamic: false,
         }
+    }
+
+    /// The program a flow that does not run typed ([`Mode::Dynamic`]) runs
+    /// on, made the first time one runs: every flow of the project lowered
+    /// with every value `dyn` (`Runtime::tir_dynamic_all`), so that its
+    /// types hold whatever the checker said, each checking the values it is
+    /// given as it starts (spec/typed.md §6.74). It shares the typed
+    /// program's layouts when that is made here (the values that cross are
+    /// `dyn`, or lists of them, laid out alike in both).
+    fn dynamic_program(&self) -> &'p Program {
+        self.p.shapes.dynamic.get_or_init(|| {
+            let types = self.checked_types();
+            let layouts = match self.p.shapes.typed.get() {
+                Some(t) if t.linked.is_none() && !t.kept => t.layouts.clone(),
+                _ => Arc::new(Layouts::new(types)),
+            };
+            let (tirs, _) = self.tir_dynamic_all(&layouts);
+            // A debugging aid, as for the typed program: the TIR of the
+            // flows named.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(names) = std::env::var("PROM_TIR_DUMP") {
+                for t in tirs
+                    .iter()
+                    .filter(|t| names.split(',').any(|n| n == t.name))
+                {
+                    eprint!("(every value `dyn`) {}", t.dump(types, &layouts, self.p));
+                }
+            }
+            let modes = tirs
+                .iter()
+                .map(|t| match runs_together(t) {
+                    true => Mode::Together,
+                    false => Mode::Typed,
+                })
+                .collect();
+            let mut prog = self.program_of(types, layouts, tirs, &[], Some(modes));
+            prog.dynamic = true;
+            Box::new(prog)
+        })
     }
 
     /// Runtime entry point of the typed engine: runs `flow` with `inputs`
@@ -2198,7 +2263,7 @@ impl<'p> Runtime<'p, '_> {
             .iter()
             .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
             .expect("the flow is declared in its module");
-        self.typed_run_at(m, decl, Some(flow), inputs)
+        self.typed_run_at(m, decl, inputs)
     }
 
     /// The inputs of the flow that is declaration `decl` of module `m` in
@@ -2221,14 +2286,11 @@ impl<'p> Runtime<'p, '_> {
         )
     }
 
-    /// [`Runtime::typed_run`] of declaration `decl` of module `m`, which is
-    /// `flow` when given: the declaration is read only for a run on the
-    /// dynamic engine of a project not linked into prom.
+    /// [`Runtime::typed_run`] of declaration `decl` of module `m`.
     pub(super) fn typed_run_at(
         &mut self,
         m: usize,
         decl: usize,
-        flow: Option<&'p FlowDecl>,
         mut inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         let (given, take) = match self.depth {
@@ -2254,7 +2316,7 @@ impl<'p> Runtime<'p, '_> {
             None => None,
         };
         if !fl.runs_typed() {
-            return self.dyn_run(m, decl, flow, inputs);
+            return self.dyn_run(m, decl, inputs);
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
         let outer = self.depth == 0;
@@ -2292,7 +2354,7 @@ impl<'p> Runtime<'p, '_> {
                         fl.tir.name
                     );
                 }
-                self.dyn_run(m, decl, flow, inputs)
+                self.dyn_run(m, decl, inputs)
             }
         };
         if count {
@@ -2314,40 +2376,80 @@ impl<'p> Runtime<'p, '_> {
         out
     }
 
-    /// Runs `flow`, declaration `decl` of module `m`, on the dynamic
-    /// virtual machine. A project whose program is linked into prom may
-    /// have only the declarations of its flows, not their bodies (the
-    /// selfhost programs', spec/typed.md §6.50): the flow then runs on the
-    /// project with every tree, the same declaration of the same module.
+    /// Runs the flow that is declaration `decl` of module `m` on the
+    /// program of flows whose values are all `dyn`
+    /// ([`Runtime::dynamic_program`]). A project whose program is linked
+    /// into prom may have only the declarations of its flows, not their
+    /// bodies (the selfhost programs', spec/typed.md §6.50): the flow then
+    /// runs on the project with every tree, the same declaration of the
+    /// same module.
     fn dyn_run(
         &mut self,
         m: usize,
         decl: usize,
-        flow: Option<&'p FlowDecl>,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         let Some(l) = self.p.shapes.linked() else {
-            let p: &'p Project = self.p;
-            let flow = match flow {
-                Some(f) => f,
-                None => match &p.modules[m].ast.decls[decl] {
-                    Decl::Flow(f) => f,
-                    _ => unreachable!("a flow of the program"),
-                },
-            };
-            return self.vm_run(m, flow, inputs);
+            return self.dyn_run_here(m, decl, inputs);
         };
         let whole = (l.whole)();
-        let Decl::Flow(flow) = &whole.modules[m].ast.decls[decl] else {
-            unreachable!("the same declarations")
-        };
         let mut rt = Runtime::new(whole, self.ai);
         rt.depth = self.depth;
         rt.in_order = self.in_order;
         rt.record = self.record;
-        let out = rt.vm_run(m, flow, inputs);
+        let out = rt.dyn_run_here(m, decl, inputs);
         self.trace.append(&mut rt.trace);
         out
+    }
+
+    /// [`Runtime::dyn_run`] on this project, which has every tree.
+    fn dyn_run_here(
+        &mut self,
+        m: usize,
+        decl: usize,
+        inputs: Vec<Option<Value>>,
+    ) -> Result<Value, Halt> {
+        let prog = self.dynamic_program();
+        let fl = &prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize];
+        let was = self
+            .tvm
+            .layouts
+            .replace(std::ptr::NonNull::from(&*prog.layouts));
+        let outer = self.depth == 0;
+        if outer {
+            let mut kept = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::swap(&mut self.tvm.cx, &mut kept);
+            self.tvm.cx.prune(&prog.layouts);
+        }
+        let out = match self.t_enter(prog, fl, inputs, None, None) {
+            Entered::Ran(out) => out,
+            Entered::Closed(..) => unreachable!("no record type is closed to a `dyn` value"),
+        };
+        if outer {
+            let mut kept = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::swap(&mut self.tvm.cx, &mut kept);
+            self.tvm.cx.clear(&prog.layouts);
+        }
+        self.tvm.layouts = was;
+        out
+    }
+
+    /// The input shapes of flow `fl` of [`Runtime::dynamic_program`]
+    /// ([`Flow::shapes`]).
+    pub(super) fn input_shapes<'f>(&self, fl: &'f Flow) -> &'f [InputShape] {
+        fl.shapes.get_or_init(|| {
+            let Decl::Flow(flow) = &self.p.modules[fl.tir.module].ast.decls[fl.tir.decl] else {
+                unreachable!("the TIR of a flow")
+            };
+            flow.inputs
+                .iter()
+                .map(|i| {
+                    let s = self.input_schema_in(fl.tir.module, i, true);
+                    let key = s.shape_key();
+                    (i.name.name.clone(), s, key)
+                })
+                .collect()
+        })
     }
 
     /// Runs flow `fl` on `Value`s given by a dynamic caller: the checks of
@@ -2532,7 +2634,7 @@ impl<'p> Runtime<'p, '_> {
         // SAFETY: the first block's place is an operation of the flow.
         let mut pc: *const Op = unsafe { ops.add(code.start(entry, self.depth, self.max_depth())) };
         // `native`: a callee may be compiled by now (`t_call` runs its code).
-        let native = self.engine == Engine::Native;
+        let native = self.engine == Engine::Native && !prog.dynamic;
         #[inline(always)]
         unsafe fn rd(fr: *mut u8, at: u32) -> u64 {
             // SAFETY: a word of the frame.
@@ -4598,12 +4700,7 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
-        let id = self.p.shapes.ir.id(c.module, c.decl);
-        let ir = self.ir_of(id, c.module, c.decl);
-        let Decl::Flow(flow) = &self.p.modules[c.module].ast.decls[c.decl] else {
-            unreachable!("a call runs a flow")
-        };
-        let v = self.vm_enter(ir, flow, values)?;
+        let v = self.dyn_run(c.module, c.decl, values)?;
         let size = l.get(c.gives).size;
         // SAFETY: room for the value the call gives, zeroed first.
         unsafe {

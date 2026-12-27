@@ -1380,6 +1380,7 @@ fn dynop(w: &mut Writer, op: DynOp) {
         DynOp::Push(n) => (14, n),
         DynOp::SetEntry(n) => (15, n),
         DynOp::Remove(n) => (16, n),
+        DynOp::Input(n) => (17, n),
     };
     w.u8(k);
     w.uint(n.into());
@@ -1409,6 +1410,7 @@ fn read_dynop(r: &mut Reader) -> Option<DynOp> {
         14 => DynOp::Push(n),
         15 => DynOp::SetEntry(n),
         16 => DynOp::Remove(n),
+        17 => DynOp::Input(n),
         _ => return None,
     })
 }
