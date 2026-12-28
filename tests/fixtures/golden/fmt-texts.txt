@@ -72,6 +72,8 @@ selfhost/fmt.prom (typed)	97bd79e01f5cccd29e83ec9a83560309
 selfhost/fmt.prom (without types)	e7e0d5684995de6087f2a427ee83e853
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
+selfhost/lower.prom (typed)	2bf6bda8d063b57c03dd484eb90f7fd1
+selfhost/lower.prom (without types)	4b1a37eeaf74a8dba9514162e4062dc7
 selfhost/lsp.prom (typed)	85cfbe1fd86700e685e8ab9a1313a6c9
 selfhost/lsp.prom (without types)	8402f687885fddb4c3e40c086a399f35
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20

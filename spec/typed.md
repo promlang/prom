@@ -15071,6 +15071,15 @@ monotonic `Instant`; random bytes come from `/dev/urandom` on Unix,
 (`system::in_browser`, given `Date.now`, `performance.now` and
 `crypto.getRandomValues` by `playground/src/lib.rs`).
 
+**Lowering's types in prom** (§6.82). `selfhost/lower.prom` interns
+`folder entry` and `file details` as `Types::builtin` does (kinds
+`entry` and `details`, codes 16 and 17 of the flow types' bytes, after
+`problem`), with their fields and the inline choice of `entry kind`;
+treats them as records wherever it treats `system problem` as one; holds
+a `stream` as `dyn`; and gives the plain `outcome` a `done` without a
+field. `PROM_LOWER=compare` finds no difference on
+`tests/fixtures/offline/files/` on either engine (tests/cli.rs).
+
 **Carried.** The lowered program's bytes name all of it at version 6,
 which no release has read: the two new type codes and the new operation
 codes inside kernel function 52. `tvm/carry_tests.rs` writes, reads back,
