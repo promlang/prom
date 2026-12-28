@@ -2,11 +2,14 @@
 //! entry point its `main` calls (`prom_rt_main`).
 //!
 //! The program is the files of the project (its modules, `prom.toml` and
-//! documents), which flow to run, and the build of prom that made it. The
-//! executable loads the project from these copies, lowers its flows as
-//! `prom run` does, and runs each flow's machine code when it was compiled
-//! ahead of time (found by the fingerprint of its IR), on the virtual
-//! machine otherwise.
+//! documents), which flow to run, the build of prom that made it, and the
+//! project lowered (spec/tir-codec.md, spec/typed.md §6.79): each module's
+//! declarations, the typed IR of every flow and its type table. The
+//! executable makes the project of these, its modules with their
+//! declarations and no syntax tree, checks the lowered program against it
+//! and runs it without lowering anything: each flow's machine code when it
+//! was compiled ahead of time (found by the fingerprint of its IR), the
+//! typed virtual machine otherwise.
 
 use super::Calls;
 use crate::cache::bytes::{Reader, Writer};
@@ -16,10 +19,10 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::process::ExitCode;
 
-const MAGIC: &str = "prom-program 4";
+const MAGIC: &str = "prom-program 5";
 
 /// What an executable made by `prom build` runs.
-pub struct Program {
+pub struct Program<'b> {
     /// `PROM_NATIVE_BUILD` of the prom that made it.
     pub build: String,
     /// The file of the flow, relative to the project root, with `/`.
@@ -27,35 +30,22 @@ pub struct Program {
     pub flow: String,
     /// Each file, relative to the project root with `/`, and its text.
     pub files: Vec<(String, String)>,
-    /// What the front end written in prom made of the project when it was
-    /// built (spec/typed.md §6.58), so that the executable reads and
-    /// checks nothing at start; whatever front end `prom build` was asked
-    /// for (§6.60).
-    pub checked: Checked,
+    /// The flows each flow runs (`--estimate`), by module (`/billing`)
+    /// and name, as the prom checker found them when it was built
+    /// (spec/typed.md §6.58).
+    pub calls: Vec<(FlowName, Vec<FlowName>)>,
+    /// The modules (`/billing`) a run lowers, when not all of them
+    /// ([`Project::lowers`], spec/typed.md §6.64).
+    pub lowers: Option<Vec<String>>,
+    /// The project lowered (`runtime::tir::lowered`, spec/tir-codec.md):
+    /// what the executable runs instead of lowering the project.
+    pub lowered: &'b [u8],
 }
 
 /// A flow by its module (`/billing`) and its name.
 pub type FlowName = (String, String);
 
-/// What the front end written in prom made of the project of an
-/// executable (spec/typed.md §6.58).
-pub struct Checked {
-    /// The tree of each module, by its file (relative, with `/`), encoded
-    /// as the parse cache encodes trees (`cache::ast_codec`).
-    pub trees: Vec<(String, Vec<u8>)>,
-    /// The flows each flow runs (`--estimate`), by module (`/billing`)
-    /// and name.
-    pub calls: Vec<(FlowName, Vec<FlowName>)>,
-    /// What the prom checker gave of the types lowering takes
-    /// (`checked.typing`, spec/typed.md §6.56), encoded as the cache
-    /// encodes values (`cache::value_codec`).
-    pub typing: Vec<u8>,
-    /// The modules (`/billing`) a run lowers, when not all of them
-    /// ([`Project::lowers`], spec/typed.md §6.64).
-    pub lowers: Option<Vec<String>>,
-}
-
-impl Program {
+impl Program<'_> {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.str(MAGIC);
@@ -67,37 +57,28 @@ impl Program {
             w.str(path);
             w.str(text);
         }
-        {
-            let c = &self.checked;
-            w.len(c.trees.len());
-            for (path, tree) in &c.trees {
-                w.str(path);
-                w.len(tree.len());
-                w.buf.extend_from_slice(tree);
-            }
-            w.len(c.calls.len());
-            for ((file, flow), callees) in &c.calls {
+        w.len(self.calls.len());
+        for ((file, flow), callees) in &self.calls {
+            w.str(file);
+            w.str(flow);
+            w.len(callees.len());
+            for (file, flow) in callees {
                 w.str(file);
                 w.str(flow);
-                w.len(callees.len());
-                for (file, flow) in callees {
-                    w.str(file);
-                    w.str(flow);
-                }
-            }
-            w.len(c.typing.len());
-            w.buf.extend_from_slice(&c.typing);
-            w.bool(c.lowers.is_some());
-            let lowers = c.lowers.as_deref().unwrap_or_default();
-            w.len(lowers.len());
-            for rel in lowers {
-                w.str(rel);
             }
         }
+        w.bool(self.lowers.is_some());
+        let lowers = self.lowers.as_deref().unwrap_or_default();
+        w.len(lowers.len());
+        for rel in lowers {
+            w.str(rel);
+        }
+        w.len(self.lowered.len());
+        w.buf.extend_from_slice(self.lowered);
         w.buf
     }
 
-    pub fn decode(bytes: &[u8]) -> Option<Program> {
+    pub fn decode(bytes: &[u8]) -> Option<Program<'_>> {
         let mut r = Reader::new(bytes);
         if r.str()? != MAGIC {
             return None;
@@ -105,78 +86,84 @@ impl Program {
         let build = r.str()?.to_string();
         let entry = r.str()?.to_string();
         let flow = r.str()?.to_string();
-        let n = r.uint()? as usize;
-        let mut files = Vec::with_capacity(n.min(bytes.len()));
+        let n = r.len()?;
+        let mut files = Vec::with_capacity(n.min(1 << 12));
         for _ in 0..n {
-            files.push((r.str()?.to_string(), r.str()?.to_string()));
+            files.push((r.string()?, r.string()?));
         }
-        let checked = {
-            {
-                let n = r.len()?;
-                let mut trees = Vec::with_capacity(n.min(bytes.len()));
-                for _ in 0..n {
-                    let path = r.string()?;
-                    let len = r.len()?;
-                    trees.push((path, r.bytes(len)?.to_vec()));
-                }
-                let n = r.len()?;
-                let mut calls = Vec::with_capacity(n.min(bytes.len()));
-                for _ in 0..n {
-                    let caller = (r.string()?, r.string()?);
-                    let k = r.len()?;
-                    let mut callees = Vec::with_capacity(k.min(bytes.len()));
-                    for _ in 0..k {
-                        callees.push((r.string()?, r.string()?));
-                    }
-                    calls.push((caller, callees));
-                }
-                let len = r.len()?;
-                let typing = r.bytes(len)?.to_vec();
-                let some = r.bool()?;
-                let n = r.len()?;
-                let mut lowers = Vec::with_capacity(n.min(bytes.len()));
-                for _ in 0..n {
-                    lowers.push(r.string()?);
-                }
-                Checked {
-                    trees,
-                    calls,
-                    typing,
-                    lowers: some.then_some(lowers),
-                }
+        let n = r.len()?;
+        let mut calls = Vec::with_capacity(n.min(1 << 12));
+        for _ in 0..n {
+            let caller = (r.string()?, r.string()?);
+            let k = r.len()?;
+            let mut callees = Vec::with_capacity(k.min(1 << 12));
+            for _ in 0..k {
+                callees.push((r.string()?, r.string()?));
             }
-        };
+            calls.push((caller, callees));
+        }
+        let some = r.bool()?;
+        let n = r.len()?;
+        let mut lowers = Vec::with_capacity(n.min(1 << 12));
+        for _ in 0..n {
+            lowers.push(r.string()?);
+        }
+        let n = r.len()?;
+        let lowered = r.bytes(n)?;
         r.at_end().then_some(Program {
             build,
             entry,
             flow,
             files,
-            checked,
+            calls,
+            lowers: some.then_some(lowers),
+            lowered,
         })
     }
+}
 
-    /// The project, as `prom run` would load it from the files: with the
-    /// trees the front end written in prom read when it was built, decoded
-    /// (spec/typed.md §6.58); and the flows each flow runs, for
-    /// `--estimate`.
-    pub fn project(&self) -> (Project, Calls) {
+impl Program<'static> {
+    /// The project, as `prom run` would load it from the files, but with
+    /// each module's declarations from the lowered program instead of a
+    /// tree, and running that program, checked against it ([`Runtime::carry_program`]);
+    /// and the flows each flow runs, for `--estimate`. Why not, when the
+    /// lowered program is not one, or not this project's.
+    ///
+    /// [`Runtime::carry_program`]: crate::runtime::Runtime
+    pub fn project(&self) -> Result<(Project, Calls), &'static str> {
+        let parts = crate::runtime::tir::lowered::split(self.lowered)?;
+        let mut decls: HashMap<&str, crate::decls::ModuleDecls> = HashMap::new();
+        for (file, bytes) in &parts.modules {
+            let d = crate::decls::codec::decode(bytes)
+                .ok_or("the declarations of a module cannot be read")?;
+            if decls.insert(file, d).is_some() {
+                return Err("a module is there twice");
+            }
+        }
         let files: Vec<(&str, &str)> = self
             .files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
-        let c = &self.checked;
-        let trees: HashMap<&str, &[u8]> = c
-            .trees
-            .iter()
-            .map(|(p, t)| (p.as_str(), t.as_slice()))
-            .collect();
-        let decode = |path: &str, id: FileId| {
-            let (tree, diags) = crate::cache::ast_codec::decode(id, trees.get(path)?)?;
-            Some((std::sync::Arc::new(tree).into(), diags))
+        // Each module's declarations, given once: the project has no tree.
+        let given = std::sync::Mutex::new(decls);
+        let with = |path: &str, _: FileId| {
+            let d = given
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(path)?;
+            Some((project::Ast::decls_only(d), vec![]))
         };
-        let (mut project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &decode);
-        if let Some(lowers) = &c.lowers {
+        let (mut project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &with);
+        if !given
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || parts.modules.len() != project.modules.len()
+        {
+            return Err("its modules are not the project's");
+        }
+        if let Some(lowers) = &self.lowers {
             let mask = project
                 .modules
                 .iter()
@@ -184,15 +171,10 @@ impl Program {
                 .collect();
             project.lowers = Some(mask);
         }
-        // The types lowering takes: the prom checker's, read from what it
-        // gave when the executable was built, when a flow is first lowered.
-        if let Some(typing) = crate::cache::value_codec::decode(&c.typing) {
-            project.shapes.type_with(crate::prom_types::carried);
-            project.shapes.give_typing(typing);
-        }
+        crate::runtime::carry_program(&project, parts.typed, parts.dynamic)?;
         let module = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
         let mut calls = Calls::new();
-        for ((file, flow), callees) in &c.calls {
+        for ((file, flow), callees) in &self.calls {
             let Some(m) = module(file) else { continue };
             let callees = callees
                 .iter()
@@ -200,7 +182,7 @@ impl Program {
                 .collect();
             calls.insert((m, flow.clone()), callees);
         }
-        (project, calls)
+        Ok((project, calls))
     }
 }
 
@@ -243,7 +225,7 @@ pub unsafe extern "C" fn prom_rt_main(
                 .into_owned()
         })
         .collect();
-    let program = unsafe { std::slice::from_raw_parts(program, len as usize) };
+    let program: &'static [u8] = unsafe { std::slice::from_raw_parts(program, len as usize) };
     let flows = unsafe { std::slice::from_raw_parts(flows, n as usize) };
     let table: Vec<(u128, *const u8)> = flows
         .iter()
@@ -267,7 +249,7 @@ pub unsafe extern "C" fn prom_rt_main(
 
 /// An executable made by `prom build`: runs its flow with `args` (the
 /// process's, the first naming the executable) as `prom run` does.
-fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCode {
+fn main(args: &[String], program: &'static [u8], table: &[(u128, *const u8)]) -> ExitCode {
     let name = args
         .first()
         .map(|a| {
@@ -310,7 +292,13 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
     // `--no-cache` means nothing here: there is nothing to cache.
     args.retain(|a| a != "--no-cache");
     let flow = program.flow.clone();
-    let (project, calls) = program.project();
+    let (project, calls) = match program.project() {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{name}: the program in this executable cannot be read: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
     let code = super::run_flow(&name, &args, Some((project, flow, calls)));
     super::print_native_stats();
     code

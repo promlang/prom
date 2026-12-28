@@ -37,6 +37,7 @@ pub(crate) mod keep;
 mod lift;
 mod lower;
 mod lower_decls;
+pub(crate) mod lowered;
 pub(crate) use lower::R_NEVER;
 pub(crate) use lower::walk_stmts;
 pub use lower_decls::type_name;
@@ -855,6 +856,10 @@ pub struct AskInfo {
     /// The shape of the answer, as the AI is told it and as the answer is
     /// read ([`Runtime::schema`] of the type written after `as`).
     pub answer: crate::value::Schema,
+    /// The type written after `as`, which [`AskInfo::answer`] is made of:
+    /// what the lowered program's bytes keep of the answer, its shape made
+    /// again from it when they are read (spec/tir-codec.md §4.9).
+    pub answer_ty: crate::decls::TypeName,
     /// The model named with `using`.
     pub using: Option<String>,
     /// The documents given with `with`, in order.
@@ -2652,20 +2657,50 @@ impl<'p> Runtime<'p, '_> {
         layouts: &Layouts,
         roots: &[(usize, usize)],
     ) -> (Vec<Tir>, Signatures) {
+        let mut tirs = self.tir_dynamic_each(layouts, roots);
+        for t in &mut tirs {
+            own::drop_unread_consts(t);
+            exact::exact(t);
+        }
+        let sigs = self.tir_own_all(&mut tirs, layouts);
+        (tirs, sigs)
+    }
+
+    /// The flows `roots` and every flow they run, in turn, each lowered on
+    /// its own with every value `dyn` (on threads, as `tir_each` does),
+    /// ownership not explicit: the part of [`Runtime::tir_dynamic_from`]
+    /// that reads the tree. A project that carries its lowered program
+    /// (an executable made by `prom build`, spec/typed.md §6.79) has each
+    /// flow so lowered when it was built: they are taken from there, in
+    /// the same order.
+    pub(crate) fn tir_dynamic_each(&self, layouts: &Layouts, roots: &[(usize, usize)]) -> Vec<Tir> {
         let mut seen: std::collections::HashSet<(usize, usize)> = roots.iter().copied().collect();
         let mut next = roots.to_vec();
         let mut tirs = vec![];
         let (p, ai) = (self.p, self.ai);
         let shared = SharedLayouts(layouts);
+        #[cfg(not(target_arch = "wasm32"))]
+        let carried = self.carried_dynamic();
+        #[cfg(target_arch = "wasm32")]
+        let carried: Option<&std::collections::HashMap<(usize, usize), Tir>> = None;
         // The flows found in turn, each lowered on its own (on threads, as
         // `tir_each` does), then the flows they run.
         while !next.is_empty() {
             let mut made: Vec<Option<Tir>> = next.iter().map(|_| None).collect();
-            par_each(&mut made, |k, out| {
-                let rt = Runtime::new(p, ai);
-                let (m, d) = next[k];
-                *out = Some(rt.tir_lowered(m, d, shared.get(), true));
-            });
+            match carried {
+                Some(c) => {
+                    for (out, at) in made.iter_mut().zip(&next) {
+                        *out = Some(c.get(at).cloned().unwrap_or_else(|| {
+                            panic!("flow {at:?}, lowered with every value `dyn`, is carried")
+                        }));
+                    }
+                }
+                None => par_each(&mut made, |k, out| {
+                    let rt = Runtime::new(p, ai);
+                    let (m, d) = next[k];
+                    *out = Some(rt.tir_lowered(m, d, shared.get(), true));
+                }),
+            }
             next.clear();
             for t in made.into_iter().map(|t| t.expect("lowered")) {
                 for c in &t.calls {
@@ -2676,12 +2711,7 @@ impl<'p> Runtime<'p, '_> {
                 tirs.push(t);
             }
         }
-        for t in &mut tirs {
-            own::drop_unread_consts(t);
-            exact::exact(t);
-        }
-        let sigs = self.tir_own_all(&mut tirs, layouts);
-        (tirs, sigs)
+        tirs
     }
 
     /// Each flow of the project lowered on its own ([`Runtime::tir_lowered`]).

@@ -1361,10 +1361,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 path: self.rt.document_path(self.m, &name_parts(q)),
             })
             .collect();
+        let answer_ty = type_name(&a.answer);
         self.asks.push(AskInfo {
             name: a.name.name.clone(),
             prompt: a.prompt.clone(),
-            answer: self.rt.schema(self.m, &type_name(&a.answer)),
+            answer: self.rt.schema(self.m, &answer_ty),
+            answer_ty,
             using: a.using.as_ref().map(|u| u.name.clone()),
             with,
             fallback: has_fallback(&a.name.name, rest),

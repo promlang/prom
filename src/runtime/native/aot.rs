@@ -7,11 +7,11 @@
 //!   holds no relocation;
 //! - `prom_flows`: a table of each flow's fingerprint
 //!   (`tvm::tnative::fingerprint`), the address of its code and where the
-//!   flow starts in it, by which the program finds the code of a flow once
-//!   it has lowered it again;
+//!   flow starts in it, by which the program finds the code of each flow
+//!   of the lowered program it carries;
 //! - `prom_program`: the program itself (the files of the project, the
-//!   flow to run, what the front end made of it), which the runtime loads
-//!   and lowers as `prom run` does, so the flows the native engine does
+//!   flow to run, the project lowered, spec/tir-codec.md), which the
+//!   runtime runs without lowering it, so the flows the native engine does
 //!   not compile run on the typed virtual machine;
 //! - `main`, which calls the runtime's entry point, `prom_rt_main`, with
 //!   all that and with the address of `prom_rt_abi_<build>`: a symbol only

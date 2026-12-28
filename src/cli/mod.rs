@@ -398,8 +398,9 @@ pub(crate) enum Lowers {
     /// `--estimate`: nothing runs.
     Never,
     /// `prom build`: always, even when the typed program is in the
-    /// project's cache, because the executable carries the types
-    /// (spec/typed.md §6.58).
+    /// project's cache, because the executable carries every flow lowered
+    /// with every value `dyn` too, which only lowering makes (spec/typed.md
+    /// §6.79).
     Carried,
 }
 

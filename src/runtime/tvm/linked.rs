@@ -713,6 +713,8 @@ fn empty_program() -> Program {
         crossings: Default::default(),
         dynamic: false,
         dyn_parts: OnceLock::new(),
+        carried: false,
+        signed: None,
     }
 }
 
@@ -943,6 +945,8 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
             crossings: Default::default(),
             dynamic: false,
             dyn_parts: OnceLock::new(),
+            carried: false,
+            signed: None,
         },
         schemas: shaped,
         #[cfg(prom_native)]

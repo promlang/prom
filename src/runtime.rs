@@ -37,6 +37,38 @@ pub use tvm::count_blocks;
 pub use tvm::every_flow_dyn;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::kept_program_there;
+
+/// Runs `p` on the lowered program `typed` and `dynamic` carry, whose
+/// declarations its modules have ([`Runtime::carry_program`]): an
+/// executable made by `prom build` (spec/typed.md §6.79).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn carry_program(
+    p: &Project,
+    typed: &'static [u8],
+    dynamic: &'static [u8],
+) -> Result<(), &'static str> {
+    struct NoAi;
+    impl Ai for NoAi {
+        fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
+            Err(Halt::NeedsAi("no AI while the program is read".into()))
+        }
+    }
+    Runtime::new(p, &NoAi).carry_program(typed, dynamic)
+}
+
+/// The lowered program of `p` (spec/tir-codec.md), each module named by
+/// the file `rel` gives for it ([`Runtime::lowered_program`]): what `prom
+/// build` puts in the executable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lowered_program(p: &Project, rel: &dyn Fn(usize) -> String) -> Option<Vec<u8>> {
+    struct NoAi;
+    impl Ai for NoAi {
+        fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
+            Err(Halt::NeedsAi("no AI while the program is lowered".into()))
+        }
+    }
+    Runtime::new(p, &NoAi).lowered_program(rel)
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::linked::{
     Built as LinkedBuilt, Linking, build as build_linked, pad_for as pad_linked,
@@ -207,6 +239,10 @@ pub struct Shapes {
     /// The program of this project linked into prom, when it is (the
     /// selfhost programs', [`Shapes::link`], spec/typed.md §6.50).
     linked: std::sync::OnceLock<Linked>,
+    /// The lowered program the project carries, when it does (an
+    /// executable made by `prom build`, [`Runtime::carry_program`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    carried: std::sync::OnceLock<tvm::Carried>,
 }
 
 /// A project's program linked into prom (spec/typed.md §6.50; in the
@@ -327,16 +363,6 @@ impl Shapes {
     /// §6.56).
     pub(crate) fn give_typing(&self, typing: Value) {
         *self.typing.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
-    }
-
-    /// A copy of what [`Shapes::give_typing`] kept, left there: what `prom
-    /// build` carries into the executable (spec/typed.md §6.58).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn typing_now(&self) -> Option<Value> {
-        self.typing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     /// Takes what [`Shapes::give_typing`] kept.

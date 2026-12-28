@@ -3,11 +3,11 @@
 //! §10, spec/ir.md §9).
 //!
 //! The project is read and checked by the front end written in prom, and
-//! the flows compiled are those of its parser's trees. The executable
-//! carries the project's files and what the front end made of them (its
-//! trees, the flows each flow runs and the types, spec/typed.md §6.58), so
-//! it reads and checks nothing at start, and each flow finds its compiled
-//! code by the fingerprint of its typed IR.
+//! lowered. The executable carries the project's files, the flows each
+//! flow runs (spec/typed.md §6.58) and the project lowered (each module's
+//! declarations, the typed IR of every flow and its types, spec/tir-codec.md,
+//! §6.79), so it reads, checks and lowers nothing at start, and each flow
+//! finds its compiled code by the fingerprint of its typed IR.
 //!
 //! The flows of the project are compiled ahead of time, from their typed IR
 //! (spec/typed.md §6.2.1), to an object file
@@ -16,7 +16,7 @@
 //! the prom runtime, `libprom_rt.a` (the `rt/` crate), found next to the
 //! `prom` executable or at `PROM_RT_LIB`.
 
-use super::built::{Checked, Program};
+use super::built::{FlowName, Program};
 use super::{Calls, paint};
 use crate::decls::Decl;
 use crate::project::Project;
@@ -116,14 +116,14 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
-    // What the front end written in prom made of the project, carried so
-    // that the executable reads and checks nothing at start (spec/typed.md
-    // §6.58); taken before the flows are lowered, which reads it.
-    let Some(checked) = checked(&project, &calls) else {
-        eprintln!("prom build: the front end written in prom gave no types to carry");
+    // The project lowered, carried so that the executable reads, checks
+    // and lowers nothing at start (spec/typed.md §6.58, §6.79).
+    let rel = |m: usize| rel_path(&project, &project.modules[m].path);
+    let Some(lowered) = crate::runtime::lowered_program(&project, &rel) else {
+        eprintln!("prom build: the lowered program cannot be written");
         return ExitCode::FAILURE;
     };
-    let program = program(&project, m, &flow, checked);
+    let program = program(&project, m, &flow, &calls, &lowered);
     let object = match crate::runtime::native_object(&project, &program.encode()) {
         Ok(o) => o,
         Err(e) => {
@@ -238,8 +238,15 @@ fn pick_flow(project: &Project, name: Option<&str>) -> Result<(usize, String), S
 }
 
 /// The program an executable carries: the files of the project (its
-/// `prom.toml`, modules and documents) and the flow.
-fn program(project: &Project, m: usize, flow: &str, checked: Checked) -> Program {
+/// `prom.toml`, modules and documents), the flow, the flows each flow runs
+/// (`--estimate`), the modules a run lowers and the project lowered.
+fn program<'l>(
+    project: &Project,
+    m: usize,
+    flow: &str,
+    calls: &Calls,
+    lowered: &'l [u8],
+) -> Program<'l> {
     let rel = |p: &Path| rel_path(project, p);
     let mut files = vec![];
     if project.has_config {
@@ -262,12 +269,32 @@ fn program(project: &Project, m: usize, flow: &str, checked: Checked) -> Program
             files.push((k.rel.clone(), text));
         }
     }
+    let module = |m: usize| project.modules[m].rel.clone();
+    let mut calls: Vec<(FlowName, Vec<FlowName>)> = calls
+        .iter()
+        .map(|((m, f), callees)| {
+            let callees = callees
+                .iter()
+                .map(|(m, f)| (module(*m), f.clone()))
+                .collect();
+            ((module(*m), f.clone()), callees)
+        })
+        .collect();
+    calls.sort();
+    let lowers = project.lowers.as_ref().map(|l| {
+        (0..project.modules.len())
+            .filter(|&m| l[m])
+            .map(module)
+            .collect()
+    });
     Program {
         build: env!("PROM_NATIVE_BUILD").to_string(),
         entry: rel(&project.modules[m].path),
         flow: flow.to_string(),
         files,
-        checked,
+        calls,
+        lowers,
+        lowered,
     }
 }
 
@@ -280,46 +307,6 @@ fn rel_path(project: &Project, p: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-/// What the front end written in prom made of `project` (its trees, the
-/// flows each flow runs, the types lowering takes), as the executable
-/// carries it: `None` when the prom checker gave no types (never, for a
-/// project without errors read by it).
-///
-/// The trees are what the executable lowers its flows from when it
-/// starts: the one use of the tree left outside lowering (PROM-156 step
-/// 4, spec/typed.md §6.78), until the executable carries its lowered
-/// program instead (the lowered TIR's codec, step 6).
-fn checked(project: &Project, calls: &Calls) -> Option<Checked> {
-    let typing = project.shapes.typing_now()?;
-    let typing = crate::cache::value_codec::encode(&typing)?;
-    let mut trees = vec![];
-    for module in &project.modules {
-        let tree = crate::cache::ast_codec::encode(module.file, &module.ast, &[])?;
-        trees.push((rel_path(project, &module.path), tree));
-    }
-    let rel = |m: usize| project.modules[m].rel.clone();
-    let mut calls: Vec<_> = calls
-        .iter()
-        .map(|((m, f), callees)| {
-            let callees = callees.iter().map(|(m, f)| (rel(*m), f.clone())).collect();
-            ((rel(*m), f.clone()), callees)
-        })
-        .collect();
-    calls.sort();
-    let lowers = project.lowers.as_ref().map(|l| {
-        (0..project.modules.len())
-            .filter(|&m| l[m])
-            .map(rel)
-            .collect()
-    });
-    Some(Checked {
-        trees,
-        calls,
-        typing,
-        lowers,
-    })
 }
 
 /// `libprom_rt.a`: at `PROM_RT_LIB`, else next to the `prom` executable

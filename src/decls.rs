@@ -10,8 +10,13 @@
 //! module and its place (`decl`), as the checker's types
 //! ([`crate::types::Type::Record`]) and the typed IR ([`crate::runtime::tir::Tir`])
 //! know it. Made by lowering (`runtime::tir::lower_decls`) the first time
-//! something reads them ([`crate::project::Module::decls`]); nothing that
+//! something reads them ([`crate::project::Module::decls`]), or read from
+//! bytes ([`codec`], spec/tir-codec.md §5) where a project runs a program
+//! lowered already, without a tree (an executable made by `prom build`, the
+//! selfhost programs linked into prom, spec/typed.md §6.79); nothing that
 //! runs a flow, picks one or runs a test reads the tree.
+
+pub mod codec;
 
 /// The declarations of one module, in the order the file declares them.
 #[derive(Default)]
@@ -30,7 +35,7 @@ pub enum Decl {
 
 /// A type as written, its names as dotted parts: `text`, `billing.reply`,
 /// `yes/no`, `list of X`, `one of a, b`, `table of X`.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TypeName {
     Named(Vec<String>),
     YesNo,

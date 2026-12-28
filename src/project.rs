@@ -78,14 +78,21 @@ impl Module {
     }
 }
 
-/// The tree of a module: made when the project is, or, for the selfhost
-/// programs' declarations linked into prom, decoded the first time
-/// something reads it (spec/typed.md §6.52). Reads as the [`File`].
+/// The tree of a module: made when the project is, or decoded the first
+/// time something reads it (spec/typed.md §6.52). Reads as the [`File`].
+/// And its declarations ([`Module::decls`]): lowered from the tree, or
+/// given without one, for a module whose project runs a program lowered
+/// already (the selfhost programs' declarations linked into prom, an
+/// executable made by `prom build`, spec/typed.md §6.79): such a module
+/// has no tree, and reading one is a mistake that stops the process.
 pub struct Ast {
     tree: std::sync::OnceLock<Arc<File>>,
     make: Option<Box<dyn Fn() -> File + Send + Sync>>,
-    /// The declarations lowered from the tree ([`Module::decls`]).
+    /// The declarations ([`Module::decls`]).
     decls: std::sync::OnceLock<crate::decls::ModuleDecls>,
+    /// How they are made without a tree, when they are not lowered from
+    /// it.
+    make_decls: Option<Box<dyn Fn() -> crate::decls::ModuleDecls + Send + Sync>>,
 }
 
 impl Ast {
@@ -95,21 +102,46 @@ impl Ast {
             tree: std::sync::OnceLock::new(),
             make: Some(Box::new(make)),
             decls: std::sync::OnceLock::new(),
+            make_decls: None,
         }
     }
 
-    /// The declarations lowered from the tree, lowered now if they were
-    /// not (the tree made now too, if it was not).
+    /// No tree: only the declarations `make` gives, made the first time
+    /// they are read.
+    pub fn lazy_decls(make: impl Fn() -> crate::decls::ModuleDecls + Send + Sync + 'static) -> Ast {
+        Ast {
+            tree: std::sync::OnceLock::new(),
+            make: None,
+            decls: std::sync::OnceLock::new(),
+            make_decls: Some(Box::new(make)),
+        }
+    }
+
+    /// No tree: only the declarations `decls`.
+    pub fn decls_only(decls: crate::decls::ModuleDecls) -> Ast {
+        Ast {
+            tree: std::sync::OnceLock::new(),
+            make: None,
+            decls: std::sync::OnceLock::from(decls),
+            make_decls: None,
+        }
+    }
+
+    /// The declarations: given, or lowered from the tree the first time
+    /// they are read.
+    #[inline]
     pub fn decls(&self) -> &crate::decls::ModuleDecls {
-        self.decls
-            .get_or_init(|| crate::runtime::tir::lower_decls(self.arc()))
+        self.decls.get_or_init(|| match &self.make_decls {
+            Some(make) => make(),
+            None => crate::runtime::tir::lower_decls(self.arc()),
+        })
     }
 
     /// The tree, made now if it was not.
     pub fn arc(&self) -> &Arc<File> {
-        self.tree.get_or_init(|| {
-            let make = self.make.as_ref().expect("a tree made or to make");
-            Arc::new(make())
+        self.tree.get_or_init(|| match &self.make {
+            Some(make) => Arc::new(make()),
+            None => panic!("a module given its declarations without a tree has no tree to read"),
         })
     }
 }
@@ -120,6 +152,7 @@ impl From<Arc<File>> for Ast {
             tree: std::sync::OnceLock::from(tree),
             make: None,
             decls: std::sync::OnceLock::new(),
+            make_decls: None,
         }
     }
 }

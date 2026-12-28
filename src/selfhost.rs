@@ -289,14 +289,14 @@ fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
     cache::value_codec::decode(r.bytes(n)?)
 }
 
-/// The parts of [`IMAGE`] ([`linking::build`] writes them): the trees of
-/// the selfhost programs' declarations without the bodies of their flows,
-/// whether every flow runs typed, the typed program and what its machine
-/// code needs (empty without it).
+/// The parts of [`IMAGE`] ([`linking::build`] writes them): the selfhost
+/// programs' declarations, whether every flow runs typed, the typed program
+/// and what its machine code needs (empty without it).
 struct Image {
-    /// For each file of [`sources`], in turn: the bytes of its tree
-    /// (`ast_codec`), empty for a file that is not a `.prom` one.
-    skeleton: Vec<&'static [u8]>,
+    /// For each file of [`sources`], in turn: the bytes of its declarations
+    /// (`decls::codec`, spec/typed.md §6.79), empty for a file that is not
+    /// a `.prom` one.
+    decls: Vec<&'static [u8]>,
     /// For each file of [`sources`], in turn: its flows and records by
     /// name ([`linking::names`]), so that a run finds the declaration it
     /// starts with without decoding the file's tree (spec/typed.md §6.53).
@@ -307,8 +307,9 @@ struct Image {
     native: &'static [u8],
 }
 
-/// The version of [`IMAGE`]'s layout.
-const IMAGE_FORMAT: u64 = 6;
+/// The version of [`IMAGE`]'s layout: 7 has each file's declarations
+/// rather than a tree of them (spec/typed.md §6.79).
+const IMAGE_FORMAT: u64 = 7;
 
 /// [`IMAGE`] read, for the files of [`sources`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -327,10 +328,10 @@ fn image_of(files: usize) -> Option<Image> {
         let n = r.len()?;
         r.bytes(n)
     };
-    let mut skeleton = Vec::with_capacity(files);
+    let mut decls = Vec::with_capacity(files);
     let mut names = Vec::with_capacity(files);
     for _ in 0..files {
-        skeleton.push(part()?);
+        decls.push(part()?);
         names.push(part()?);
     }
     // The padding that puts the program at a multiple of 8.
@@ -339,7 +340,7 @@ fn image_of(files: usize) -> Option<Image> {
     let native = part()?;
     let all_typed = r.bool()?;
     r.at_end().then_some(Image {
-        skeleton,
+        decls,
         names,
         all_typed,
         program,
@@ -499,9 +500,10 @@ fn load_selfhost() -> Selfhost {
             // Each file's declarations decoded when first read: a check
             // reads none, finding the flow it runs and the records it
             // gives by name in the image ([`Selfhost::decl_of`],
-            // spec/typed.md §6.53). The declarations of the selfhost
-            // sources have no syntax errors (tested), so none are left
-            // unsaid; bytes that are not whole (never) stop the process.
+            // spec/typed.md §6.53). The project has no tree (§6.79): the
+            // declarations of the selfhost sources have no syntax errors
+            // (tested), so none are left unsaid; bytes that are not whole
+            // (never) stop the process.
             let cf = config();
             // The files with the text of `prom.toml` alone: each `.prom`
             // file's is unpacked the first time it is asked for (to show a
@@ -518,13 +520,17 @@ fn load_selfhost() -> Selfhost {
             );
             let (mut p, problems) = project::from_memory_trees(
                 files,
-                &|path, id| {
+                &|path, _| {
                     let at = PATHS.iter().position(|p| *p == path)?;
-                    let (bytes, path) = (*i.skeleton.get(at)?, PATHS[at]);
+                    let (bytes, path) = (*i.decls.get(at)?, PATHS[at]);
                     Some((
-                        project::Ast::lazy(move || match cache::decode_part(id, bytes) {
-                            Some((tree, _)) => tree,
-                            None => panic!("the trees linked into prom are whole ({path})"),
+                        project::Ast::lazy_decls(move || {
+                            match crate::decls::codec::decode(bytes) {
+                                Some(decls) => decls,
+                                None => {
+                                    panic!("the declarations linked into prom are whole ({path})")
+                                }
+                            }
                         }),
                         vec![],
                     ))
@@ -644,13 +650,13 @@ fn load_selfhost() -> Selfhost {
         .map(|(_, t)| project::config_of(t));
     let (p, problems) = project::from_memory_trees(
         files,
-        &|path, id| {
+        &|path, _| {
             let at = files.iter().position(|(p, _)| *p == path)?;
-            let bytes = *i.skeleton.get(at)?;
+            let bytes = *i.decls.get(at)?;
             Some((
-                project::Ast::lazy(move || match cache::decode_part(id, bytes) {
-                    Some((tree, _)) => tree,
-                    None => panic!("the trees linked into the playground are whole"),
+                project::Ast::lazy_decls(move || match crate::decls::codec::decode(bytes) {
+                    Some(decls) => decls,
+                    None => panic!("the declarations linked into the playground are whole"),
                 }),
                 vec![],
             ))
@@ -3226,18 +3232,17 @@ pub mod linking {
         r.at_end().then_some(files)
     }
 
-    /// The tree of a file as the typed engines need it when they run the
-    /// program linked into prom (`ast_codec`): the flows' names and the
-    /// names of their inputs, the records and choices without what their
-    /// fields and options are for. What the program says instead (the
-    /// flows' bodies and types) is left out. Empty if it cannot be kept
-    /// (never), and the file is then read when prom runs.
+    /// The declarations of a file as the typed engines need them when
+    /// they run the program linked into prom (`decls::codec`, spec/typed.md
+    /// §6.79): lowered from a copy of its tree with the flows' names and
+    /// the names of their inputs, the records and choices without what
+    /// their fields and options are for. What the program says instead
+    /// (the flows' bodies and types) is left out. Empty if they cannot be
+    /// kept (never), and the file is then read when prom runs.
     ///
-    /// At run time this tree is decoded only to lower the module's
-    /// declarations from it ([`crate::project::Module::decls`]), which is
-    /// all that reads it (spec/typed.md §6.78); the declarations
-    /// themselves go into the image with the lowered TIR's codec
-    /// (PROM-156 step 6).
+    /// At run time they are decoded the first time the module's
+    /// declarations are read ([`crate::project::Module::decls`]); the
+    /// project has no tree.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn declarations(file: FileId, tree: &File) -> Vec<u8> {
         // A copy of the tree, through its bytes.
@@ -3267,7 +3272,7 @@ pub mod linking {
                 _ => {}
             }
         }
-        cache::ast_codec::encode(file, &tree, &[]).unwrap_or_default()
+        crate::decls::codec::encode(&crate::runtime::tir::lower_decls(&tree))
     }
 
     /// The flows and records of `tree`, in the order of its declarations:
@@ -3516,8 +3521,8 @@ pub mod linking {
         }
         let mut w = cache::bytes::Writer::default();
         w.uint(IMAGE_FORMAT);
-        // The trees without the flows' bodies, when the program never
-        // needs them.
+        // The declarations, without what only the flows' bodies say, when
+        // the program never needs the bodies.
         for (at, (path, _)) in files.iter().enumerate() {
             let (tree, names) = match (all_typed && path.ends_with(".prom"))
                 .then(|| module_of(&whole, &files, at))
@@ -3599,15 +3604,12 @@ mod tests {
         let Some(i) = linked_image() else {
             return;
         };
-        for (at, bytes) in i.skeleton.iter().enumerate() {
+        for (at, bytes) in i.decls.iter().enumerate() {
             if bytes.is_empty() {
                 assert!(i.names[at].is_empty() || !i.all_typed);
                 continue;
             }
-            // The `at`th file of `SOURCES` has file id `at` in the selfhost
-            // project (`project::from_memory_trees` numbers them so).
-            let (tree, diags) = cache::decode_part(FileId(at as u32), bytes).expect("whole");
-            assert!(diags.is_empty(), "{}: {diags:?}", sources()[at].0);
+            let decls = crate::decls::codec::decode(bytes).expect("whole");
             let mut r = cache::bytes::Reader::new(i.names[at]);
             let mut named = vec![];
             for _ in 0..r.len().expect("a count") {
@@ -3619,16 +3621,14 @@ mod tests {
                 ));
             }
             assert!(r.at_end());
-            let want: Vec<(u8, usize, &str)> = tree
+            let want: Vec<(u8, usize, &str)> = decls
                 .decls
                 .iter()
                 .enumerate()
                 .filter_map(|(k, d)| match d {
-                    crate::ast::Decl::Flow(f) => {
-                        Some((DeclKind::Flow as u8, k, f.name.name.as_str()))
-                    }
-                    crate::ast::Decl::Record(r) => {
-                        Some((DeclKind::Record as u8, k, r.name.name.as_str()))
+                    crate::decls::Decl::Flow(f) => Some((DeclKind::Flow as u8, k, f.name.as_str())),
+                    crate::decls::Decl::Record(r) => {
+                        Some((DeclKind::Record as u8, k, r.name.as_str()))
                     }
                     _ => None,
                 })
@@ -3643,9 +3643,9 @@ mod tests {
             (sh.parser, DeclKind::Record, "file_read"),
         ] {
             let at = sh.decl_of(m, kind, name).expect("declared");
-            let same = match (&sh.project.modules[m].ast.decls[at], kind) {
-                (crate::ast::Decl::Flow(f), DeclKind::Flow) => f.name.name == name,
-                (crate::ast::Decl::Record(r), DeclKind::Record) => r.name.name == name,
+            let same = match (&sh.project.modules[m].decls().decls[at], kind) {
+                (crate::decls::Decl::Flow(f), DeclKind::Flow) => f.name == name,
+                (crate::decls::Decl::Record(r), DeclKind::Record) => r.name == name,
                 _ => false,
             };
             assert!(same, "{name}");

@@ -332,14 +332,14 @@ impl Types {
             Type::List(t) => format!("list of {}", self.show(*t, p)),
             Type::Table(t) => format!("table of {}", self.show(*t, p)),
             Type::Optional(t) => format!("{}, optional", self.show(*t, p)),
-            Type::Record { module, decl } => match &p.modules[*module].ast.decls[*decl] {
-                Decl::Record(r) => r.name.name.clone(),
+            Type::Record { module, decl } => match p.modules[*module].decls().decls.get(*decl) {
+                Some(crate::decls::Decl::Record(r)) => r.name.clone(),
                 _ => "?".into(),
             },
             Type::Choice {
                 decl: Some((m, d)), ..
-            } => match &p.modules[*m].ast.decls[*d] {
-                Decl::Choice(c) => c.name.name.clone(),
+            } => match p.modules[*m].decls().decls.get(*d) {
+                Some(crate::decls::Decl::Choice(c)) => c.name.clone(),
                 _ => "?".into(),
             },
             Type::Choice { options, .. } => format!("one of {}", options.join(", ")),

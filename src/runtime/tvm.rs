@@ -64,6 +64,8 @@ pub fn compile_in_background(on: bool) {
 }
 use ops::Op;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod carry_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod keep_tests;
 #[cfg(test)]
 mod tests;
@@ -685,6 +687,16 @@ pub(crate) struct Program {
     /// [`Flow`], whose size the calls of every typed flow pay for
     /// (measured, spec/typed.md §6.74).
     dyn_parts: std::sync::OnceLock<Box<[DynParts]>>,
+    /// Whether its flows were carried lowered by what runs the project (an
+    /// executable made by `prom build`, [`Runtime::carry_program`]): then
+    /// its type table is the one lowering takes, as for a program made in
+    /// this process, and the flows lowered with every value `dyn` share
+    /// its layouts.
+    carried: bool,
+    /// The signatures ownership gave its flows and which flows' types may
+    /// not hold, for a program made here or read from bytes: what writing
+    /// it as a lowered program needs besides it ([`Runtime::lowered_program`]).
+    signed: Option<Box<(super::tir::Signatures, Vec<bool>)>>,
 }
 
 /// What the `dyn` operations of a flow work out once
@@ -749,6 +761,10 @@ pub(crate) struct KeptProgram {
     sum: u64,
     #[cfg(not(target_arch = "wasm32"))]
     flows: Mutex<Option<KeptFlows>>,
+    /// Carried by what runs the project ([`Runtime::carry_program`]), not
+    /// read from its cache.
+    #[cfg(not(target_arch = "wasm32"))]
+    carried: bool,
 }
 
 /// The flows of a typed program kept between processes: the entry's bytes
@@ -760,6 +776,9 @@ pub(crate) struct KeptProgram {
 enum KeptFlows {
     Bytes(crate::cache::Payload, usize),
     Ahead(std::thread::JoinHandle<Option<super::tir::keep::FlowsAlone>>),
+    /// Read and checked against the project already: a lowered program's
+    /// ([`Runtime::carry_program`]).
+    Checked(super::tir::keep::Flows),
 }
 
 /// The type table of a typed program kept between processes and its
@@ -771,6 +790,28 @@ pub(crate) struct KeptRead {
     layouts: Arc<Layouts>,
     sum: u64,
     flows: KeptFlows,
+}
+
+/// A lowered program the project carries ([`Runtime::carry_program`]):
+/// the bytes of its typed program, which give lowering its types
+/// ([`carried_types`]), and of its flows lowered with every value `dyn`,
+/// read the first time one runs so ([`Runtime::carried_dynamic`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Carried {
+    typed: &'static [u8],
+    dynamic: &'static [u8],
+    read: std::sync::OnceLock<HashMap<(usize, usize), Tir>>,
+}
+
+/// The types lowering takes for a project that carries its lowered
+/// program ([`Shapes::type_with`]): the table the program names, read
+/// again (checked when it was given, [`Runtime::carry_program`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn carried_types(p: &Project) -> crate::types::Types {
+    let typed = p.shapes.carried.get().map_or(&[][..], |c| c.typed);
+    super::tir::keep::decode_types_alone(typed)
+        .expect("the type table carried was read when it was given")
+        .0
 }
 
 /// The typed program kept under `root` with `key`, read: its entry whole
@@ -891,7 +932,7 @@ impl KeptAhead {
 /// The flows of a typed program kept between processes, read and checked
 /// ([`Runtime::kept_flows`]): the TIR of each, which ones' types may not
 /// hold, and how each runs ([`modes`]).
-type KeptTirs = (Vec<Tir>, Vec<bool>, Vec<Mode>);
+type KeptTirs = (Vec<Tir>, Vec<bool>, Vec<Mode>, super::tir::Signatures);
 
 /// What writing a typed program made in this process needs besides it: the
 /// signatures ownership gave its flows, and which flows' types may not hold.
@@ -1787,6 +1828,7 @@ impl<'p> Runtime<'p, '_> {
                 layouts: r.layouts,
                 sum: r.sum,
                 flows: Mutex::new(Some(r.flows)),
+                carried: false,
             });
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
@@ -1824,6 +1866,7 @@ impl<'p> Runtime<'p, '_> {
                 .ok()
                 .flatten()
                 .and_then(|f| keep::flows_of_project(self, &k.types, &k.layouts, f)),
+            KeptFlows::Checked(f) => Some(f),
         };
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
@@ -1836,12 +1879,119 @@ impl<'p> Runtime<'p, '_> {
                 started.elapsed().as_micros()
             );
         }
-        flows.map(|f| (f.tirs, f.unsound, f.modes))
+        flows.map(|f| (f.tirs, f.unsound, f.modes, f.sigs))
     }
 
     #[cfg(target_arch = "wasm32")]
     fn kept_flows(&self, _: &KeptProgram) -> Option<KeptTirs> {
         None
+    }
+
+    /// Runs the project on the lowered program `typed` and `dynamic`
+    /// carry (the parts of a lowered program, `tir::lowered`, whose
+    /// declarations the project's modules have): what an executable made
+    /// by `prom build` runs (spec/typed.md §6.79). Its type table, the TIR
+    /// of every flow and their signatures are read and verified now, and
+    /// checked against the project's declarations, as a program kept
+    /// between processes is (`tir::keep`); the flows lowered with every
+    /// value `dyn` are read when one first runs so
+    /// ([`Runtime::tir_dynamic_from`]). The project is never lowered: its
+    /// modules need no tree. Why not, when the bytes are not such a
+    /// program for this project. Set before the first run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn carry_program(
+        &self,
+        typed: &'static [u8],
+        dynamic: &'static [u8],
+    ) -> Result<(), &'static str> {
+        use super::tir::keep;
+        let (types, closed, at) =
+            keep::decode_types_alone(typed).ok_or("its type table cannot be read")?;
+        if !keep::types_declared(self.p, &types) {
+            return Err("its types are not those the project declares");
+        }
+        let layouts = Arc::new(Layouts::with_closed(&types, &closed));
+        let flows = keep::decode_flows(self, &types, &layouts, &typed[at..])
+            .ok_or("its flows are not sound, or not the project's")?;
+        let carried = Carried {
+            typed,
+            dynamic,
+            read: std::sync::OnceLock::new(),
+        };
+        if self.p.shapes.carried.set(carried).is_err() {
+            return Err("the project carries a lowered program already");
+        }
+        // Lowering's types, for the flows lowered with every value `dyn`,
+        // are the table the program names.
+        self.p.shapes.type_with(carried_types);
+        let kept = KeptProgram {
+            types: Arc::new(types),
+            layouts,
+            sum: crate::cache::bytes::sum(typed),
+            flows: Mutex::new(Some(KeptFlows::Checked(flows))),
+            carried: true,
+        };
+        self.p
+            .shapes
+            .kept
+            .set(Some(kept))
+            .map_err(|_| "the project's typed program was read already")
+    }
+
+    /// The flows lowered with every value `dyn` that the project's lowered
+    /// program carries ([`Runtime::carry_program`]), by module and
+    /// declaration, read the first time; `None` when it carries none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn carried_dynamic(&self) -> Option<&'p HashMap<(usize, usize), Tir>> {
+        let c = self.p.shapes.carried.get()?;
+        Some(c.read.get_or_init(|| {
+            let types = self.checked_types();
+            let read = super::tir::lowered::read_dynamic(types.len(), c.dynamic)
+                .expect("the flows lowered with every value `dyn` carried are whole");
+            read.into_iter()
+                .map(|(mut t, shaped)| {
+                    super::tir::keep::shapes_of_project(self, types, &mut t, &shaped).expect(
+                        "the flows lowered with every value `dyn` carried are the project's",
+                    );
+                    ((t.module, t.decl), t)
+                })
+                .collect()
+        }))
+    }
+
+    /// The lowered program of the project (`tir::lowered`, spec/tir-codec.md),
+    /// for `prom build`: its declarations, its typed program as it runs
+    /// here ([`Runtime::typed_program`]), and every flow of it lowered with
+    /// every value `dyn` with its layouts, before ownership. `None` when
+    /// the program is linked into prom, a constant cannot be written, or
+    /// `rel` gives no file for a module.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lowered_program(&self, rel: &dyn Fn(usize) -> String) -> Option<Vec<u8>> {
+        use super::tir::{keep, lowered};
+        let prog = self.typed_program();
+        let (sigs, unsound) = prog.signed.as_deref()?;
+        let flows: Vec<(&Tir, bool)> = prog
+            .flows
+            .iter()
+            .zip(unsound)
+            .map(|(f, &u)| (&*f.tir, u))
+            .collect();
+        let typed = keep::encode(prog.types(self), prog.layouts.closed(), &flows, sigs)?;
+        let roots: Vec<(usize, usize)> = prog
+            .flows
+            .iter()
+            .map(|f| (f.tir.module, f.tir.decl))
+            .collect();
+        let dynamic = lowered::encode_dynamic(&self.tir_dynamic_each(&prog.layouts, &roots))?;
+        let modules: Vec<(String, Vec<u8>)> = (0..self.p.modules.len())
+            .map(|m| {
+                (
+                    rel(m),
+                    crate::decls::codec::encode(self.p.modules[m].decls()),
+                )
+            })
+            .collect();
+        Some(lowered::encode(&modules, &typed, &dynamic))
     }
 
     /// Writes the typed program where the project keeps it between
@@ -2072,15 +2222,22 @@ impl<'p> Runtime<'p, '_> {
         let kept = self.kept_program();
         let flows = kept.and_then(|k| self.kept_flows(k));
         lap("kept");
-        let (types, layouts, tirs, unsound, modes, from_kept) = match (kept, flows) {
-            (Some(k), Some((tirs, unsound, modes))) => (
+        let (types, layouts, tirs, unsound, modes, from_kept, sigs) = match (kept, flows) {
+            (Some(k), Some((tirs, unsound, modes, sigs))) => (
                 &*k.types,
                 k.layouts.clone(),
                 tirs,
                 unsound,
                 Some(modes),
                 true,
+                sigs,
             ),
+            // A lowered program carried is checked when it is given
+            // (`Runtime::carry_program`): its flows are always there.
+            #[cfg(not(target_arch = "wasm32"))]
+            (Some(k), None) if k.carried => {
+                panic!("the lowered program carried was checked when it was given")
+            }
             _ => {
                 let types = self.checked_types();
                 lap("types");
@@ -2095,12 +2252,12 @@ impl<'p> Runtime<'p, '_> {
                         .to_keep
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some(ToKeep {
-                        sigs,
+                        sigs: sigs.clone(),
                         unsound: unsound.clone(),
                     });
                 }
                 lap("tir");
-                (types, layouts, tirs, unsound, None, false)
+                (types, layouts, tirs, unsound, None, false, sigs)
             }
         };
         // Debugging aids (spec/ir.md §7): the typed IR and the checker's
@@ -2124,6 +2281,11 @@ impl<'p> Runtime<'p, '_> {
         let mut prog = self.program_of(types, layouts, tirs, &unsound, modes);
         prog.kept = from_kept;
         prog.kept_sum = kept.filter(|_| from_kept).map(|k| k.sum);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            prog.carried = kept.is_some_and(|k| from_kept && k.carried);
+        }
+        prog.signed = Some(Box::new((sigs, unsound)));
         lap("code");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2272,6 +2434,8 @@ impl<'p> Runtime<'p, '_> {
             crossings: Default::default(),
             dynamic: false,
             dyn_parts: std::sync::OnceLock::new(),
+            carried: false,
+            signed: None,
         }
     }
 
@@ -2312,7 +2476,7 @@ impl<'p> Runtime<'p, '_> {
             let started = std::time::Instant::now();
             let types = self.checked_types();
             let layouts = match self.p.shapes.typed.get() {
-                Some(t) if t.linked.is_none() && !t.kept => t.layouts.clone(),
+                Some(t) if t.linked.is_none() && (!t.kept || t.carried) => t.layouts.clone(),
                 _ => Arc::new(Layouts::new(types)),
             };
             let roots: Vec<(usize, usize)> = match (typed, shared) {

@@ -32,7 +32,9 @@ use std::collections::HashMap;
 /// The version of the format; another one is a miss. (The key of an entry
 /// names the build of prom too: a prom whose TIR changes never reads one
 /// written by another.)
-const FORMAT: u64 = 5;
+///
+/// spec/tir-codec.md is the layout, byte for byte.
+pub(crate) const FORMAT: u64 = 6;
 /// The tag of [`Inst::Lift`] (format 2).
 const LIFT: u8 = 39;
 /// The tag of [`Inst::Deep`] (format 2; with how many levels more since
@@ -41,6 +43,8 @@ const DEEP: u8 = 40;
 /// The tag of [`Inst::Reserve`] (format 4, which has [`IntOp::Step`] too).
 const RESERVE: u8 = 41;
 // Format 5: the record types closed (spec/typed.md §6.35), after the table.
+// Format 6: the questions of a flow, and whether its ownership is explicit,
+// after its TIR (spec/typed.md §6.79): a program that asks is kept too.
 
 /// The flows of a typed program read back ([`decode_flows`]): the TIR of
 /// each flow in the order the project declares them, which flows' types may
@@ -50,16 +54,17 @@ pub(crate) struct Flows {
     pub unsound: Vec<bool>,
     /// How each runs ([`super::super::tvm::modes`]).
     pub modes: Vec<super::super::tvm::Mode>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub sigs: Signatures,
 }
 
 /// The bytes of a typed program: `types`, which record types are closed
 /// (`closed`, by [`TypeId`], as [`Layouts::closed`] gives them), and for
 /// each flow its TIR, the signature ownership gave it ([`Signatures`]) and
-/// whether its types may not hold. `None` for what is not kept: a program
-/// that asks (the shapes of its answers, [`AskInfo::answer`], are not
-/// written).
+/// whether its types may not hold. `None` when a flow's ownership is not
+/// explicit (never, for a program made to run) or a constant cannot be
+/// written. A program that asks is kept: its questions' answers by the
+/// type written ([`AskInfo::answer_ty`]), their shapes made again when the
+/// program is read ([`flows_of_project`]).
 pub(crate) fn encode(
     types: &Types,
     closed: &[bool],
@@ -70,7 +75,7 @@ pub(crate) fn encode(
     encode_types(&mut w, types, closed);
     w.len(flows.len());
     for (t, unsound) in flows {
-        if !t.asks.is_empty() || !t.owned {
+        if !t.owned {
             return None;
         }
         w.len(t.module);
@@ -186,6 +191,27 @@ pub(crate) fn encode_tir(t: &Tir) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     tir(&mut w, t)?;
     Some(w.buf)
+}
+
+/// The bytes of `t`'s TIR, whatever it holds, ownership explicit or not
+/// (the flows of a lowered program lowered with every value `dyn`,
+/// [`super::lowered`]); `None` when a constant cannot be written.
+pub(crate) fn encode_any_tir(t: &Tir) -> Option<Vec<u8>> {
+    let mut w = Writer::default();
+    tir(&mut w, t)?;
+    Some(w.buf)
+}
+
+/// The TIR [`encode_any_tir`] wrote, as flow `decl` of module `module` in
+/// a program of `types` types, not verified, with whether each input has a
+/// shape ([`shapes_of_project`] makes them).
+pub(crate) fn read_any_tir(
+    types: usize,
+    module: usize,
+    decl: usize,
+    bytes: &[u8],
+) -> Option<(Tir, Box<[bool]>)> {
+    read_tir(types, module, decl, bytes)
 }
 
 /// The TIR of flow `decl` of module `module` that [`encode_tir`] wrote,
@@ -507,6 +533,11 @@ pub(crate) fn verify_flows(
     let shared = super::SharedLayouts(layouts);
     par_each_costed(&mut made, &cost, |_, out| {
         let Some((t, _, together)) = out else { return };
+        // A flow of a program to run has its ownership explicit.
+        if !t.owned {
+            *out = None;
+            return;
+        }
         match Runtime::verify_one(t, &sigs, types, shared.get()) {
             Ok(()) => *together = super::super::tvm::runs_together(t),
             Err(_) => *out = None,
@@ -567,20 +598,10 @@ pub(crate) fn flows_of_project(
     if read != want {
         return None;
     }
-    // Today's shape of each input's type, made again in this process: the
-    // project's own (`Runtime::shared_schema`; most are made once, then
-    // found).
+    // Today's shape of each input's type and of each question's answer,
+    // made again in this process: the project's own.
     for (t, shaped) in tirs.iter_mut().zip(&shaped) {
-        if t.bridge.inputs.len() != shaped.len() {
-            return None;
-        }
-        for ((_, ty, schema), &has) in t.bridge.inputs.iter_mut().zip(shaped.iter()) {
-            let made = crate::typed::schema_of(rt, p, types, *ty);
-            if made.is_some() != has {
-                return None;
-            }
-            *schema = made;
-        }
+        shapes_of_project(rt, types, t, shaped)?;
     }
     // The calls run flows of the project with a value for each input, and
     // give them as each takes them.
@@ -610,6 +631,32 @@ pub(crate) fn flows_of_project(
         modes,
         sigs,
     })
+}
+
+/// What the bytes of TIR `t` do not hold, made with the project of `rt`
+/// as lowering made it: today's shape of each input's type (the project's
+/// own, `Runtime::shared_schema`; most are made once, then found), which
+/// `shaped` says each input has, and its questions' shapes and documents
+/// ([`asks_of_project`]). `None` when an input's shape is not there as it
+/// was written.
+pub(crate) fn shapes_of_project(
+    rt: &Runtime,
+    types: &Types,
+    t: &mut Tir,
+    shaped: &[bool],
+) -> Option<()> {
+    if t.bridge.inputs.len() != shaped.len() {
+        return None;
+    }
+    for ((_, ty, schema), &has) in t.bridge.inputs.iter_mut().zip(shaped.iter()) {
+        let made = crate::typed::schema_of(rt, rt.p, types, *ty);
+        if made.is_some() != has {
+            return None;
+        }
+        *schema = made;
+    }
+    asks_of_project(rt, t);
+    Some(())
 }
 
 /// A number that is not a count (a module, a declaration, how many
@@ -921,7 +968,86 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
     w.len(t.naive.1);
     w.len(t.edge_blocks);
     w.uint(t.renamed_from.into());
+    // Format 6: the questions, and whether ownership is explicit.
+    w.len(t.asks.len());
+    for a in &t.asks {
+        ask(w, a);
+    }
+    w.bool(t.owned);
     Some(())
+}
+
+/// A question ([`AskInfo`]): its name, prompt, the type of its answer as
+/// written (its shape is made again from it, [`flows_of_project`]), the
+/// model, the documents by their dotted names (their files are found again
+/// in the project that reads it), whether a `when` with `otherwise`
+/// follows, the values it is asked about and whether they were given.
+fn ask(w: &mut Writer, a: &AskInfo) {
+    use crate::decls::codec;
+    w.str(&a.name);
+    w.str(&a.prompt);
+    codec::type_name(w, &a.answer_ty);
+    codec::opt_str(w, a.using.as_deref());
+    w.len(a.with.len());
+    for d in a.with.iter() {
+        w.str(&d.name);
+    }
+    w.bool(a.fallback);
+    w.len(a.about.len());
+    for (name, r) in a.about.iter() {
+        w.str(name);
+        w.uint((*r).into());
+    }
+    w.bool(a.given);
+}
+
+fn read_ask(r: &mut Reader) -> Option<AskInfo> {
+    use crate::decls::codec;
+    let name = r.string()?;
+    let prompt = r.string()?;
+    let answer_ty = codec::read_type_name(r)?;
+    let using = codec::read_opt_str(r)?;
+    let n = r.len()?;
+    let mut with = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        with.push(AskDoc {
+            name: r.string()?,
+            path: None,
+        });
+    }
+    let fallback = r.bool()?;
+    let n = r.len()?;
+    let mut about = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        about.push((r.string()?, r.u32()?));
+    }
+    Some(AskInfo {
+        name,
+        prompt,
+        // Made with the project's declarations ([`asks_of_project`]).
+        answer: crate::value::Schema::Any,
+        answer_ty,
+        using,
+        with: with.into(),
+        fallback,
+        about: about.into(),
+        given: r.bool()?,
+    })
+}
+
+/// The shapes of the answers of `t`'s questions and the files of their
+/// documents, made with the project of `rt` as lowering made them
+/// ([`Runtime::schema`], [`Runtime::document_path`]): what the bytes of a
+/// TIR do not hold ([`read_ask`]).
+pub(crate) fn asks_of_project(rt: &Runtime, t: &mut Tir) {
+    let m = t.module;
+    for a in &mut t.asks {
+        a.answer = rt.schema(m, &a.answer_ty);
+        for d in a.with.iter_mut() {
+            let parts: Vec<String> = d.name.split('.').map(String::from).collect();
+            d.path = rt.document_path(m, &parts);
+        }
+    }
 }
 
 /// The TIR of flow `decl` of module `module` from `bytes`, with whether
@@ -1083,6 +1209,12 @@ fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(T
     let naive = (r.number()?, r.number()?);
     let edge_blocks = r.number()?;
     let renamed_from = r.u32()?;
+    let n = r.len()?;
+    let mut asks = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        asks.push(read_ask(r)?);
+    }
+    let owned = r.bool()?;
     if !r.at_end() {
         return None;
     }
@@ -1101,7 +1233,7 @@ fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(T
             lists,
             records,
             calls,
-            asks: vec![],
+            asks,
             switches,
             togethers,
             together_reads,
@@ -1109,7 +1241,7 @@ fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(T
             bridge,
             reasons,
             dyn_ty,
-            owned: true,
+            owned,
             unwinds,
             naive,
             edge_blocks,
@@ -1831,8 +1963,10 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
             dst: n()?,
             call: n()?,
         },
-        // Questions are not kept ([`encode`]).
-        32 => return None,
+        32 => Inst::Ask {
+            dst: n()?,
+            ask: n()?,
+        },
         33 => Inst::Together { t: n()? },
         34 => Inst::Tick {
             counter: n()?,
