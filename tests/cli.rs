@@ -607,7 +607,12 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
     // `prom build` links against the runtime library: give it one, the way
     // the other tests that build do (tests/common/mod.rs).
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_prom"));
-    let rt = common::runtime_lib(&exe).unwrap();
+    // As the other tests that build, only where the library is `libprom_rt.a`.
+    let rt = if cfg!(unix) {
+        common::runtime_lib(&exe).unwrap()
+    } else {
+        None
+    };
     let rt_lib = rt
         .as_ref()
         .map(|r| r.path.to_string_lossy().to_string())
