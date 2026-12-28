@@ -643,6 +643,20 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+    // Outcomes and system problems (spec/system.md §6): their types too.
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/offline/outcomes");
+    let dir = TempDir::new("prom-cli-lower-outcomes");
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    for f in ["main.prom", "prom.toml", "data/note.txt"] {
+        std::fs::copy(from.join(f), dir.join(f)).unwrap();
+    }
+    let (want, want_out, _) = prom_env(&dir, &["test", "--offline", "--no-cache"], &[]);
+    let env = [("PROM_LOWER", "compare"), ("PROM_TYPED_STATS", "1")];
+    let (got, got_out, got_err) = prom_env(&dir, &["test", "--offline", "--no-cache"], &env);
+    assert!(got_err.contains("worked out by lower.prom"), "{got_err}");
+    assert_eq!(want_out, got_out);
+    assert_eq!(want.status.code(), got.status.code(), "{got_err}");
+    let _ = std::fs::remove_dir_all(&dir);
     let dir = example("shop");
     let (out, _, err) = prom_env(
         &dir,

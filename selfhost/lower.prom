@@ -42,8 +42,8 @@ source_in has:
 
 # A type (src/types.rs, `Type`).
 ty has:
-    kind: text         "dyn, integer, number, yes/no, text, bytes, missing, nothing, list, table, optional, record, choice or structural"
-    inner: integer     "of a list, a table or an optional value: the type it holds"
+    kind: text         "dyn, integer, number, yes/no, text, bytes, missing, nothing, list, table, optional, record, choice, structural, outcome or problem (`system problem`)"
+    inner: integer     "of a list, a table, an optional value or an outcome: the type it holds"
     module: integer    "of a record type or a declared choice: its module, from 0; -1 for a choice written inline"
     decl: integer      "of a record type or a declared choice: its declaration in the module, from 0"
     names: list of text    "of a choice: its options; of a structural record: the names of its fields, sorted"
@@ -239,6 +239,11 @@ flow ty_new st as state and text as text, gives state:
     if text starts with "optional ":
         set now to run ty_of with st: st, text: characters 10 to (length of text) of text
         finish with run interned_of with st: now, kind: "optional", inner: got of now
+    if text starts with "outcome of ":
+        set now to run ty_of with st: st, text: characters 12 to (length of text) of text
+        finish with run outcome with st: now, value: got of now
+    if text is "system problem":
+        finish with run problem with st: st
     if text starts with "record ":
         finish with run record_of with st: st, symbol: text
     if text starts with "choice ":
@@ -340,6 +345,42 @@ flow set_fields st as state and t as integer and fields as list of field_type, g
     set all[t as text] to fields
     finish with now with fields: all, records: records
 
+# `system problem` (spec/system.md §6.2), with its fields
+# (`Types::problem`).
+flow problem st as state, gives state:
+    set now to run interned_of with st: st, kind: "problem", inner: 0
+    set id to got of now
+    if fields of now has id as text:
+        finish with now
+    set kinds to "not found", "not allowed", "already exists", "not a folder", "is a folder", "not empty", "not valid", "timed out", "closed", "interrupted", "no room", "too large", "refused", "not available" and "other"
+    set now to run intern with st: now, t: ty { kind: "choice", inner: 0, module: -1, decl: -1, names: kinds, ids: an empty list }
+    set kind to got of now
+    set now to run interned_of with st: now, kind: "text", inner: 0
+    set text to got of now
+    set now to run interned_of with st: now, kind: "integer", inner: 0
+    set int to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: text
+    set path to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: int
+    set code to got of now
+    set fields to field_type { name: "kind", ty: kind, optional: no }, field_type { name: "message", ty: text, optional: no }, field_type { name: "path", ty: path, optional: yes } and field_type { name: "code", ty: code, optional: yes }
+    set now to run set_fields with st: now, t: id, fields: fields
+    finish with now with got: id
+
+# `outcome of value` (spec/system.md §6.2), with its options `done` and
+# `failed` (`Types::outcome`).
+flow outcome st as state and value as integer, gives state:
+    set now to run interned_of with st: st, kind: "outcome", inner: value
+    set id to got of now
+    if variants of now has id as text:
+        finish with now
+    set now to run problem with st: now
+    set options to variant_option { name: "done", fields: [field_type { name: "value", ty: value, optional: no }] }, variant_option { name: "failed", fields: [field_type { name: "problem", ty: got of now, optional: no }] }
+    set variants to variants of now
+    set now to now with variants: table of list of variant_option
+    set variants[id as text] to options
+    finish with now with variants: variants, got: id
+
 # A record type, with its fields (`Replay::record`).
 flow record_of st as state and symbol as text, gives state:
     set now to run with_declared with st: st, symbol: symbol
@@ -389,7 +430,7 @@ flow choice_of st as state and symbol as text, gives state:
 # What tells a type from every other one.
 flow key_of t as ty, gives text:
     set k to kind of t
-    if k is one of "list", "table", "optional":
+    if k is one of "list", "table", "optional", "outcome":
         finish with k + " " + (inner of t as text)
     if k is "record":
         finish with "record " + (module of t as text) + " " + (decl of t as text)
@@ -487,7 +528,7 @@ flow fits st as state and a as integer and b as integer and seen as list of text
         finish with run fits with st: st, a: inner of x, b: inner of y, seen: seen
     if xk is "choice" and yk is "choice":
         finish with run same_texts with a: names of x, b: names of y
-    if xk is "structural" and yk is "record":
+    if xk is "structural" and (yk is "record" or yk is "problem"):
         set want to st.fields[b as text]
         if want is missing:
             finish with no
@@ -546,7 +587,7 @@ flow widens st as state and a as integer and b as integer and seen as list of te
         finish with yes
     if yk is "optional":
         finish with run widens with st: st, a: a, b: inner of y, seen: seen
-    if (xk is "structural" or xk is "record") and yk is "record":
+    if (xk is "structural" or xk is "record" or xk is "problem") and (yk is "record" or yk is "problem"):
         set want to st.fields[b as text]
         if want is missing:
             finish with no
@@ -631,7 +672,9 @@ flow join st as state and a as integer and b as integer, gives state:
                 set now to run join with st: now, a: item nth of ids of x, b: item nth of ids of y
                 add named_type { name: n, ty: got of now } to out
             finish with run structural_type with st: now, fields: out
-    if (xk is "structural" or xk is "record") and (yk is "structural" or yk is "record"):
+    set x_record to xk is "structural" or xk is "record" or xk is "problem"
+    set y_record to yk is "structural" or yk is "record" or yk is "problem"
+    if x_record and y_record:
         set r to run common_record with st: st, a: a, b: b
         if r is not -1:
             finish with st with got: r
@@ -1789,7 +1832,7 @@ flow hole st as state and e as values.expr and at as integer and k0 as integer a
                 if fname is name of e:
                     finish with st with got: item nth of ids of b
             finish with st with got: dyn
-        if kind of b is "record":
+        if kind of b is "record" or kind of b is "problem":
             for each f in st.fields[k0 as text] otherwise an empty list:
                 if name of f is name of e:
                     finish with st with got: ty of f
@@ -1821,7 +1864,7 @@ flow hole st as state and e as values.expr and at as integer and k0 as integer a
         if k0 is -1:
             finish with st with got: -1
         set b to item (k0 + 1) of types of st
-        if kind of b is "record":
+        if kind of b is "record" or kind of b is "problem":
             finish with st with got: k0
         if kind of b is not "structural":
             finish with st with got: dyn
@@ -1930,7 +1973,7 @@ flow fields_bytes out as bytes and fs as list of field_type, gives bytes:
 
 flow type_bytes out as bytes and t as ty, gives bytes:
     set k to kind of t
-    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural" and "bytes"
+    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural", "bytes", "outcome" and "problem"
     set code to 0
     set nth to 0
     for each c in codes:
@@ -1938,7 +1981,7 @@ flow type_bytes out as bytes and t as ty, gives bytes:
             set code to nth
         set nth to nth + 1
     set now to run put with out: out, n: code
-    if k is one of "list", "table", "optional":
+    if k is one of "list", "table", "optional", "outcome":
         set now to run put with out: now, n: inner of t
     if k is "record":
         set now to run put with out: now, n: module of t

@@ -14806,7 +14806,11 @@ it in prom, from the parser's trees and the checker's log, in 72 flows: the repl
 (`flow_of`, `structural_at`, the interning and the table's operations
 `join`, `fits`, `widens`, `common_record`, `holds_dyn`), definite
 assignment (`a_block`, `a_stmt`, `a_expr`) and the joins (`refine`,
-`r_block`, `r_stmt`, `r_expr`). What it replaces in Rust is about 1,500
+`r_block`, `r_stmt`, `r_expr`). `outcome of X` and `system problem`
+(§6.81) are interned as `Types::outcome` and `Types::problem` intern
+them, with their options and fields, and the problem's fields are a
+record's everywhere a record's are (`fits`, `widens`, the joins, a field
+read). What it replaces in Rust is about 1,500
 lines (`prom_types.rs`'s replay and `types.rs` from `finish_flow` on);
 those stay, as the default and as the reference.
 
@@ -14864,9 +14868,17 @@ byte changed every 1% of their length are refused or read, never a
 panic. `tests/cli.rs`, `lowering_s_types_worked_out_in_prom_are_rusts`:
 `test --offline` and `build` of `examples/shop` and `examples/support`, on
 `native` and `vm`, with `PROM_LOWER=prom` and `compare`, print what they
-print by default, and `lower.prom` ran; `PROM_LOWER=python` is refused.
+print by default, and `lower.prom` ran; so does `test --offline` of
+`tests/fixtures/offline/outcomes` with `compare`; `PROM_LOWER=python` is
+refused.
 
-**Measured.** Release builds, macOS arm64; main is 8daa5c7.
+**Measured.** Release builds, macOS arm64; main is 8daa5c7, before
+PROM-168. Rebased on PROM-168 (1e166a0), the same sweep with
+`PROM_LOWER=compare` gives 1,302 targets, 3,704 commands, 740 of which
+lowered a project (235 builds, 214 tests, 291 runs): no difference, and
+with `PROM_LOWER=prom` no failure; `tests/fixtures/offline/outcomes`
+(its tests and builds of four of its flows), `permissions_granted` with
+its refused read removed, and the selfhost project compared the same.
 
 - *The same types.* `PROM_LOWER=compare` on every `.prom` file and every
   folder of the repository (the test fixtures and `selfhost/` among them)
