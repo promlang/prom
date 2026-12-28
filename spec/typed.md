@@ -14782,6 +14782,166 @@ binary 11,003,936 to 11,169,136 bytes (+165,200, +1.5 %);
 -Oz`, 2,347,347 to 2,412,075 bytes (gzip 930,286 to 956,142, brotli
 714,136 to 731,096: +16,960, +2.4 %).
 
+### 6.82. Lowering's types worked out in prom (PROM-169)
+
+The seventh step of PROM-156 (removing the Rust syntax tree) is lowering
+written in prom, in three parts: 7a the types each flow is lowered with,
+7b expressions and statements, 7c records, `with`, `when`, `together` and
+`ask`. This is 7a, and what the other two need from it: a way to name a
+node without the Rust tree, a way to hand prom's result to Rust, and a
+switch to run either side or both. (§6.81 is PROM-168's; this covers what it added.)
+
+**What part of lowering it is.** Before the TIR of a flow is made, lowering
+takes a `Types`: the type table, interned type by type; the type of every
+value and of every `ask`'s answer; each flow's inputs, what it gives and
+whether it is unsound; the fields of each record type and the options of
+each choice with fields. `prom_types::types` makes it by replaying the
+prom checker's log of types (`typing`, §6.56) on the Rust trees, and
+`Types::finish_flow` then works out, for each flow, definite assignment
+(the values that may be read unset, the statements that make a variable
+that may be unset, what each `run` and handover surely sets) and the joins
+of the variables (a least fixed point of at most 16 rounds, holes filled
+from what was written). `selfhost/lower.prom` (2,017 lines) does all of
+it in prom, from the parser's trees and the checker's log, in 72 flows: the replay
+(`flow_of`, `structural_at`, the interning and the table's operations
+`join`, `fits`, `widens`, `common_record`, `holds_dyn`), definite
+assignment (`a_block`, `a_stmt`, `a_expr`) and the joins (`refine`,
+`r_block`, `r_stmt`, `r_expr`). What it replaces in Rust is about 1,500
+lines (`prom_types.rs`'s replay and `types.rs` from `finish_flow` on);
+those stay, as the default and as the reference.
+
+**Naming a node.** Rust keys its types by the address of a node of its
+tree, which prom cannot see. A flow's values and statements are numbered
+instead, from 0, in the order a walk of its body meets them
+(`tir::walk_stmts`, the walk lowering itself makes). The parser written
+in prom and the Rust tree read from its trees (`ast_read`) have the same
+nodes in the same order, so `lower.prom` (`number_block`, `number_stmt`,
+`number_expr`) and Rust (`prom_types::numbered`) count alike, and no
+number has to come from the parser or be added to its trees. The
+checker's log names a value by its kind and the places it starts and
+ends, which `lower.prom` looks up in the numbers it made; a record written
+out without a type keeps the numbers of its fields' values for the
+structural type made of them.
+
+**The handover.** Rust runs `lower.flow_types` with the text of each
+module and the checker's `typing`; it reads each module again with
+`parser.read_of`, works the types out and gives one `bytes` (§6.77):
+magic `prom flow types`, version 1, the type table as the typed program
+starts with it (tir-codec.md §4) and each flow's types by number
+([tir-codec.md](tir-codec.md) §9). `prom_types::decode` reads it into the
+same `Types` (`FlowTypes::from_parts`, by node address again), refusing
+bytes that are not the project's (the table against its declarations,
+every flow at its place, every number below the flow's count of values or
+statements, every byte used). The bytes are built with `add … to buf` on
+a `bytes` held once, so in place (§6.77); handing them over is a copy of
+one buffer, about 0.3 MB for the selfhost project.
+
+**`PROM_LOWER`.** `rust` (the default, and any empty value) is lowering as
+it was: `lower.prom` is not run, nor even read. `prom` lowers with the
+types `lower.prom` worked out (and Rust for everything else of
+lowering). `compare` works them out both ways, lowers with Rust's and,
+at the first difference, stops with exit code 101 and says where it is:
+the type number and both types, or the flow, the value (its place and its
+first 40 characters), the `ask`, the variable or the `run` that differs.
+With `prom` and `compare`, a failure of `lower.prom` or bytes it gives
+that Rust refuses stop the command the same way: these come from prom's
+own code, never from the user's. Another value is refused with exit
+code 2. `PROM_TYPED_STATS=1` prints how long each side took. Lowering
+runs when the project's typed program is not in its cache (§6.10), so a
+comparison is made once for each project, as the types are worked out.
+
+**Linked on first use.** `lower.prom` is one of `selfhost::TOOLS`: its
+flows are in a part of their own of the program linked into prom, read
+the first time one of them runs (§6.70), so a command that does not set
+`PROM_LOWER` reads nothing of it. The playground leaves it out
+(`PLAYGROUND_LEFT_OUT`, §6.68): its module does not hold it.
+
+**Tests.** `selfhost::tests::lowering_s_types_from_prom_are_rusts`: the
+types of the selfhost project (`lower.prom` included) worked out by
+`lower.prom` are Rust's, a value whose type was changed is found and the
+flow named, and the bytes cut at five places, with a byte more, or with a
+byte changed every 1% of their length are refused or read, never a
+panic. `tests/cli.rs`, `lowering_s_types_worked_out_in_prom_are_rusts`:
+`test --offline` and `build` of `examples/shop` and `examples/support`, on
+`native` and `vm`, with `PROM_LOWER=prom` and `compare`, print what they
+print by default, and `lower.prom` ran; `PROM_LOWER=python` is refused.
+
+**Measured.** Release builds, macOS arm64; main is 8daa5c7.
+
+- *The same types.* `PROM_LOWER=compare` on every `.prom` file and every
+  folder of the repository (the test fixtures and `selfhost/` among them)
+  and of v0.9.0, v0.12.0 and v0.15.0, each target in a copy of its own
+  with empty caches: 1,287 targets, 3,662 commands (`build T -o x`, `test
+  T --offline`, `run F` of its first flow), of which 736 lowered a
+  project (234 builds, 211 tests, 291 runs): no difference. The others
+  stop before lowering (errors in the program, forms prom no longer
+  takes, a build that needs `--flow`). With `PROM_LOWER=prom`: the same
+  736, no failure. The selfhost project itself is compared by the unit
+  test above and by `run selfhost/lexer.prom`, whose project it is (792
+  flows). Main's equivalence harness, every file and folder of the same
+  four trees on `native` and `vm`, with and without every value `dyn`
+  (`check`, `test` offline, with a fake provider and `--estimate`, `run`
+  of every test case with its trace, `prom trace` and `prom replay` of
+  it, `serve`), with `PROM_LOWER=compare` on this change's side: 27,640
+  commands and 3,052 traces, the same output as main's, no command
+  stopped on a difference, but for 203 whose times the harness does not
+  mask (runs of over a second on a loaded machine, `took 1.1 s` against
+  `took N ms`).
+- *The default unchanged.* The same harness, main against this change
+  with `PROM_LOWER` unset: 27,640 commands and 3,052 traces, the same
+  output, but for 3 whose times the harness does not mask (`took 1.1 s`
+  against `took N ms`).
+- *Lowering's types, prom against Rust* (`PROM_TYPED_STATS=1`, empty
+  caches, median of 7): the selfhost project (15 modules, 792 flows)
+  93.7 ms against 7.2 ms, 13 times slower, of which `lower.prom` runs
+  88.3 ms (the part of its flows read on first use included) and
+  `decode` the rest, for 207,230 bytes; `test --offline` of each example
+  0.29 to 0.49 ms against 0.02 to 0.04 ms, 12 to 16 times slower. Of
+  the 88 ms (measured by stopping `lower.prom` after each part), reading
+  the 15 modules again with the prom parser is about 35 ms, numbering the
+  values and statements about 15 ms, the replay of the log about 18 ms,
+  definite assignment about 9 ms, the joins about 7 ms and writing the
+  bytes about 9 ms. Keeping the tables that grow
+  (the types of the values, the places looked up, the names made) apart
+  from the state record while they change, so that each is changed in
+  place rather than copied, took it from 155 ms to 88 ms.
+- *What would make it faster.* Taking the trees the check has just read
+  rather than reading each module again (about 40% of the time);
+  numbering the values in the checker's log itself, which walks them in
+  the same order, rather than by kind and place, which removes the tables
+  keyed by text that numbering fills; and lists of integers indexed by
+  number, changed in place, for the type of each value, instead of tables
+  keyed by text (the blocker of in-place item update in a list held in a
+  record). None of it is on the default path, which does not run
+  `lower.prom`.
+- *Speed of the default.* Main and this change alternated at random, 20
+  runs each after 3 not counted, p10 of wall time in ms, `native`:
+  `--version` 3.79 → 3.79, `check selfhost` 31.98 → 31.74, `check
+  examples/shop` 4.40 → 4.31, `test examples --offline` 5.65 → 5.46,
+  `test examples/shop/shop.prom --offline` 4.78 → 4.68, `fib` 5.14 →
+  5.06, `records` 7.93 → 8.18 (again, 40 runs: 7.98 → 8.01), `test
+  asks.prom --offline` 35.66 → 35.62; on `vm` (15 runs) within 0.35 ms
+  of main each way (`test examples --offline` 5.53 → 5.87, again with 40
+  runs 5.66 → 5.55): within the noise. Outputs the same.
+- *Sizes.* `prom` 12,260,224 → 12,733,216 bytes (+3.9%: the 72 flows of
+  `lower.prom`, their TIR and machine code in a part of their own, and
+  their declarations); the seed 2,908,698 → 3,204,901 bytes; the
+  playground's module (`wasm-opt -Oz`) 2,337,989 → 2,338,333 bytes, brotli
+  700,049 → 701,364 (+0.19%), as it leaves `lower.prom` out.
+
+**What is left of step 7.** 7b, the TIR of expressions and statements,
+and 7c, records, `with`, `when`, `together` and `ask`, written in prom
+the same way: `lower.prom` goes on from these types to the TIR of each
+flow, given as tir-codec.md §7 writes it, and `PROM_LOWER=compare` compares
+the TIR, flow by flow, as it compares the types now. They need what this
+step made: the numbering of values and statements (a register or a block
+is named by it), the type table built in prom, `bytes` built in place for
+the handover, and the switch. Before them, the costs above: the trees
+taken from the check rather than read again, and per-value lists changed
+in place, since lowering every flow is more work than its types. Step 8
+then makes `prom` the default and keeps the seed's TIR made by it; step 9
+deletes `lower.rs`, `prom_types.rs` and `ast*.rs`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

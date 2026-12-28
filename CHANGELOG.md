@@ -69,6 +69,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The first part of lowering is written in prom (PROM-169, PROM-156 step
+  7a; spec/typed.md §6.82): `selfhost/lower.prom` works out the types
+  each flow is lowered with (the type table, the type of every value and
+  `ask`, definite assignment and the joins of the variables) from the
+  parser's trees and the checker's log, and hands them to Rust as `bytes`
+  (spec/tir-codec.md §9). `PROM_LOWER=prom` lowers with them, `compare`
+  works them out both ways and stops at the first difference, saying
+  where it is; `rust`, the default, is lowering as before, and does not
+  read `lower.prom`. No difference on every file and folder of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0. It is 12 to 16 times
+  slower than the Rust code for now (94 ms against 7 ms on the selfhost
+  project), which is why it is not the default. The browser playground
+  leaves it out.
 - A flow the typed engines do not run typed (the checker warned W0280, a
   value that may be missing used without a check; a value never of the type
   the checker gives its place; two inputs of one name; a flow that runs one

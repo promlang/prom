@@ -560,3 +560,64 @@ first time the module's declarations are read.
 **The project's cache** keeps the typed program (§6) of a project between
 processes (typed.md §6.10), its type table first, read on a thread of its own
 while the project is checked; a program that asks is kept too.
+
+## 9. Flow types (PROM-169)
+
+What `selfhost/lower.prom` gives Rust (`flow_types`, spec/typed.md §6.82):
+the types a project's flows are lowered with, worked out in prom from the
+parser's trees and the checker's log of types. It is not kept anywhere:
+Rust reads it at once (`prom_types::decode`) into the same `Types` the
+Rust replay of the log makes (`prom_types::types`, then
+`Types::finish_flow` for each flow), and lowers with it.
+
+```
+str      magic        "prom flow types"
+uint     version      1
+         the type table, as §4 writes it (its own version, 6, first);
+         no record type closed
+list flow             every flow of the project, in the order of the
+                      modules, then of their declarations
+
+flow:
+  uint     module       its module's number
+  uint     place        its place among the module's declarations
+  bool     unsound      the checker found a value that is not what its type says
+  list (str name, u32 type)    its inputs, in order
+  u32      gives        what it gives
+  list (str name, u32 type)    the type of each variable after the joins,
+                                each name once
+  list str              the names the flow makes, in the order it first
+                        makes them
+  list (uint value, u32 type)   the type of each value typed, by number,
+                                numbers rising
+  list (uint statement, u32 type)  the answer of each `ask`, by the
+                                   statement's number, rising
+  list uint             the values (by number, rising) that may be read
+                        before they are set
+  list uint             the statements (by number, rising) that make a
+                        variable that may still be unset
+  list run              what each `run` and `hand over to` sets
+
+run:
+  bool     is_run       yes: a `run` value, then its value's number;
+                        no: a `hand over to`, then its statement's number
+  uint     number
+  list uint             the names it sets, each by its place in the list of
+                        names the flow makes, in order
+```
+
+**Numbers.** A flow's values and statements are numbered from 0 in the
+order a walk of its body meets them (`tir::walk_stmts`): a statement, then
+its values (each value before the values in it, a call's flow before its
+inputs), then the statements in it. The parser written in prom and the
+Rust tree read from its trees have the same nodes in the same order, so
+both sides count alike; the bytes need no number from the parser.
+
+**What reading it checks.** The magic and version, the table as §4 checks
+it and against the project's declarations, one flow for each flow of the
+project at its place, every type below the table's length, every number
+below the flow's count of values or statements, a statement given an
+answer being an `ask`, a `run` being one, a name set by a `run` being one
+the flow makes, and that every byte is used. A refusal stops the command
+with `prom: PROM_LOWER=<mode>: <why>` and exit code 101: these bytes come
+from prom's own code, so a refusal is a bug, never a user's error.

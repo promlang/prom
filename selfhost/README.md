@@ -18,6 +18,7 @@ runtime kernel. This folder holds the parts written so far.
 | `estimate.prom` | `prom run --estimate` and `prom test --estimate`: the questions a run could ask, what each would send (its schema written as the runtime writes it), their tokens and the totals per model, from the parser's trees and the checker's calls |
 | `output.prom` | What `prom check` prints: each problem in the layout compilers use (its file and place, the line, `^` under the range, its label and notes, in terminal colors when asked), the summary of the modules and their flows, the counts, and the `--json` document; `prom run`, `test` and `build` show a project's errors with it, `prom tokens` and `ast` a file's, and so does the browser playground |
 | `dump.prom` | What `prom tokens` and `prom ast` print: the lexer's tokens as JSON Lines and the parser's tree as JSON, as they read a file |
+| `lower.prom` | The first part of lowering written in prom (`PROM_LOWER=prom` or `compare`): the types each flow is lowered with, from the parser's trees and the checker's log of types, given to Rust as bytes |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 These programs are compiled by themselves when prom is built: `build.rs`
@@ -983,4 +984,29 @@ them when the file has escapes); then `output.quoted` writes it.
 
 Rust (`src/cli/mod.rs`) reads the file, writes the text to standard output
 and the problems with `output.problems_text`, and gives the exit code.
+
+## Lowering's types (PROM-169)
+
+`lower.prom` is the first part of lowering written in prom (spec/typed.md
+§6.82): what `src/prom_types.rs` and `Types::finish_flow` work out before
+the TIR of a flow is made. `flow_types` takes the text of each module and
+the checker's `typing` (each flow's log of types, by place), reads each
+module again with `parser.read_of`, and gives `bytes`:
+
+- the type table, interned in the order the log is replayed, with the
+  fields of each record type and the options of each choice with fields,
+  written as the typed program starts (spec/tir-codec.md §4);
+- for each flow, the type of each value and each `ask`, its inputs and
+  what it gives, whether it is unsound, and what definite assignment and
+  the joins of the variables found (`Types::finish_flow`): the type of
+  each variable, the names it makes, the values that may be read unset,
+  the statements that make a variable that may be unset, and what each
+  `run` and each handover sets.
+
+Values and statements are named by their place in the order a walk of
+the flow's body meets them (the order `lower.rs` numbers them in), the
+same in the parser's tree and in the Rust tree read from it. The format
+is in spec/tir-codec.md §9. `PROM_LOWER=prom` lowers with these types,
+`compare` works them out both ways and stops at the first difference;
+`rust`, the default, does not run `lower.prom`.
 
