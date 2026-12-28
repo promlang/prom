@@ -604,20 +604,35 @@ fn lowering_takes_the_prom_checkers_types() {
 /// not a mode is refused.
 #[test]
 fn lowering_s_types_worked_out_in_prom_are_rusts() {
+    // `prom build` links against the runtime library: give it one, the way
+    // the other tests that build do (tests/common/mod.rs).
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_prom"));
+    let rt = common::runtime_lib(&exe).unwrap();
+    let rt_lib = rt
+        .as_ref()
+        .map(|r| r.path.to_string_lossy().to_string())
+        .unwrap_or_default();
     for (name, file) in [("shop", "shop.prom"), ("support", "support.prom")] {
         let dir = example(name);
-        let cases: Vec<Vec<&str>> =
-            vec![vec!["test", "--offline"], vec!["build", file, "-o", "made"]];
+        let mut cases: Vec<Vec<&str>> = vec![vec!["test", "--offline"]];
+        if rt.is_some() {
+            cases.push(vec!["build", file, "-o", "made"]);
+        }
         for engine in ["native", "vm"] {
             for case in &cases {
                 let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
-                let (want, want_out, want_err) = prom_env(&dir, case, &[("PROM_ENGINE", engine)]);
+                let (want, want_out, want_err) = prom_env(
+                    &dir,
+                    case,
+                    &[("PROM_ENGINE", engine), ("PROM_RT_LIB", rt_lib.as_str())],
+                );
                 for mode in ["prom", "compare"] {
                     let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
                     let env = [
                         ("PROM_ENGINE", engine),
                         ("PROM_LOWER", mode),
                         ("PROM_TYPED_STATS", "1"),
+                        ("PROM_RT_LIB", rt_lib.as_str()),
                     ];
                     let (got, got_out, got_err) = prom_env(&dir, case, &env);
                     let what = format!("{case:?} in {name} on {engine}, PROM_LOWER={mode}");
