@@ -302,6 +302,45 @@ flow long_too_large, gives integer:
     set unsigned 8 bit at count of b of b to 128
     finish with unsigned 64 bit little endian at count of b - 7 of b
 
+# Writes over bytes longer than 14 (spec/typed.md §6.84): in place when
+# nothing else holds them, copied when another value does.
+flow long_writes n as integer, gives list of text:
+    set b to "padding of 17 byte" as bytes
+    add [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as bytes to b
+    set kept to b
+    set signed 16 bit big endian at 19 of b to n
+    set signed 32 bit little endian at 21 of b to n
+    set signed 64 bit big endian at 25 of b to n
+    set unsigned 8 bit at 33 of b to n bit and 255
+    finish with b as hex, kept as hex
+
+# A buffer of 64 bytes written over again and again in a loop.
+flow long_loop n as integer, gives integer:
+    set b to [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as bytes
+    for each k from 1 to 2:
+        set more to b
+        add more to b
+    for each i from 1 to n:
+        set unsigned 32 bit little endian at ((i mod 16) * 4 + 1) of b to i
+    set total to 0
+    for each k from 0 to 15:
+        set total to total + unsigned 32 bit little endian at (k * 4 + 1) of b
+    finish with total
+
+flow long_write_at i as integer and n as integer, gives text:
+    set b to "a text longer than fourteen bytes" as bytes
+    set unsigned 32 bit big endian at i of b to n
+    finish with b as hex
+
+# The bytes of a text that is not all ASCII, written over.
+flow long_write_text n as integer, gives text:
+    set t to "é"
+    for each i from 1 to n:
+        set t to t + "é"
+    set b to t as bytes
+    set unsigned 8 bit at 1 of b to 65
+    finish with b as hex
+
 test "text as bytes" for hex_of:
     t: "hé!"
     expect result: "68c3a921"
@@ -699,3 +738,44 @@ test "a long read at 0 (fails on purpose)" for long_read_at:
 
 test "a long unsigned 64 bit read past the largest integer (fails on purpose)" for long_too_large:
     expect result: 0
+
+test "long writes of -2" for long_writes:
+    n: -2
+    expect result: ["70616464696e67206f662031372062797465fffefefffffffffffffffffffffefe", "70616464696e67206f662031372062797465000000000000000000000000000000"]
+
+test "long writes of 300" for long_writes:
+    n: 300
+    expect result: ["70616464696e67206f662031372062797465012c2c010000000000000000012c2c", "70616464696e67206f662031372062797465000000000000000000000000000000"]
+
+test "long writes in a loop" for long_loop:
+    n: 1000
+    expect result: 15880
+
+test "a long write at the end" for long_write_at:
+    i: 30
+    n: 1684234849
+    expect result: "612074657874206c6f6e676572207468616e20666f75727465656e206264636261"
+
+test "a long write at the start" for long_write_at:
+    i: 1
+    n: 0
+    expect result: "000000007874206c6f6e676572207468616e20666f75727465656e206279746573"
+
+test "a long write one past the end (fails on purpose)" for long_write_at:
+    i: 31
+    n: 1
+    expect result: ""
+
+test "a long write at 0 (fails on purpose)" for long_write_at:
+    i: 0
+    n: 1
+    expect result: ""
+
+test "a long write of -1 in unsigned 32 bit (fails on purpose)" for long_write_at:
+    i: 1
+    n: -1
+    expect result: ""
+
+test "a long write of the bytes of a text" for long_write_text:
+    n: 10
+    expect result: "41a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"

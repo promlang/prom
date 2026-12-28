@@ -31,7 +31,7 @@ use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{Arena, Kind, Layouts, Niche, Ptr};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::types::TypeId;
-use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
+use crate::value::{TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -2620,6 +2620,11 @@ impl<'g, 'b> Gen<'g, 'b> {
                     {
                         self.int_at(i, dst, k, a[0], a[1], args)
                     }
+                    KFn::SetIntAt(k)
+                        if crate::runtime::bytes::IntKind::of_code(k).is_some_and(|k| !k.float) =>
+                    {
+                        self.set_int_at(i, dst, k, a[0], a[1], a[2], args)
+                    }
                     KFn::ListConcat => self.list_concat(i, dst, a[0], a[1]),
                     KFn::First | KFn::Last => self.end_item(i, f, dst, a[0]),
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
@@ -3940,6 +3945,94 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
         self.kernel_apart(i, KFn::IntAt(code), dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
+    /// `set <kind> at k of buf to n` for an integer kind (spec/system.md
+    /// §5.4, typed.md §6.84): written over the bytes of `buf` in place
+    /// when they are a whole string held once, the bytes are there and `n`
+    /// fits, then `buf` (handed over) moved to `dst`; otherwise by the
+    /// kernel, which copies the bytes or says why the write fails.
+    #[allow(clippy::too_many_arguments)]
+    fn set_int_at(&mut self, i: &Inst, dst: Reg, code: u32, buf: Reg, at: Reg, n: Reg, args: u32) {
+        let k = crate::runtime::bytes::IntKind::of_code(code).expect("a kind the TIR names");
+        let w = i64::from(k.width);
+        let w0 = self.fload(I64, buf, 0);
+        let data = self.fload(I64, buf, TEXT_DATA_AT as i32);
+        let at = self.get(at);
+        let at = self.b.ins().iadd_imm_s(at, -1);
+        let n = self.get(n);
+        let view = self.b.create_block();
+        let write = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(data, view, &[], slow, &[]);
+        self.b.switch_to_block(view);
+        // The whole string (from 0 to its size), held once (its count 1,
+        // or -1 shared between threads: read as an acquire, as
+        // `count::held_once` does), all ASCII.
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let end = self.b.ins().ushr_imm_u(w0, 32);
+        let size = self.b.ins().load(I64, mem(), data, TEXT_SIZE_AT as i32);
+        let count = self.b.ins().atomic_load(I64, MemFlagsData::trusted(), data);
+        let ascii = self.b.ins().load(I8, mem(), data, TEXT_ASCII_AT as i32);
+        let from0 = self.b.ins().icmp_imm_s(IntCC::Equal, start, 0);
+        let whole = self.b.ins().icmp(IntCC::Equal, end, size);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, count, 1);
+        let shared_one = self.b.ins().icmp_imm_s(IntCC::Equal, count, -1);
+        let once = self.b.ins().bor(one, shared_one);
+        let ascii = self.b.ins().icmp_imm_s(IntCC::NotEqual, ascii, 0);
+        // `at` from 0 and its last byte inside, as `int_at` reads.
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, at, end);
+        let last = self.b.ins().iadd_imm_s(at, w);
+        let fits_in = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, last, end);
+        let ty = match k.width {
+            1 => I8,
+            2 => types::I16,
+            4 => types::I32,
+            _ => I64,
+        };
+        // `n` kept whole by the kind.
+        let fits = if k.width < 8 {
+            let x = self.b.ins().ireduce(ty, n);
+            let back = match k.signed {
+                true => self.b.ins().sextend(I64, x),
+                false => self.b.ins().uextend(I64, x),
+            };
+            self.b.ins().icmp(IntCC::Equal, back, n)
+        } else if k.signed {
+            self.b.ins().iconst(I8, 1)
+        } else {
+            self.b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0)
+        };
+        let mut ok = from0;
+        for c in [whole, once, ascii, inside, fits_in, fits] {
+            ok = self.b.ins().band(ok, c);
+        }
+        self.b.ins().brif(ok, write, &[], slow, &[]);
+        self.b.switch_to_block(write);
+        let bytes = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let p = self.b.ins().iadd(bytes, at);
+        let mut x = match k.width {
+            8 => n,
+            _ => self.b.ins().ireduce(ty, n),
+        };
+        if k.big && k.width > 1 {
+            x = self.b.ins().bswap(x);
+        }
+        let loose = MemFlagsData::new().with_notrap();
+        self.b.ins().store(loose, x, p, 0);
+        if dst != buf {
+            self.transfer(Loc::Reg(dst), Loc::Reg(buf), size_of::<Text>());
+        }
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::SetIntAt(code), dst, args);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.counts.inline += 1;

@@ -193,22 +193,36 @@ impl IntKind {
             let Value::Int(k) = *n else {
                 unreachable!("an integer")
             };
-            let bits = 8 * w as u32;
-            let fits = match (self.signed, bits) {
-                (_, 64) => self.signed || k >= 0,
-                (true, _) => (-(1i64 << (bits - 1))..(1i64 << (bits - 1))).contains(&k),
-                (false, _) => (0..(1i64 << bits)).contains(&k),
-            };
-            if !fits {
-                return Err(says::does_not_fit(&self.words(), n, &self.holds()));
-            }
-            k as u64
+            return self
+                .int_bytes(k)
+                .ok_or_else(|| says::does_not_fit(&self.words(), n, &self.holds()));
         };
         let mut out = bits.to_le_bytes();
         if self.big {
             out[..w].reverse();
         }
         Ok(out)
+    }
+
+    /// The bytes of integer `k` as this kind, not `float`, keeps it
+    /// (`width` of them, at the start); `None` when it does not fit.
+    #[inline]
+    pub fn int_bytes(self, k: i64) -> Option<[u8; 8]> {
+        let w = usize::from(self.width);
+        let bits = 8 * w as u32;
+        let fits = match (self.signed, bits) {
+            (_, 64) => self.signed || k >= 0,
+            (true, _) => (-(1i64 << (bits - 1))..(1i64 << (bits - 1))).contains(&k),
+            (false, _) => (0..(1i64 << bits)).contains(&k),
+        };
+        if !fits {
+            return None;
+        }
+        let mut out = k.to_le_bytes();
+        if self.big {
+            out[..w].reverse();
+        }
+        Some(out)
     }
 
     /// `add <kind> n to buf`: the bytes to add.

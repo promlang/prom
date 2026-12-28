@@ -72,6 +72,12 @@ pub const TEXT_BYTES_AT: usize = std::mem::size_of::<usize>();
 /// after the address of its first byte.
 pub const TEXT_SIZE_AT: usize = 2 * std::mem::size_of::<usize>();
 
+/// Where whether a shared string is all ASCII is, in the string (one
+/// byte, 1 for yes): generated code writes over the bytes of one held once
+/// only when it is, as then no index of its characters is kept
+/// (`set <kind> at`, spec/typed.md §6.84).
+pub const TEXT_ASCII_AT: usize = std::mem::offset_of!(TextData, ascii);
+
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
 const _: () = assert!(std::mem::align_of::<Text>() <= 8);
 #[cfg(target_pointer_width = "32")]
@@ -1053,7 +1059,9 @@ impl Text {
             // SAFETY: as in `bytes_push`.
             let data = unsafe { &mut *(self.data as *mut TextData) };
             unsafe { data.s.as_mut_vec()[at..at + b.len()].copy_from_slice(b) };
-            data.index = OnceLock::new();
+            if data.index.get().is_some() {
+                data.index = OnceLock::new();
+            }
             return;
         }
         let mut all = self.raw_bytes().to_vec();

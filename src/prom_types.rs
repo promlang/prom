@@ -722,6 +722,22 @@ pub(crate) fn lower_mode() -> LowerMode {
     })
 }
 
+/// Stops the process with exit code 101, saying `e`: with `PROM_LOWER`
+/// set to `prom` or `compare`, a failure of `selfhost/lower.prom` or a
+/// difference, which come from prom's own code, never from the user's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lower_failed(e: &str) -> ! {
+    eprintln!(
+        "prom: PROM_LOWER={}: {e}",
+        if lower_mode() == LowerMode::Prom {
+            "prom"
+        } else {
+            "compare"
+        }
+    );
+    std::process::exit(101)
+}
+
 /// The [`Types`] of `p` whose prom checker gave `typing`, from where
 /// `PROM_LOWER` says ([`lower_mode`]). With `prom` and `compare`, a
 /// failure of `selfhost/lower.prom` or a difference stops the process,
@@ -732,17 +748,7 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
     if mode == LowerMode::Rust {
         return types(p, typing);
     }
-    let stop = |e: String| -> ! {
-        eprintln!(
-            "prom: PROM_LOWER={}: {e}",
-            if mode == LowerMode::Prom {
-                "prom"
-            } else {
-                "compare"
-            }
-        );
-        std::process::exit(101)
-    };
+    let stop = |e: String| -> ! { lower_failed(&e) };
     let stats = std::env::var_os("PROM_TYPED_STATS").is_some();
     let started = std::time::Instant::now();
     let from_prom = from_prom(p, typing).unwrap_or_else(|e| stop(e));
@@ -781,6 +787,18 @@ pub(crate) fn from_prom(p: &Project, typing: &Value) -> Result<Types, String> {
 /// (spec/tir-codec.md §9).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
+    // Worked out by the check already (`lower.check_sources`).
+    if let Value::Record(r) = typing
+        && let Some(Value::Bytes(b)) = r.get("lowered")
+    {
+        if std::env::var_os("PROM_TYPED_STATS").is_some() {
+            eprintln!(
+                "typed: lower.prom's {} bytes given by the check",
+                b.as_slice().len()
+            );
+        }
+        return Ok(b.as_slice().to_vec());
+    }
     let sources: Vec<Value> = p
         .modules
         .iter()
@@ -823,10 +841,23 @@ struct Numbered<'a> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn numbered(f: &FlowDecl) -> Numbered<'_> {
-    let mut stmts = vec![];
-    let mut exprs = vec![];
-    crate::runtime::tir::walk_stmts(&f.body, &mut |s| stmts.push(s), &mut |e| exprs.push(e));
-    Numbered { stmts, exprs }
+    let mut at = Numbered {
+        stmts: vec![],
+        exprs: vec![],
+    };
+    at.walk(f);
+    at
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> Numbered<'a> {
+    /// What a walk of `f` meets, in the room of the last flow walked.
+    fn walk(&mut self, f: &'a FlowDecl) {
+        let (stmts, exprs) = (&mut self.stmts, &mut self.exprs);
+        stmts.clear();
+        exprs.clear();
+        crate::runtime::tir::walk_stmts(&f.body, &mut |s| stmts.push(s), &mut |e| exprs.push(e));
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -856,6 +887,13 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
     if !crate::runtime::tir::keep::types_declared(p, &types) {
         return Err("lower.prom gave types that are not the project's declarations".into());
     }
+    // Room for the types of the values, as `types` makes.
+    let source: usize = p
+        .modules
+        .iter()
+        .map(|m| p.sources.get(m.file).text().len())
+        .sum();
+    types.reserve(source / 8);
     let n = types.len();
     let id = |r: &mut Reader, made: usize| -> Result<TypeId, String> {
         let t = r.u32().ok_or_else(cut)?;
@@ -883,6 +921,10 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
     if r.len().ok_or_else(cut)? != flows.len() {
         return Err("lower.prom typed another number of flows than the project has".into());
     }
+    let mut at = Numbered {
+        stmts: vec![],
+        exprs: vec![],
+    };
     for (m, d, f) in flows {
         if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
             return Err(format!(
@@ -890,7 +932,7 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
                 f.name.name
             ));
         }
-        let at = numbered(f);
+        at.walk(f);
         let unsound = r.bool().ok_or_else(cut)?;
         let mut inputs = vec![];
         for _ in 0..r.len().ok_or_else(cut)? {

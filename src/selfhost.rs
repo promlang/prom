@@ -1682,9 +1682,25 @@ impl Session {
                     .ok_or("the selfhost programs have no output.prom")?;
                 (m, "check_shown")
             }
-            None => (selfhost().checker, "check_sources"),
+            // With `PROM_LOWER` set, the check also works out the types
+            // lowering takes in prom, from the trees it has just read
+            // (`lower.check_sources`, spec/typed.md §6.84).
+            None => match (self.typing, selfhost().lower) {
+                (true, Some(lower))
+                    if crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Rust =>
+                {
+                    (lower, "check_sources")
+                }
+                _ => (selfhost().checker, "check_sources"),
+            },
         };
-        let (out, taken) = self.run_typed(m, flow, inputs, given, take)?;
+        let lowering = Some(m) == selfhost().lower;
+        let (out, taken) = match self.run_typed(m, flow, inputs, given, take) {
+            Err(e) if lowering => {
+                crate::prom_types::lower_failed(&format!("the check with lower.prom failed: {e}"))
+            }
+            out => out?,
+        };
         let taken = match hold {
             true => {
                 // Left to the end of the process: what freeing them would

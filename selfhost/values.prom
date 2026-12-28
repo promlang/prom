@@ -273,7 +273,7 @@ flow options_of symbols as checker.symbols and ty as text, gives list of text:
         set parts to ty split by "\u{1}"
         finish with items 2 to (count of parts) of parts
     if ty starts with "outcome of ":
-        finish with ["done", "failed"]
+        finish with "done", "failed"
     set out to an empty list
     for each o in symbols.choices[ty] otherwise an empty list:
         add name of o to out
@@ -283,7 +283,7 @@ flow options_of symbols as checker.symbols and ty as text, gives list of text:
 flow record_fields symbols as checker.symbols and ty as text, gives list of typed_field:
     if ty is "system problem":
         set kind_type to run problem_kind_type
-        finish with [typed_field { name: "kind", ty: kind_type, optional: no }, typed_field { name: "message", ty: "text", optional: no }, typed_field { name: "path", ty: "optional text", optional: yes }, typed_field { name: "code", ty: "optional integer", optional: yes }]
+        finish with typed_field { name: "kind", ty: kind_type, optional: no }, typed_field { name: "message", ty: "text", optional: no }, typed_field { name: "path", ty: "optional text", optional: yes } and typed_field { name: "code", ty: "optional integer", optional: yes }
     finish with symbols.fields[ty] otherwise an empty list
 
 # The fields of option `option` of the choice `ty` (none for an option

@@ -110,7 +110,7 @@ tests/fixtures/errors/when_text.prom	3062aef196f6809edc5ffb879fd77651
 tests/fixtures/offline/bits.prom	6dd05aa0e61c292d30524d9a89a0ea05
 tests/fixtures/offline/branches.prom	34fc92d1d6675732c377c205bc2eb4db
 tests/fixtures/offline/building.prom	15cd6ddd60c56376b65d5ea28965396b
-tests/fixtures/offline/bytes.prom	88af114d70080b2f1c12408e9daddcfa
+tests/fixtures/offline/bytes.prom	49d5c11760a815562a353ec91bb61352
 tests/fixtures/offline/calls.prom	b6fee18fc09e8c10efcccc87c78b5c5d
 tests/fixtures/offline/characters.prom	c36554e5af126f8cf0c516bdb00a4f1b
 tests/fixtures/offline/chosen.prom	36066df3218d0654a31d8ce5e2eb44a0
@@ -143,12 +143,12 @@ tests/fixtures/typed/lowering.prom	c57d9eccca7ee70c1fa1320bc73f25ff
 tests/fixtures/typed/own.prom	6a773b1744829aab7f9135586aaf6e20
 tests/fixtures/typed/tir.prom	6f06c7eab7bb16ea736ad57a996f213e
 selfhost/calls.prom	915bbb731525c6d79cdddc0c18e33946
-selfhost/checker.prom	082778929523914bb0e99ec52a6e42ff
+selfhost/checker.prom	77064a1e8084c40c009faece1503b25e
 selfhost/dump.prom	ef4419ced8e202bbe7b049b1eed23bbe
 selfhost/estimate.prom	ec093d1f4779feda927de3410e9aa307
 selfhost/fmt.prom	47d0c0dffa571292dce80431859f81f4
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
-selfhost/lower.prom	26d4d1c8ba2694efcee917eda0556eee
+selfhost/lower.prom	3588315ff2dc52766813ec9a1f7843f8
 selfhost/lsp.prom	32bf30c07b7282063ee6bcc0194d64e1
 selfhost/offline.prom	a6fe69cc6e2658cb5e0940ada88ea627
 selfhost/output.prom	e0997288cf2e05dc56de9ac9a98b04e5
@@ -161,7 +161,7 @@ selfhost/samples/prompts.prom	0edbfc5d09695845abb832e3d61db86b
 selfhost/samples/symbols.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/texts.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/statements.prom	b07c0cdb6ca7e5940f0ae2ba1fb77253
-selfhost/values.prom	eccfefdb3d17e6d67a35936fcd547848
+selfhost/values.prom	42806281272c5dfa0bc63b753b47f702
 record blocks, nested, at the end of a file with no final newline	b2e42527253c19bff3823914ffc56a66
 add blocks with and without a type	fc21f4fb5d3bcb9a66e03833f94cd29f
 tests with blocks	f759b7bc354224f589bf167f51ca4d70

@@ -12,7 +12,7 @@ pub(crate) mod count;
 mod text;
 pub use bytes::{Bytes, hex_of};
 pub(crate) use text::KeptString;
-pub use text::{INLINE, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
+pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
 /// A value of a prom program.
 ///

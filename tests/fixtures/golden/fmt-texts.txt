@@ -62,8 +62,8 @@ examples/support/support.prom (typed)	86f76a469e5a8fff01975d443aa10b11
 examples/support/support.prom (without types)	86f76a469e5a8fff01975d443aa10b11
 selfhost/calls.prom (typed)	5bc81c573d5597db597356c745bcfcaa
 selfhost/calls.prom (without types)	43d0ff5e30035626d53e2d5f54d38186
-selfhost/checker.prom (typed)	c986aeffe464e917c49cb45dde02bd89
-selfhost/checker.prom (without types)	4b6ca11286f278d0c13865aa1fcc8943
+selfhost/checker.prom (typed)	5a99fd0a23813c42fa33eba861cccd90
+selfhost/checker.prom (without types)	68e92260a69b66cec23db324d8cbe37e
 selfhost/dump.prom (typed)	45049f48adb25b55aaa97a85313818ca
 selfhost/dump.prom (without types)	45049f48adb25b55aaa97a85313818ca
 selfhost/estimate.prom (typed)	dd87c23af4c54202e72a62a996249484
@@ -72,8 +72,8 @@ selfhost/fmt.prom (typed)	71468f62768f10cfdf92f19196c67399
 selfhost/fmt.prom (without types)	ad4215e4d3799c80d4f1bf05b8526a03
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
-selfhost/lower.prom (typed)	4fec95c28103ad075b8727751ef28c47
-selfhost/lower.prom (without types)	ef71dc25fb2c9b68029d4ad2dfe436c5
+selfhost/lower.prom (typed)	79c2e512978b8807b6dad00dbec527e6
+selfhost/lower.prom (without types)	8729a748fd7fa29e3cc1edbec8eb6660
 selfhost/lsp.prom (typed)	719d7c4894638781d4b0997db8459c54
 selfhost/lsp.prom (without types)	8275087508d10ea0e8ccd363c8f2a050
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20
@@ -300,8 +300,8 @@ tests/fixtures/offline/branches.prom (typed)	a94af51ac9b49ade958c7cbc1e6353e7
 tests/fixtures/offline/branches.prom (without types)	a94af51ac9b49ade958c7cbc1e6353e7
 tests/fixtures/offline/building.prom (typed)	746d54796c3c12e4e7d85380041a93fb
 tests/fixtures/offline/building.prom (without types)	746d54796c3c12e4e7d85380041a93fb
-tests/fixtures/offline/bytes.prom (typed)	0ce8e19bd5d9f5d7f4e434c5c2b7c207
-tests/fixtures/offline/bytes.prom (without types)	0ce8e19bd5d9f5d7f4e434c5c2b7c207
+tests/fixtures/offline/bytes.prom (typed)	81c877fe4793a37760d8ead916524a96
+tests/fixtures/offline/bytes.prom (without types)	81c877fe4793a37760d8ead916524a96
 tests/fixtures/offline/calls.prom (typed)	7ad83759ceb9b57b6ea0ed9d73fe3dfd
 tests/fixtures/offline/calls.prom (without types)	7ad83759ceb9b57b6ea0ed9d73fe3dfd
 tests/fixtures/offline/characters.prom (typed)	187372cd60d44254e1c4253f4cdc29fd

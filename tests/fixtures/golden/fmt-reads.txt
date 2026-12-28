@@ -62,8 +62,8 @@ examples/support/support.prom (lenient: false)	98e03bfeceaf9e2da18006f48050cabb
 examples/support/support.prom (lenient: true)	98e03bfeceaf9e2da18006f48050cabb
 selfhost/calls.prom (lenient: false)	962125e82db1566bf9adee1cda509557
 selfhost/calls.prom (lenient: true)	962125e82db1566bf9adee1cda509557
-selfhost/checker.prom (lenient: false)	c52e0b0b3bc0b5d765bebbb7ccf3f576
-selfhost/checker.prom (lenient: true)	c52e0b0b3bc0b5d765bebbb7ccf3f576
+selfhost/checker.prom (lenient: false)	bf108da8c8f6c911f90df8ea204a82a3
+selfhost/checker.prom (lenient: true)	bf108da8c8f6c911f90df8ea204a82a3
 selfhost/dump.prom (lenient: false)	d2a7fcfcc16ad300a733745ed1bb44ad
 selfhost/dump.prom (lenient: true)	d2a7fcfcc16ad300a733745ed1bb44ad
 selfhost/estimate.prom (lenient: false)	abecc4973a66b7bbb44c99ba8ffbc4b0
@@ -72,8 +72,8 @@ selfhost/fmt.prom (lenient: false)	5551a0c3fc24265d8251d10db27f7a33
 selfhost/fmt.prom (lenient: true)	5551a0c3fc24265d8251d10db27f7a33
 selfhost/lexer.prom (lenient: false)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/lexer.prom (lenient: true)	8a0b3d380efd46950f44f08c7c630ac6
-selfhost/lower.prom (lenient: false)	d89a16f215b487ba48b2be68d46d8804
-selfhost/lower.prom (lenient: true)	d89a16f215b487ba48b2be68d46d8804
+selfhost/lower.prom (lenient: false)	4046cc791883ca8e420c9dcbdd2046f2
+selfhost/lower.prom (lenient: true)	4046cc791883ca8e420c9dcbdd2046f2
 selfhost/lsp.prom (lenient: false)	5633a6ad40393dd6be85bee155b547e3
 selfhost/lsp.prom (lenient: true)	5633a6ad40393dd6be85bee155b547e3
 selfhost/offline.prom (lenient: false)	3f1812fc8945c8d372287d07a596114e
@@ -98,8 +98,8 @@ selfhost/samples/texts.prom (lenient: false)	581949cfd77fa0fea77b235580b27410
 selfhost/samples/texts.prom (lenient: true)	581949cfd77fa0fea77b235580b27410
 selfhost/statements.prom (lenient: false)	387b269aee4d1d63088c48fdd9a8d1b4
 selfhost/statements.prom (lenient: true)	387b269aee4d1d63088c48fdd9a8d1b4
-selfhost/values.prom (lenient: false)	456ac1cb6cdb3bf7ca2ee1bb6377afd1
-selfhost/values.prom (lenient: true)	456ac1cb6cdb3bf7ca2ee1bb6377afd1
+selfhost/values.prom (lenient: false)	16cb85d5dd9361328a6900dc0140a85a
+selfhost/values.prom (lenient: true)	16cb85d5dd9361328a6900dc0140a85a
 tests/fixtures/ast/every_node.prom (lenient: false)	1cc124e96e3834919bcba39e9dc68c2b
 tests/fixtures/ast/every_node.prom (lenient: true)	1cc124e96e3834919bcba39e9dc68c2b
 tests/fixtures/diagnostics/golden/billing.prom (lenient: false)	9fe3e1e1987f9f9bea7a51263dbae563
@@ -300,8 +300,8 @@ tests/fixtures/offline/branches.prom (lenient: false)	415e88795cb416b75a98f00328
 tests/fixtures/offline/branches.prom (lenient: true)	415e88795cb416b75a98f00328e04a50
 tests/fixtures/offline/building.prom (lenient: false)	82411dcf7ec0eebdc51b4510a11dfe02
 tests/fixtures/offline/building.prom (lenient: true)	82411dcf7ec0eebdc51b4510a11dfe02
-tests/fixtures/offline/bytes.prom (lenient: false)	163beb15709d7b29e98ba7ca502b0440
-tests/fixtures/offline/bytes.prom (lenient: true)	163beb15709d7b29e98ba7ca502b0440
+tests/fixtures/offline/bytes.prom (lenient: false)	8f2a1055abaa9a833c50cceb7b076c3f
+tests/fixtures/offline/bytes.prom (lenient: true)	8f2a1055abaa9a833c50cceb7b076c3f
 tests/fixtures/offline/calls.prom (lenient: false)	9bcef56ec0afcc55f6099eb4781a0d05
 tests/fixtures/offline/calls.prom (lenient: true)	9bcef56ec0afcc55f6099eb4781a0d05
 tests/fixtures/offline/characters.prom (lenient: false)	057e4623912997a0dfb2a31ed547b634
