@@ -124,7 +124,7 @@ tests/fixtures/offline/codes.prom	1ad8390dcec92cb1c678af559cb9d627
 tests/fixtures/offline/comparisons.prom	b2408d42e1654489483cd2f5df1eedd4
 tests/fixtures/offline/crossing.prom	c042327a7b0144dfdaf0c18185e65589
 tests/fixtures/offline/descent.prom	79e37c381ff570a011598e19e8467f34
-tests/fixtures/offline/files/main.prom	51d96b2a1649376f37647caeb28a59d7
+tests/fixtures/offline/files/main.prom	8d95621590ca9bf28048eab84baf89e9
 tests/fixtures/offline/fused.prom	017444348037b78e024df40146d49611
 tests/fixtures/offline/gaps.prom	b37da8e95c287dd6c2bc0d1c329c9af6
 tests/fixtures/offline/held.prom	5f45fcb8c93ac2d5271a30450b36c4c4
@@ -148,7 +148,7 @@ tests/fixtures/offline/values.prom	d8bec42e303e02002178512ff6ddedf4
 tests/fixtures/typed/lowering.prom	c57d9eccca7ee70c1fa1320bc73f25ff
 tests/fixtures/typed/own.prom	6a773b1744829aab7f9135586aaf6e20
 tests/fixtures/typed/tir.prom	6f06c7eab7bb16ea736ad57a996f213e
-selfhost/calls.prom	d2dede2e1b1dc77aaf43dac38f900453
+selfhost/calls.prom	7b6aacb9426f343bcc6a17377e91ba2d
 selfhost/checker.prom	5da2896323bcac24b3ff68050df2db64
 selfhost/dump.prom	ef4419ced8e202bbe7b049b1eed23bbe
 selfhost/estimate.prom	ec093d1f4779feda927de3410e9aa307
@@ -165,8 +165,8 @@ selfhost/samples/numbers.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/prompts.prom	0edbfc5d09695845abb832e3d61db86b
 selfhost/samples/symbols.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/texts.prom	02f959a6365ee1653dc946bc3368f824
-selfhost/statements.prom	6c10f81113b67711dbc8857043315006
-selfhost/values.prom	89463afd9f36bc45b63853d0098337a3
+selfhost/statements.prom	308df63547f51348e52e121bdb1ff1ad
+selfhost/values.prom	cfc8dfb35f77bf5780aefcf4f0317441
 record blocks, nested, at the end of a file with no final newline	b2e42527253c19bff3823914ffc56a66
 add blocks with and without a type	fc21f4fb5d3bcb9a66e03833f94cd29f
 tests with blocks	f759b7bc354224f589bf167f51ca4d70

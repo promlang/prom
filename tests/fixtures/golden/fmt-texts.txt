@@ -60,8 +60,8 @@ examples/support/bugs.prom (typed)	5af26b592e0631d3c7f5f7a035d087dd
 examples/support/bugs.prom (without types)	5af26b592e0631d3c7f5f7a035d087dd
 examples/support/support.prom (typed)	86f76a469e5a8fff01975d443aa10b11
 examples/support/support.prom (without types)	86f76a469e5a8fff01975d443aa10b11
-selfhost/calls.prom (typed)	118e74f39b784f9c015b8328ff8c3a0b
-selfhost/calls.prom (without types)	b72f172b8cc033090688a13a26972cf7
+selfhost/calls.prom (typed)	cdcf3e823bfd493abaca8c5f4a085fef
+selfhost/calls.prom (without types)	aeffecab05e20a98d49da08e133bc5fb
 selfhost/checker.prom (typed)	7dbaf17aceed68449d64a967177e2da5
 selfhost/checker.prom (without types)	ba8b5b06dee6f4819d77150a2334445d
 selfhost/dump.prom (typed)	45049f48adb25b55aaa97a85313818ca
@@ -94,10 +94,10 @@ selfhost/samples/symbols.prom (typed)	62800b3b451bef4dcec53240081fee33
 selfhost/samples/symbols.prom (without types)	62800b3b451bef4dcec53240081fee33
 selfhost/samples/texts.prom (typed)	614bb82a54b2a3950653642f42a9f8da
 selfhost/samples/texts.prom (without types)	614bb82a54b2a3950653642f42a9f8da
-selfhost/statements.prom (typed)	5bd380b616d58ae4ea154f5d40219349
-selfhost/statements.prom (without types)	3d9e6792679df8223277216874d9b75d
-selfhost/values.prom (typed)	0691b0ae8830cd5e749b8d2aed6b2a69
-selfhost/values.prom (without types)	fff73efff4d0f66ff4a48bbdf8ed747b
+selfhost/statements.prom (typed)	13bc98ccf1b67c23bedf462d1f15a86e
+selfhost/statements.prom (without types)	4606e07862e81e6f3e1c5d16d8a811a4
+selfhost/values.prom (typed)	01b51b46291f0f2148b130678c1f3cbe
+selfhost/values.prom (without types)	c9459f9ab64282f1ebf8bf6a1b3c058c
 tests/fixtures/ast/every_node.prom (typed)	2c0332d90d0f7e75c81aecef9d381d3f
 tests/fixtures/ast/every_node.prom (without types)	2c0332d90d0f7e75c81aecef9d381d3f
 tests/fixtures/diagnostics/golden/billing.prom (typed)	db0d6afbc6c8f95bd04283bda0e38c89
@@ -326,8 +326,8 @@ tests/fixtures/offline/crossing.prom (typed)	c0eae55ba68f8e08765a276ccfaeeaa2
 tests/fixtures/offline/crossing.prom (without types)	c0eae55ba68f8e08765a276ccfaeeaa2
 tests/fixtures/offline/descent.prom (typed)	4616984f666a89ff04534f47ea517e80
 tests/fixtures/offline/descent.prom (without types)	4616984f666a89ff04534f47ea517e80
-tests/fixtures/offline/files/main.prom (typed)	2463cba55cfdf1845b5cc9d953203cf7
-tests/fixtures/offline/files/main.prom (without types)	2463cba55cfdf1845b5cc9d953203cf7
+tests/fixtures/offline/files/main.prom (typed)	3ffc105a75a8342695e809d7e14e0614
+tests/fixtures/offline/files/main.prom (without types)	3ffc105a75a8342695e809d7e14e0614
 tests/fixtures/offline/fused.prom (typed)	bb5fdf60d6d16b6e45a46a42c48998cb
 tests/fixtures/offline/fused.prom (without types)	bb5fdf60d6d16b6e45a46a42c48998cb
 tests/fixtures/offline/gaps.prom (typed)	d120c5ba799c63f7e9dfdbfcdf0cfcab

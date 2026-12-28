@@ -958,4 +958,38 @@ mod tests {
         let v = rt.run(0, f, HashMap::new()).unwrap();
         assert_eq!(v.to_string(), "Refunds within 30 days.");
     }
+
+    /// The playground has the project's own files only (spec/system.md
+    /// §16.3): it reads them, from `/`, and refuses before running what it
+    /// cannot do, writing, locks and open files (E0421).
+    #[test]
+    fn files_in_the_playground() {
+        let docs = documents(Some(&json!({"notes.txt": "hello"}).to_string()));
+        let reads = "flow f, gives list of text:\n    set t to read text of file \"notes.txt\"\n    set e to file \"none.txt\" exists\n    set d to folder \".\" exists\n    finish with t, project folder, current folder, e as text and d as text\n";
+        let checked = check_json("main.prom", reads, &docs);
+        assert_eq!(checked["errors"], 0, "{checked}");
+        let ran = run_json("main.prom", reads, &docs, &json!({"flow": "f"}));
+        assert_eq!(
+            ran["result"],
+            json!(["hello", "/", "/", "no", "yes"]),
+            "{ran}"
+        );
+        for line in [
+            "write \"x\" to file \"notes.txt\"",
+            "make folder \"out\"",
+            "set s to open file \"notes.txt\" for reading",
+            "hold lock on file \"notes.txt\":\n        set y to 1",
+            "set t to temporary folder",
+        ] {
+            let source = format!("flow f:\n    {line}\n");
+            let checked = check_json("main.prom", &source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{line}: {checked}");
+        }
+    }
 }

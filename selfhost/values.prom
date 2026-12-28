@@ -322,8 +322,8 @@ flow record_fields symbols as checker.symbols and ty as text, gives list of type
         set size_field to typed_field { name: "size", ty: "integer", optional: no }
         set modified_field to typed_field { name: "modified", ty: "integer", optional: no }
         if ty is "folder entry":
-            finish with [typed_field { name: "name", ty: "text", optional: no }, kind_field, size_field, modified_field]
-        finish with [kind_field, size_field, modified_field, typed_field { name: "private", ty: "yes/no", optional: no }]
+            finish with typed_field { name: "name", ty: "text", optional: no }, kind_field, size_field and modified_field
+        finish with kind_field, size_field, modified_field and typed_field { name: "private", ty: "yes/no", optional: no }
     if ty is "system problem":
         set kind_type to run problem_kind_type
         finish with typed_field { name: "kind", ty: kind_type, optional: no }, typed_field { name: "message", ty: "text", optional: no }, typed_field { name: "path", ty: "optional text", optional: yes } and typed_field { name: "code", ty: "optional integer", optional: yes }
@@ -756,7 +756,7 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
         # Most names are made in the flow and not optional: their type is
         # known at once.
         set v to run statements.lookup with w: w, name: name of value
-        if kind of v is not "" and not ty of v starts with "optional " and count of moved of w is 0:
+        if kind of v is not "" and not ty of v starts with "optional " and count of moved of held of w is 0:
             finish with w with ty: ty of v
         finish with run type_of_name with scene: scene, w: w, value: value
     when value is "field":
@@ -830,7 +830,10 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
                             set span to run span_of with scene: scene, value: item
                             set now to run err with scene: scene, w: now, code: "E0250", at: span, message: message, notes: an empty list
         for each item_2 in items of value:
-            set now to run give_away with scene: scene, w: now, value: item_2, how: "put in a list"
+            when item_2 is "name":
+                set now to run give_away with scene: scene, w: now, value: item_2, how: "put in a list"
+            otherwise:
+                set now to now
         finish with now with ty: "list of " + elem
     when value is "update":
         finish with run type_of_update with scene: scene, w: w, value: value
@@ -838,7 +841,11 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
         set now to run type_of_record with scene: scene, w: w, value: value
         set t to ty of now
         for each f in fields of value:
-            set now to run give_away with scene: scene, w: now, value: value of f, how: "put in a record"
+            set field_value to value of f
+            when field_value is "name":
+                set now to run give_away with scene: scene, w: now, value: field_value, how: "put in a record"
+            otherwise:
+                set now to now
         finish with now with ty: t
 
 # The types of the values of the fields of a record written out, looked
@@ -857,7 +864,7 @@ flow is_owned ty as text, gives yes/no:
 # How the handle `name` was given away, when it was (spec/system.md §11.2):
 # the end of the message of E0410; empty when it was not.
 flow moved_how w as statements.walk and name as text, gives text:
-    for each m in moved of w:
+    for each m in moved of held of w:
         if m starts with name + "\u{1}":
             finish with characters (length of name + 2) to (length of m) of m
     finish with ""
@@ -868,10 +875,10 @@ flow unmoved w as statements.walk and name as text, gives statements.walk:
     if how is "":
         finish with w
     set kept to an empty list
-    for each m in moved of w:
+    for each m in moved of held of w:
         if not m starts with name + "\u{1}":
             add m to kept
-    finish with w with moved: kept
+    finish with w with held: (w.held with moved: kept)
 
 # A value given away where it is (`how`: `given to `b``, `added to `l``,
 # `put in a list`, `closed`, ...): when it is the name of a handle, the
@@ -890,10 +897,13 @@ flow give_away scene as checker.scene and w as statements.walk and value as expr
         set span to run span_of with scene: scene, value: value
         if kind of v is "input":
             finish with run err with scene: scene, w: w, code: "E0410", at: span, message: "the " + what + " `" + name + "` is an input of this flow; it is lent to the flow, which can't give it away", notes: ["use it here, or give the flow's caller the job of keeping it"]
-        if depth of w is more than 0 and name is one of outer of w:
+        set outside to no
+        if depth of w is more than 0:
+            set outside to run statements.made_outside with w: w, name: name
+        if outside:
             finish with run err with scene: scene, w: w, code: "E0412", at: span, message: "the " + what + " `" + name + "` was made before this loop; giving it away here would give it away once for each round", notes: ["make it inside the loop, or give it away after the loop"]
         set line_text to line of value as text
-        finish with w with moved: moved of w + [name + "\u{1}" + how + " on line " + line_text]
+        finish with w with held: (w.held with moved: moved of held of w + [name + "\u{1}" + how + " on line " + line_text])
     otherwise:
         finish with w
 
@@ -1440,7 +1450,7 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
         if op is one of "==", "!=":
             set now to run type_of with scene: scene, w: w, value: left of value
             set lt to ty of now
-            if run is_owned with ty: lt:
+            if lt is "stream" or lt ends with " stream":
                 # E0411 (spec/system.md §11.2): a handle is one thing, not a
                 # value to compare.
                 set span_3 to run span_of with scene: scene, value: value

@@ -647,16 +647,28 @@ enum Place {
 
 /// The file `rel` names, if the project may read it (spec/system.md
 /// §7.2): a file of the project, from its root, or one under a folder
-/// `[permissions]` grants to read or write. A project that grants none
-/// says what `read file` always said (`read file`'s rule, kept as it was;
-/// the other operations use [`locate`]).
-fn place(p: &Project, rel: &str) -> Result<Place, Problem> {
+/// `[permissions]` grants to read. A project that grants none says what
+/// `read file` always said. This is the rule of `read file` (`legacy`: an
+/// executable reads the copies it carries) and of the reads S4 built
+/// (`read text of file`, `read bytes of file`, `file p exists`, and with
+/// them `folder p exists`), kept as it was but for the folder: those work
+/// on the disk wherever the project has one, and may also read a folder
+/// granted to write. The other operations use [`locate`].
+fn place(p: &Project, rel: &str, legacy: bool) -> Result<Place, Problem> {
     let refuse = |why: &str| Problem::new("refused", why, rel);
     if rel.is_empty() {
         return Err(Problem::new("not valid", "the path is empty", rel));
     }
-    let root = p.root.as_path();
-    let grants = &p.config.permissions;
+    let (root, in_memory) = match (&p.folder, legacy) {
+        (Some(folder), false) => (folder.as_path(), false),
+        (None, false) => (p.root.as_path(), true),
+        (_, true) => (p.root.as_path(), p.in_memory),
+    };
+    let plain_grants = &p.config.permissions;
+    let may_read = |root: &Path, path: &Path| {
+        plain_grants.may_read(root, path) || (!legacy && plain_grants.may_write(root, path))
+    };
+    let grants = plain_grants;
     let granted = !(grants.read.is_empty() && grants.write.is_empty());
     let given = Path::new(rel);
     let home = granted && (rel == "~" || rel.starts_with("~/"));
@@ -669,19 +681,20 @@ fn place(p: &Project, rel: &str) -> Result<Place, Problem> {
     if inside {
         let full = root.join(given);
         // A project built in memory (`project::from_memory`) has no folder.
-        if p.in_memory {
-            return Ok(Place::Memory(full));
+        if in_memory {
+            let named = given.components().filter(|c| *c != Component::CurDir);
+            return Ok(Place::Memory(root.join(named.collect::<PathBuf>())));
         }
         let missing = || Problem::new("not found", "no such file in the project", rel);
         let (Ok(real_root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
             return Err(missing());
         };
-        if !permissions::within(&real, &real_root) && !grants.may_read(root, &real) {
+        if !permissions::within(&real, &real_root) && !may_read(root, &real) {
             return Err(refuse("the path leads outside the project"));
         }
         return Ok(Place::Disk(real));
     }
-    if !granted || p.in_memory {
+    if !granted || in_memory {
         return Err(refuse(if absolute {
             "the path must be relative to the project root, not absolute"
         } else {
@@ -694,14 +707,14 @@ fn place(p: &Project, rel: &str) -> Result<Place, Problem> {
         root,
         permissions::home().as_deref(),
     ));
-    if !permissions::within(&full, root) && !grants.may_read(root, &full) {
+    if !permissions::within(&full, root) && !may_read(root, &full) {
         return Err(refuse(outside));
     }
     let real = full
         .canonicalize()
         .map_err(|_| Problem::new("not found", "no such file", rel))?;
     let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    if !permissions::within(&real, &real_root) && !grants.may_read(root, &real) {
+    if !permissions::within(&real, &real_root) && !may_read(root, &real) {
         return Err(refuse(
             "the path leads outside the project and the folders granted to read",
         ));
@@ -859,8 +872,8 @@ fn not_in_browser(rel: &str) -> Problem {
 }
 
 /// The bytes of the file `rel`, for `read file` ([`place`]).
-fn read_project(p: &Project, rel: &str) -> Result<Vec<u8>, Problem> {
-    match place(p, rel)? {
+fn read_project(p: &Project, rel: &str, legacy: bool) -> Result<Vec<u8>, Problem> {
+    match place(p, rel, legacy)? {
         Place::Memory(full) => crate::runtime::read_text(p, &full)
             .map(String::into_bytes)
             .map_err(|_| Problem::new("not found", "no such file in the project", rel)),
@@ -873,31 +886,6 @@ fn read_project(p: &Project, rel: &str) -> Result<Vec<u8>, Problem> {
 /// The text of a file of a project in memory (the playground).
 fn memory_text<'p>(p: &'p Project, full: &Path) -> Option<&'p str> {
     p.sources.find(full).map(|id| p.sources.get(id).text())
-}
-
-/// The bytes of the file `rel` ([`locate`]).
-fn read(p: &Project, rel: &str) -> Result<Vec<u8>, Problem> {
-    match locate(p, rel, Need::Read)? {
-        Place::Memory(full) => memory_text(p, &full)
-            .map(|t| t.as_bytes().to_vec())
-            .ok_or_else(|| Problem::new("not found", "no such file in the project", rel)),
-        Place::Disk(real) => {
-            if real.is_dir() {
-                return Err(Problem::new(
-                    "is a folder",
-                    "it is a folder, not a file",
-                    rel,
-                ));
-            }
-            std::fs::read(&real).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Problem {
-                    code: e.raw_os_error().map(i64::from),
-                    ..Problem::new("not found", "no such file", rel)
-                },
-                _ => Problem::system(&e, rel),
-            })
-        }
-    }
 }
 
 /// The text of a value given to an operation.
@@ -1675,19 +1663,15 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
     let path = |i: usize| text_arg(op, args, i);
     let nothing = |r: Result<(), Problem>| r.map(|()| Value::Missing);
     Ok(match op {
-        Op::ReadFile => {
+        Op::ReadFile | Op::ReadText => {
             let rel = path(0)?;
-            read_project(p, rel).and_then(|b| utf8(b, rel))
+            read_project(p, rel, op == Op::ReadFile).and_then(|b| utf8(b, rel))
         }
-        Op::ReadText => {
-            let rel = path(0)?;
-            read(p, rel).and_then(|b| utf8(b, rel))
-        }
-        Op::ReadBytes => read(p, path(0)?).map(|b| Value::Bytes(Bytes::new(b))),
+        Op::ReadBytes => read_project(p, path(0)?, false).map(|b| Value::Bytes(Bytes::new(b))),
         Op::Exists | Op::FolderExists => {
             let rel = path(0)?;
             let folder = op == Op::FolderExists;
-            match locate(p, rel, Need::Read) {
+            match place(p, rel, false) {
                 Ok(Place::Memory(full)) => Ok(Value::Bool(if folder {
                     memory_folder(p, &full)
                 } else {

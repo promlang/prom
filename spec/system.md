@@ -814,9 +814,12 @@ things (typed.md §6.83 has the rest):
   the project root, the checker can then tell where a path written out
   goes (E0420), and a test or an executable gives the same result from
   any folder. `current folder` is there (§9.3) for a program that wants
-  it: `current folder + "/" + p`. An absolute path inside the project is
-  allowed too, as `project folder + "/data/a.csv"` (S4 refused it without
-  grants); `read file` keeps its old rules and messages.
+  it: `current folder + "/" + p`. For the operations S5 adds, an
+  absolute path inside the project is allowed too, as `project folder +
+  "/data/a.csv"`; `read file` and the reads of S4 (`read text of file`,
+  `read bytes of file`, `file p exists`, and with them `folder p exists`)
+  keep S4's rules and messages, which refuse it without grants, and may
+  also read a folder granted to write.
 - **`write` is effective**, and needed for everything that changes the
   disk, inside the project too: `write`, `append`, `make folder`, `move`,
   `copy` (to), `delete`, `touch`, `hold lock` and `open file` for writing

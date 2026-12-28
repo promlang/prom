@@ -60,8 +60,8 @@ examples/support/bugs.prom (lenient: false)	bb6bca470a96d4b89723bea2c8cf25bc
 examples/support/bugs.prom (lenient: true)	bb6bca470a96d4b89723bea2c8cf25bc
 examples/support/support.prom (lenient: false)	98e03bfeceaf9e2da18006f48050cabb
 examples/support/support.prom (lenient: true)	98e03bfeceaf9e2da18006f48050cabb
-selfhost/calls.prom (lenient: false)	1d8360f335c9422fdfce8fc81cff1f36
-selfhost/calls.prom (lenient: true)	1d8360f335c9422fdfce8fc81cff1f36
+selfhost/calls.prom (lenient: false)	8387bd59a4ecd0ec6712ce95b59b6c89
+selfhost/calls.prom (lenient: true)	8387bd59a4ecd0ec6712ce95b59b6c89
 selfhost/checker.prom (lenient: false)	dc37c543ddfa0f5ea8ca8891eea8efcb
 selfhost/checker.prom (lenient: true)	dc37c543ddfa0f5ea8ca8891eea8efcb
 selfhost/dump.prom (lenient: false)	d2a7fcfcc16ad300a733745ed1bb44ad
@@ -94,10 +94,10 @@ selfhost/samples/symbols.prom (lenient: false)	8b4ef585b172f6e74a84884714911a85
 selfhost/samples/symbols.prom (lenient: true)	8b4ef585b172f6e74a84884714911a85
 selfhost/samples/texts.prom (lenient: false)	581949cfd77fa0fea77b235580b27410
 selfhost/samples/texts.prom (lenient: true)	581949cfd77fa0fea77b235580b27410
-selfhost/statements.prom (lenient: false)	1c8204c5034209da98a160723d0aadf8
-selfhost/statements.prom (lenient: true)	1c8204c5034209da98a160723d0aadf8
-selfhost/values.prom (lenient: false)	f4fecc0108503f512332ccb8eb094e1f
-selfhost/values.prom (lenient: true)	f4fecc0108503f512332ccb8eb094e1f
+selfhost/statements.prom (lenient: false)	98c2d7d88cf64859ba8965b5daef4ef5
+selfhost/statements.prom (lenient: true)	98c2d7d88cf64859ba8965b5daef4ef5
+selfhost/values.prom (lenient: false)	0a22f1d93bb10f67c18318de12be3f55
+selfhost/values.prom (lenient: true)	0a22f1d93bb10f67c18318de12be3f55
 tests/fixtures/ast/every_node.prom (lenient: false)	1cc124e96e3834919bcba39e9dc68c2b
 tests/fixtures/ast/every_node.prom (lenient: true)	1cc124e96e3834919bcba39e9dc68c2b
 tests/fixtures/diagnostics/golden/billing.prom (lenient: false)	9fe3e1e1987f9f9bea7a51263dbae563
@@ -326,8 +326,8 @@ tests/fixtures/offline/crossing.prom (lenient: false)	2f27e1e7952e0ef70ef5c26107
 tests/fixtures/offline/crossing.prom (lenient: true)	2f27e1e7952e0ef70ef5c26107747279
 tests/fixtures/offline/descent.prom (lenient: false)	6fb6c4997e0fbb476f93ebc50a291e12
 tests/fixtures/offline/descent.prom (lenient: true)	6fb6c4997e0fbb476f93ebc50a291e12
-tests/fixtures/offline/files/main.prom (lenient: false)	c1fe89ea95090f151f914f44df133e8b
-tests/fixtures/offline/files/main.prom (lenient: true)	c1fe89ea95090f151f914f44df133e8b
+tests/fixtures/offline/files/main.prom (lenient: false)	4e6e4e49c5f1bbd1eb7a9ba1c026b473
+tests/fixtures/offline/files/main.prom (lenient: true)	4e6e4e49c5f1bbd1eb7a9ba1c026b473
 tests/fixtures/offline/fused.prom (lenient: false)	b1fdbcca46ec6709897894db40a135da
 tests/fixtures/offline/fused.prom (lenient: true)	b1fdbcca46ec6709897894db40a135da
 tests/fixtures/offline/gaps.prom (lenient: false)	1d4f178c7cb521df6b9ba6e2e3d5c635

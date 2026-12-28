@@ -10,7 +10,7 @@ examples/shop/shop.prom	562d058135888caad3fd4524706de3da
 examples/support/billing.prom	1e77fc0c9d97eff3daceaf52797af379
 examples/support/bugs.prom	2a484ec79b1978d951fd6c74a4941f1f
 examples/support/support.prom	43ba060c2d562865ae5dd4406da3574c
-selfhost/calls.prom	62200d407d8a8e21e310a5385afdaf0e
+selfhost/calls.prom	6312132d01f08f4fc93868c1bae98aea
 selfhost/checker.prom	a3ff2a025ca4e7e47ce94c113cdb9163
 selfhost/dump.prom	d86080ceb4df78b1fd1a5e904e2820ed
 selfhost/estimate.prom	0c2d84d7f39cfde7188282a91aa6e162
@@ -27,8 +27,8 @@ selfhost/samples/numbers.prom	66b75beff0912f542c3d0ffa29954003
 selfhost/samples/prompts.prom	fcc87c8086358f06e196e981c7236a13
 selfhost/samples/symbols.prom	bd069e66929711857187f900fe226407
 selfhost/samples/texts.prom	de4d909533d3f32a0830d67f95ec6602
-selfhost/statements.prom	0c723843f64a6bcdd38977017b94895e
-selfhost/values.prom	9450e84f230b8549fb0e83957368d39e
+selfhost/statements.prom	cb281aba042af19a3863326d05345e22
+selfhost/values.prom	ebae5e6390413f1400206771a8453065
 tests/fixtures/ast/every_node.prom	9b5140e713e6cb86d33f0bc20ebc1010
 tests/fixtures/diagnostics/golden/billing.prom	7643476dd00217cc943622bb27dd7b1d
 tests/fixtures/diagnostics/golden/main.prom	9ddb78c1e41dfb659784fdc81c154463
@@ -143,7 +143,7 @@ tests/fixtures/offline/codes.prom	cb181590d6ed1a4f4cb4bac009d622a1
 tests/fixtures/offline/comparisons.prom	71a75979eb86d15b822058b4ea44023f
 tests/fixtures/offline/crossing.prom	bb0e680a6d7e55dac55095a8dcf6d3d8
 tests/fixtures/offline/descent.prom	e403a35700efd56287cb15942606eeef
-tests/fixtures/offline/files/main.prom	471236a3518cd2cc43e32a03375b1521
+tests/fixtures/offline/files/main.prom	01b642e2efd4123684bb7668dd0b278a
 tests/fixtures/offline/fused.prom	d24dac80bf4c23434b75d0c46b73a6b3
 tests/fixtures/offline/gaps.prom	ae070ae87fa19bd687ead5a2c95f230e
 tests/fixtures/offline/held.prom	d0ecc7bcc9d8a0d5fcbd5a6e9e11db97

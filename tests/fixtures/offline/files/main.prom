@@ -222,7 +222,7 @@ test "moved, copied and deleted" for moved:
     expect result: yes, no, yes, yes and no
 
 test "failures as outcomes" for failures:
-    expect result: "not found: no such file", "not found: no such file", "is a folder: it is a folder", "already exists: a file is there, not a folder", "not empty: the folder is not empty" and "not found"
+    expect result: "not found: no such file in the project", "not found: no such file", "is a folder: it is a folder", "already exists: a file is there, not a folder", "not empty: the folder is not empty" and "not found"
 
 test "a write outside the folders granted" for refused:
     name: "data/x.txt"

@@ -14954,6 +14954,167 @@ in place, since lowering every flow is more work than its types. Step 8
 then makes `prom` the default and keeps the seed's TIR made by it; step 9
 deletes `lower.rs`, `prom_types.rs` and `ast*.rs`.
 
+### 6.83. Files and folders, as built (M12 S5, PROM-171)
+
+The fifth step of the system layer (spec/system.md §17): files and folders
+(§8 there), the folders of the system, time and random bytes (§9.3,
+§9.5), open files (§8.5) and the rules of §11.2 for the streams they give,
+brought forward from S7. The language side is in core.md §5.18; where the
+design left a choice, system.md's *As built (S5)* says what was chosen.
+(§6.82 is the lowering written in prom, PROM-169.)
+
+**Names.** As in S4 (§6.81), each operation is a call of the built-in its
+words name. The parser reads the statements (`write v to file p`, `make
+folder p`, `move file a to b`, `delete all of folder p`, `close s`, ...)
+in `action_value` when a line starts with one of their verbs and the words
+follow, and goes back without a word said when they do not, so a line
+that started with `write` or `close` before (an error then) reads as it
+did; the statement is an `expression` statement whose value is the call,
+and `try` before it makes the value tried. `hold lock on file p:` is an
+`if` whose condition is the call that takes the lock: no node is new,
+and the trees, the cache's tree codec and `selfhost/dump.prom` are
+unchanged. The values are read where `of` phrases are (`entries of folder
+p`, `details of file p`, `folder part of p`, `open file p for reading`,
+`read line from s`, `read up to n bytes from s`, `project folder`, `time
+now`, ...), `folder p exists` with `file p exists`, `p resolved` and `n
+random bytes` as suffixes, and `p is an absolute path` with `is a
+letter`. `folder entry`, `file details`, `entry kind` are two-word named
+types; `stream` and the plain `outcome` are names that a project's own
+declaration still takes first.
+
+**The checker** (`calls.prom`). One table, `system_signature`, gives for
+each operation what it takes (`text`, `integer`, `stream`, or text or
+bytes), what it gives (`nothing` for a statement), what it does outside
+(`reads files`, `writes files`, `uses the clock`, `uses random bytes`,
+added to `walk.system` and closed over the flows each flow runs, as in
+S4), which of its values are paths read or written, whether `try` may go
+before it, and whether the playground can do it. E0420 (`outside_path`)
+now also covers writing: with no `write` grant at all every operation that
+writes is an error at its line; otherwise a path written out as one text
+is made whole as Rust makes the grants (`checker.permissions` gained
+`writes`, `Permissions::writes`) and must be in one of them. E0421 is
+given when the project is checked for the playground (`project.browser`,
+set by `selfhost::load_memory`, the playground's and `prom-wasm-vm`'s
+way in). A statement whose call gives `nothing` is not W0272. In
+`statements.prom` the lock's `if` always enters its block without `, if
+free` (its `else` counts as ended), and `same_locks` gives E0414 for a
+lock written out as the same text inside it. The handle rules are kept
+on the walk in one record, `held`, so that the walk, copied by each
+`with`, grows by one field and not three: `moved` (each name with how it
+was given away), filled by `values.give_away` where `set b to s`, `add s
+to l`, a list or record written out, and `close s` take a `stream`;
+`type_of_name` reports a read of a moved name (E0410; the fast path for
+names is kept while nothing is moved), `set` of the name holds it again,
+`if` and `when` join what each branch moved; and `outer_vars` and
+`outer_loops`, the names of the flow and the loop items as they were when
+the innermost loop began (shared, not copied), make giving one of them
+away inside it E0412 (`statements.made_outside`). An input of the flow
+is lent (E0410 when given away), and `is`/`is not` on a stream is E0411.
+`give_away` is reached only for a value that is a name, and the joins
+only when something was moved: a first build, which called it for every
+`set` and list item, concatenated the system's names to the built-ins'
+for every call and listed the names made before every loop, made `prom
+check selfhost` 9% slower; as built it costs 2–3% (below).
+
+**Types.** `Type::Problem` became `Type::Builtin(Builtin)`, with
+`Problem`, `Entry` (folder entry) and `Details` (file details), each a
+record registered on demand (`Types::builtin`), `entry kind` an inline
+choice of `file`, `folder`, `link` and `other`; the kept formats code
+them 15, 16 and 17 (`tir/keep.rs`, spec/tir-codec.md). A stream is
+`Type::Dyn` in the typed program, a `Value::Stream` (`value/stream.rs`:
+the path as written and the open file behind a lock, reading through a
+`BufReader` and writing through a `BufWriter`, closed when the last copy
+goes, which flushes), never kept in a cache (`value_codec` refuses it).
+The plain `outcome` is `Type::Outcome(Nothing)`, whose `done` has no
+field (`Types::outcome`, `system::done_nothing`).
+
+**Kernel functions.** No `KFn` is new: `System(code)` takes the 43
+operations (`system::OPS`: index, name, arity and whether it can be
+tried; codes 0 to 85, odd ones refused for the operations that are never
+tried), with any number of values, each given to `system::call` as a
+`Value` (`t_kernel_on` turns each register into one with `to_dyn_in`),
+so the typed VM, native code (through `kernel_apart`) and flows run with
+every value `dyn` (`system::dyn_call` by name) run one function. The
+lock is lowered (`L::hold_lock`): its path, `System(Lock or LockIfFree)`,
+a branch on the yes/no into the block, which ends with `System(Unlock)`;
+`finish` and `hand over` inside it let every lock around them go first
+(`L::locks`), and a run that stops lets its thread's locks go when it
+ends (`system::let_locks_go`). Locks are kept per thread, as each run
+has its own thread.
+
+**Paths and permissions** (`runtime/system.rs` `locate`). `read file`
+keeps `place` and its messages, and so do `read text of file`, `read
+bytes of file`, `file p exists` and `folder p exists`, but for two
+things: they work on the disk from the project folder wherever there is
+one (an executable reads its copies only for `read file`), and they may
+read a folder granted to write. Every other operation makes the path
+whole from the project folder (`Project::folder`: the root for a project
+on disk, the folder an executable started in, none for the playground),
+takes `~` as the home folder only where something is granted, takes `.`
+and `..` away, checks it against what the operation needs (to read: the
+project, a `read` grant or a `write` grant; to write: a `write` grant,
+`Permissions::may_write`), follows the links of the folders above it (and
+of the last part, but for `delete` and the source of `move`), and checks
+it again. In the playground the project's files are read from memory from
+`/`, and anything else is `"not available"`. Writes go to a file of their
+own next to the target (`.name.pid-n.prom-tmp`, made new, `0600` with
+`private`, else the target's permissions kept) and are renamed over it;
+a folder is made with the folders above it; `move` falls back to copy and
+delete across disks for a file; `entries of folder` sorts by name.
+Problems are made by kind with one message per kind on every system
+(`Problem::system`), the system's error number in `code`.
+
+**The platform.** `time now` and `clock now` read `SystemTime` and a
+monotonic `Instant`; random bytes come from `/dev/urandom` on Unix,
+`ProcessPrng` on Windows (`bcryptprimitives`, linked as `raw-dylib`),
+`random_get` on WASI, and in the playground from the page
+(`system::in_browser`, given `Date.now`, `performance.now` and
+`crypto.getRandomValues` by `playground/src/lib.rs`).
+
+**Carried.** The lowered program's bytes name all of it at version 6,
+which no release has read: the two new type codes and the new operation
+codes inside kernel function 52. `tvm/carry_tests.rs` writes, reads back,
+runs and damages the program of `tests/fixtures/offline/files/`, as it
+does the others, both the program made and the one carried working on
+the fixture's folder.
+
+**Equivalence.** The comparison of PROM-164 (every `.prom` file of the
+repository at the base commit and of v0.9.0, v0.12.0 and v0.15.0 —
+checked, tested offline, with fake answers and with estimates, run
+without input, with a flow that is not there, with text, and every test
+case run with its trace, `prom trace`, `prom replay` and `--to-test` —
+on the typed VM and natively, each with and without every value `dyn`)
+compared 28,068 commands and 3,188 traces. 940 differ, all on purpose:
+912 in the note of E0211 (the built-in types now name `stream`) and 32
+in the note of E0401 (the operations that can fail are now named by
+kind), 4 commands showing both; none in a result, a trace or a run's
+message. (The comparison does not mask times of a second or more; none
+differed.) It ran before the checker's handle rules were made cheaper
+(above); that change leaves the output of every file the checker golden
+holds the same but selfhost's own.
+
+**Speed and size.** Release builds of the base commit and of this one,
+alternated at random, 30 rounds (wall min / p10 / median, ms; the same
+output every time):
+
+| command | VM main | VM S5 | native main | native S5 |
+|---|---|---|---|---|
+| `--version` | 3.73 / 4.11 / 4.57 | 3.94 / 4.02 / 4.57 | 3.75 / 4.02 / 4.40 | 3.80 / 4.03 / 4.47 |
+| `check selfhost` | 33.83 / 34.36 / 35.15 | 35.25 / 35.29 / 36.70 | 33.80 / 34.15 / 34.94 | 34.68 / 34.77 / 35.94 |
+| `check examples/shop` | 4.66 / 4.82 / 5.53 | 4.62 / 4.74 / 5.54 | 4.66 / 4.77 / 5.28 | 4.54 / 5.09 / 5.39 |
+| `test examples --offline` | 6.16 / 6.26 / 6.93 | 6.00 / 6.13 / 6.68 | 5.74 / 6.03 / 6.51 | 5.89 / 6.12 / 6.50 |
+| `test shop.prom --offline` | 4.78 / 4.85 / 5.73 | 5.08 / 5.16 / 5.96 | 4.97 / 5.15 / 5.85 | 5.02 / 5.13 / 5.58 |
+| `run fib.prom` (n 20) | 5.21 / 5.71 / 6.44 | 5.54 / 5.61 / 6.39 | 5.34 / 5.48 / 5.92 | 5.56 / 5.68 / 6.29 |
+| `run records.prom` (n 2000) | 29.66 / 29.95 / 31.36 | 29.89 / 30.41 / 31.25 | 8.06 / 8.53 / 9.02 | 8.45 / 8.60 / 9.11 |
+| `test asks.prom --offline` | 36.68 / 36.86 / 38.17 | 36.11 / 36.44 / 37.81 | 36.76 / 36.83 / 37.73 | 35.96 / 36.63 / 37.65 |
+
+Runs are as fast as before. `check selfhost` is 2–3% slower (0.6–0.9
+ms at p10; CPU 1.3–2.4% at the median): the checker has some forty more
+built-ins to tell apart and follows handles (above). prom grows by
+313,936 bytes stripped (11,218,840 → 11,532,776, +2.8%); the
+playground's `.wasm`, after `wasm-opt -Oz`, by 111,640 bytes (2,402,848
+→ 2,514,488), 29,940 with brotli (719,667 → 749,607, +4.2%).
+
 ### 6.84. Lowering's types in prom, made fast (PROM-172)
 
 §6.82 left `selfhost/lower.prom` 13 times slower than the Rust it

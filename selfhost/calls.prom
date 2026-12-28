@@ -72,7 +72,7 @@ flow shown_builtin name as text, gives text:
     when name is "random bytes":
         finish with "n random bytes"
     when name is "write to file" or "append to file":
-        finish with (name split by " to ") joined with " v to "
+        finish with name split by " to " joined with " v to "
     when name is "write to file, private":
         finish with "write v to file p, private"
     when name is "write to":
@@ -144,7 +144,6 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         set args to arguments of value
         set all to run builtins
         set system_ops to run system_names
-        set all to all + system_ops
         set name to ""
         set callee to function of value
         when callee is "name":
@@ -152,7 +151,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         otherwise:
             set name to ""
         set fixed to run fixed_kind with name: name
-        if name is not one of all and fixed is "":
+        set known to name is one of all or name is one of system_ops
+        if not known and fixed is "":
             set note to "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
             set span to run values.span_of with scene: scene, value: function of value
             set expr_text to run values.expr_text with value: function of value
