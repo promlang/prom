@@ -75,6 +75,17 @@ fn engine_tests() -> Vec<(String, String)> {
     vec![("main.prom".into(), super::tests::SRC.to_string())]
 }
 
+/// The offline tests of `bytes` (spec/typed.md §6.77): its type, kernel
+/// functions and constants.
+fn bytes() -> Vec<(String, String)> {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/offline/bytes.prom");
+    vec![(
+        "main.prom".into(),
+        std::fs::read_to_string(path).expect("text"),
+    )]
+}
+
 fn unsound() -> Vec<(String, String)> {
     vec![("main.prom".into(), UNSOUND.to_string())]
 }
@@ -229,7 +240,7 @@ fn run(p: &Project, m: usize, name: &str, inputs: serde_json::Value, dynamic: bo
 
 #[test]
 fn a_carried_program_is_the_program_made() {
-    for files in [support(), engine_tests(), unsound()] {
+    for files in [support(), engine_tests(), unsound(), bytes()] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
         let there = carried(&files, bytes.clone()).expect("carried");
@@ -255,6 +266,13 @@ fn a_carried_program_runs_as_the_program_made() {
             serde_json::json!({"items": [{"amount": 7}, {"amount": 2}, {}]}),
         ),
         (unsound(), "risky", serde_json::json!({"assessment": {}})),
+        (bytes(), "hex_of", serde_json::json!({"t": "héllo"})),
+        (bytes(), "parts", serde_json::json!({"t": "a,b,c"})),
+        (
+            bytes(),
+            "cut",
+            serde_json::json!({"l": [1, 2, 3, 250, 7], "a": 2, "z": 4}),
+        ),
         (
             unsound(),
             "tone",
@@ -336,7 +354,7 @@ fn with_checksum(modules: &[(String, Vec<u8>)], typed: &[u8], dynamic: &[u8]) ->
 
 #[test]
 fn bytes_that_are_not_a_lowered_program_are_refused() {
-    for files in [support(), unsound(), engine_tests()] {
+    for files in [support(), unsound(), engine_tests(), bytes()] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);
         let parts = lowered::split(&good).expect("whole");

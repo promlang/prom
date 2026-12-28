@@ -34,7 +34,9 @@ primitives), `src/cache/value_codec.rs` (values, §7.6).
 - The container (§3) has its own version, `1`, after its magic text.
 - The type table, the typed program and the TIR share one version, written
   first in the type table (§4): `6` (`keep::FORMAT`). Version 6 added each
-  flow's questions and whether its ownership is explicit (§7.10, §7.11);
+  flow's questions and whether its ownership is explicit (§7.10, §7.11),
+  and is the first to name `bytes` (type 13, kernel functions 36 to 51,
+  values of kind 10: typed.md §6.77);
   versions 1 to 5 were only ever read by the build of prom that wrote them.
 - A reader takes one version of each and refuses any other. Changing any
   layout below changes the version.
@@ -149,6 +151,7 @@ field: str name, u32 type, bool optional
 | 10 | a record type | `uint` its module, `uint` its place among the module's declarations |
 | 11 | a choice | `opt (uint module, uint place)` where it is declared (none for `one of a, b` written in place), `list str` its options |
 | 12 | a structural record | `list (str name, u32 type)` |
+| 13 | bytes (typed.md §6.77) | |
 
 Refused (`Types::from_table`): a type there twice, a list, table, optional
 or structural record that names a type not before it in the table (a writer
@@ -396,8 +399,18 @@ n), 11 characters, 12 trim, 13 lower, 14 upper, 15 lines, 16 starts with,
 17 ends with, 18 contains, 19 split, 20 join, 21 text of, 22 number of,
 23 integer of, 24 is a letter, 25 is numeric, 26 is a mark, 27 normalize,
 28 decompose, 29 character of, 30 list has, 31 character code, 32 character
-codes, 33 position, 34 unsigned text, 35 hex. The same numbers name the
-kernel functions to the machine code (`keep::kfn_code`).
+codes, 33 position, 34 unsigned text, 35 hex; on bytes (typed.md §6.77):
+36 bytes of a text, 37 bytes of a list, 38 text of bytes, 39 hex of bytes,
+40 digest, 41 byte at, 42 part of bytes, 43 join bytes, 44 starts with,
+45 ends with, 46 contains, 47 position, 48 an integer at (kind n), 49 an
+integer as bytes (kind n), 50 add a byte, 51 set an integer at (kind n).
+The same numbers name the kernel functions to the machine code
+(`keep::kfn_code`).
+
+A kind of integer of fixed width (`runtime::bytes::IntKind::code`) is
+n = width in bytes (1, 2, 4 or 8) + 16 if signed + 32 if a float + 64 if
+big endian + 128 if its order is written. Refused: n of 256 or more, another
+width, a float of 1 or 2 bytes or not signed, big endian without its order.
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a
 `binop` (`u8`: 0 or, 1 and, 2 `=`, 3 `≠`, 4 `<`, 5 `≤`, 6 `>`, 7 `≥`, 8 `+`,
@@ -428,7 +441,11 @@ number `f64`; 3 no; 4 yes; 5 missing; 6 a list, `list value`; 7 a record,
 names, each once, a name being a `uint` k: the k-th name of this value
 when it was met before, else (k is the number of names met so far) followed
 by its `str`; 8 an answer of a choice, `str`; 9 a table, `list (str key,
-value)`, each key once. Nested at most 4,000 deep.
+value)`, each key once; 10 bytes, a `count` then that many bytes. Nested at
+most 4,000 deep.
+
+Bytes have no constant of their own: `empty bytes` is the constant text
+`""` (tag 3) in a register of type bytes, which have the layout of text.
 
 ### 7.7 Records, calls and switches
 

@@ -14385,7 +14385,12 @@ zigzagged signed numbers, 8-byte little-endian doubles, texts and lists
 with their length first, and no alignment, so it is the same on every
 target. `keep`'s format is 6: it now writes each flow's questions (the
 type written after `answer is`, the model, the documents by name, the
-values asked about) and whether the flow's ownership is explicit.
+values asked about) and whether the flow's ownership is explicit. It
+covers `bytes` (§6.77) as that change wrote it: the type (13), the kernel
+functions 36 to 51 with their kinds of integer, checked as
+`IntKind::of_code` checks them, and bytes values in constants (kind 10);
+the shape `Schema::Bytes` of an answer or input is made again from the
+type written, as every shape is.
 
 **What is made again when it is read, not written.** What a question is
 told: the shape of its answer is made from the type written and the
@@ -14475,7 +14480,12 @@ pretended answers on their machine code and with `PROM_ENGINE=vm`, each
 also with `PROM_EVERY_FLOW_DYN=1`, the trace each saves, and `--help`:
 120 results, the same but for what `prom build` prints of the
 executable's size, rounded to 0.1 MB, which moves for seven of them
-(11.1 → 11.2 MB).
+(11.1 → 11.2 MB). Again after `bytes` (§6.77) was merged, on main
+a1c8792: those ten programs, 120 results, and `prom build` of each of the
+43 flows of `tests/fixtures/offline/bytes.prom` that has tests, run with
+each test's inputs in the same four ways, 406 results: the same but for
+the size printed (11.3 → 11.4 MB for nine of the ten, 12.4 → 12.5 MB for
+the 43).
 
 **Speed and size.** An executable starts sooner: main and this change
 alternated at random, 30 runs each after 3 not counted (p10 of wall
