@@ -8,8 +8,8 @@ use crate::project::{Project, from_memory};
 use crate::runtime::tir::keep;
 use crate::typed::values::Gen;
 
-/// The flows of the typed engine's tests that do not ask (a program that
-/// asks is not kept).
+/// The flows of the typed engine's tests that do not ask (the programs
+/// that ask are kept too: `carry_tests`).
 fn source() -> String {
     let src = super::tests::SRC;
     src[..src.find("flow together_ask").expect("the last flow")].to_string()

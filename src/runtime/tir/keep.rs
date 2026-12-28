@@ -2,7 +2,9 @@
 //! §6.10): the type table the TIR names, then each flow's TIR as the typed
 //! engines run it (ownership explicit and verified), with the signature
 //! ownership gave it and whether the checker found its types may not hold
-//! (W0280).
+//! (W0280). Each flow's questions are kept as they are written (the type
+//! after `answer is`, the documents by name), and what they are told is
+//! made again from the project when they are read ([`asks_of_project`]).
 //!
 //! The type table has no types of expressions or variables (they are found
 //! by the addresses of the trees of one process, [`Types`]): only what
@@ -182,8 +184,9 @@ pub(crate) fn read_types(r: &mut Reader) -> Option<(Types, Vec<bool>)> {
 }
 
 /// The bytes of `t`'s TIR alone, read back by [`decode_tir`]: for the
-/// program linked into prom (`tvm::linked`); `None` for what is not kept
-/// (the shapes of the answers of questions are not written).
+/// program linked into prom (`tvm::linked`), whose flows ask nothing;
+/// `None` for a flow that asks (its questions' shapes would be made from a
+/// project the image does not have), or whose ownership is not explicit.
 pub(crate) fn encode_tir(t: &Tir) -> Option<Vec<u8>> {
     if !t.asks.is_empty() || !t.owned {
         return None;
@@ -849,7 +852,7 @@ fn room(n: usize) -> usize {
     n.min(1 << 12)
 }
 
-/// `None` when the TIR holds what is not kept (questions).
+/// `None` when a constant cannot be written.
 fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
     w.str(&t.name);
     w.len(t.regs.len());

@@ -14367,6 +14367,149 @@ declarations, the `Lit` values of tests, and their types);
 codec, so that `prom build`'s executables and the selfhost image carry
 the lowered program and the declarations instead of trees.
 
+### 6.79. The lowered program as bytes: executables lower nothing when they start (PROM-165)
+
+The sixth step of PROM-156 (removing the Rust syntax tree): one versioned
+encoding of a lowered program, [tir-codec.md](tir-codec.md), which the
+executables `prom build` makes carry instead of syntax trees, and which
+the lowering written in prom (step 7) will produce. (§6.77 is PROM-163's.)
+
+**What it holds.** A lowered program is a container (magic text, version
+1, an 8-byte checksum of the rest) of three parts: each module's
+declarations (`decls::codec`, the `ModuleDecls` of §6.78, by the module's
+file), the typed program (`tir::keep`, the format the project's cache
+already kept, §6.10: the type table, then each flow's TIR, its signature
+and whether its types may not hold), and every flow lowered with every
+value `dyn` before ownership (§6.74). The layout is LEB128 numbers,
+zigzagged signed numbers, 8-byte little-endian doubles, texts and lists
+with their length first, and no alignment, so it is the same on every
+target. `keep`'s format is 6: it now writes each flow's questions (the
+type written after `answer is`, the model, the documents by name, the
+values asked about) and whether the flow's ownership is explicit.
+
+**What is made again when it is read, not written.** What a question is
+told: the shape of its answer is made from the type written and the
+module's declarations (`Runtime::schema`), and each document's file from
+the module's `knowledge` lines and the project's documents
+(`Runtime::document_path`), as lowering does. So the bytes need no
+`value::Schema` codec, and a kept program whose documents moved finds
+them where they are now. Likewise each input's shape (as before) and how
+each flow runs (`tvm::modes_of`).
+
+**Executables (`prom-program 5`).** `prom build` writes the project's
+lowered program (`runtime::lowered_program`: the typed program as it ran
+in `prom build`, with the signatures ownership gave it, and each flow
+lowered `dyn` with its layouts) where it wrote each module's tree and the
+checker's types (`ast_codec`, `typing`). At start the executable makes the
+project of its files with each module's declarations from the bytes and
+no tree (`Ast::decls_only`), reads the type table and checks it against
+the declarations, reads every flow's TIR and verifies it as lowering does,
+checks the flows are the project's, and runs them
+(`Runtime::carry_program`): nothing is lowered or type-checked, no tree
+is decoded. A flow that runs with every value `dyn` (one whose types may
+not hold, or every flow under `PROM_EVERY_FLOW_DYN=1`) takes the carried
+flows lowered `dyn`, read the first time one runs, found in turn from the
+flow run as lowering finds them, then pruned, made exact, given explicit
+ownership and verified, as if just lowered (`tir_dynamic_each`): the same
+program as `prom run` makes, and the same native code is found by each
+flow's fingerprint. Bytes that are not such a program print
+`<name>: the program in this executable cannot be read: <why>` and exit
+with 1.
+
+**Refusing what is not one.** Every count is checked against the bytes
+left before anything is made of it, every tag and flag against those
+there are, every type, register, block, constant and call against the
+lists it names into, nested types and values against a depth; a part
+must be used to its last byte. The checksum refuses bytes cut or changed
+anywhere before any part is read, and what gets past it is checked
+against the project and verified. `carry_tests` writes the lowered
+program of three projects (one with questions, documents, several
+modules and tests; one flow for each typed instruction; one whose flows
+run with every value `dyn`), reads it back into a project with no tree
+and finds the same declarations, the same TIR, modes and dumps, the same
+bytes when written again, and the same results and questions on every
+run, `dyn` or not; then changes the bytes at random (a bit, a run of
+bytes, cut, a byte put in or taken out), whole and each part behind a
+checksum that matches, 1,200 times over, and reads made-up bytes of
+every length up to 300: refused, never a panic.
+
+**The selfhost image (format 7)** holds each selfhost file's declarations
+as `decls::codec` bytes where it held a tree of them (§6.78): decoded the
+first time a module's declarations are read (`Ast::lazy_decls`), never
+into a tree; 859,018 → 827,081 bytes. **Programs that ask** are kept
+between processes: the second `prom test examples/support --offline`
+reads the program kept with the project (read and verified in 18 µs)
+instead of lowering it again.
+
+**For a writer in prom (step 7).** Every number but doubles and the
+checksum is LEB128, and every list says its length first, so a writer
+fills one list of bytes front to back (with prom's `bytes` type, §6.77,
+or a list of integers 0 to 255), with integers as bits (§6.75) for the
+groups of seven bits; a part that is itself bytes is written apart and
+then put in after its length.
+
+**Same output.** Main (284436b) and this change, compared byte for byte
+as in §6.78 (every `.prom` file of the repository and of the tags
+v0.9.0, v0.12.0 and v0.15.0, on `native` and `vm`, each also with
+`PROM_EVERY_FLOW_DYN=1`; `check`, `test`, `run`, traces, `prom trace`,
+`prom replay` and `--to-test`, `prom serve`): 26,820 commands, 2,672
+traces among them; none differs. `prom build` of ten programs (the six
+examples with one flow, `examples/support/support.prom` with its three
+modules, three bench programs), each prom with the runtime library of
+its own source, and the executables run with each test's inputs and
+pretended answers on their machine code and with `PROM_ENGINE=vm`, each
+also with `PROM_EVERY_FLOW_DYN=1`, the trace each saves, and `--help`:
+120 results, the same but for what `prom build` prints of the
+executable's size, rounded to 0.1 MB, which moves for seven of them
+(11.1 → 11.2 MB).
+
+**Speed and size.** An executable starts sooner: main and this change
+alternated at random, 30 runs each after 3 not counted (p10 of wall
+time, ms, and of CPU time), on machine code: `fib` with n = 1 5.99 → 4.68
+(CPU 4.34 → 3.06; fastest run 5.83 → 4.56), n = 20 6.05 → 4.91 (CPU 4.39
+→ 3.18); `records` (n = 2,000) 8.99 → 7.79 (CPU
+7.31 → 6.21); with `PROM_ENGINE=vm`, `fib` 5.84 → 4.71, `records` 30.25 →
+29.16; about 1.2 ms (a fifth of `fib`'s run) that went to decoding the
+trees and lowering. The two programs that ask take as long (37 ms, 122 ms:
+the provider used here is a shell script). `prom` itself (p10, 20 runs,
+`native` / `vm`): `--version` 3.84 → 3.75 / 3.90 → 3.77, `check selfhost`
+31.83 → 32.15 / 31.64 → 31.59, `check examples/shop` 4.43 → 4.40 / 4.61 →
+4.75, `test examples --offline` 5.81 → 5.63 / 5.78 → 5.66, `test
+examples/shop/shop.prom --offline` 4.98 → 4.77 / 4.90 → 4.67, `run
+bench/programs/fib.prom` (n = 20) 5.01 → 5.17 / 5.33 → 5.24, `run
+bench/programs/records.prom` (n = 2,000) 8.17 → 8.00 / 29.03 → 29.32, a
+test of 2,000 pretended record answers with a document 35.89 → 36.11 /
+35.63 → 35.78: within the noise. `prom` for aarch64-apple-darwin,
+stripped: 10,838,632 → 10,871,816 bytes (+33,184: the readers and
+writers of the declarations, the questions and the container, and the
+flows lowered `dyn` taken from bytes); `libprom_rt.a` 19,302,160 →
+19,364,808; an executable +57,744 to +74,256 (its program is now its
+TIR, not its trees; the tree's codec and lowering are still linked, see
+below). The seed is unchanged. The browser playground's module
+(`wasm-opt -Oz`): 2,278,858 → 2,268,502 bytes, gzip -9 903,086 →
+885,862, brotli -q 11 693,165 → 680,463 (−12,702: the image's
+declarations are smaller than their trees).
+
+**What still reads the tree:**
+
+- lowering (`tir::lower`, `lower_decls`, `Bridge::new`, `is_unsound`)
+  with the checker's types found by the tree's addresses (`types.rs`,
+  `prom_types.rs`), in `prom` and in `prom build`: until lowering is
+  written in prom and writes this format (step 7);
+- the selfhost image's declarations are made from each file's tree when
+  prom is built (`linking::declarations`), and the project with every
+  tree for a flow that leaves the typed engines: step 7;
+- an executable no longer reads a tree, but the runtime library is
+  still the whole crate, so the tree's codec (`ast_codec`) and lowering
+  are linked into it, unused; they go when the tree does (step 9) or
+  when the runtime library is cut down to what an executable runs;
+- `prom fmt`'s lists (`fmt::list_places`): step 7;
+- the tree, its codec and reader, the parse cache, `prom ast`: deleted
+  in step 9.
+
+**Next** (PROM-156): step 7, lowering written in prom, producing this
+format.
+
 ### 6.80. Every file read by a check kept under its own text (PROM-166)
 
 A fix to the cache of what the prom parser reads of each file
