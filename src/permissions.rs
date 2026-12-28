@@ -6,10 +6,11 @@
 //! again ([`Permissions::may_read`]).
 //!
 //! Without a grant a program may read the files of its own project, as
-//! `read file` always could; that is all S4 has to grant (spec/system.md
-//! §17). The other kinds (`write`, `environment`, `run`, `network`, `tasks`,
-//! `unsafe`) are read and checked here so that a `prom.toml` written for
-//! later steps is accepted now; no operation uses them yet.
+//! `read file` always could, and write none. `read` and `write` grant
+//! folders (steps S4 and S5, spec/system.md §17); the other kinds
+//! (`environment`, `run`, `network`, `tasks`, `unsafe`) are read and checked
+//! here so that a `prom.toml` written for later steps is accepted now; no
+//! operation uses them yet.
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -114,17 +115,29 @@ impl Permissions {
     /// compared with its links followed too, so a link that leads out of
     /// one is refused (spec/system.md §7.2).
     pub fn may_read(&self, root: &Path, path: &Path) -> bool {
+        in_any(self.read.iter().chain(&self.write), root, path)
+    }
+
+    /// Whether `path` (whole, its links followed) is in a folder the
+    /// program may write, make and delete in (`write`, spec/system.md
+    /// §7.2): nothing may be written without one, not even in the project.
+    pub fn may_write(&self, root: &Path, path: &Path) -> bool {
+        in_any(self.write.iter(), root, path)
+    }
+
+    /// The folders the program may write in, each made whole as
+    /// [`Permissions::reads`] makes them.
+    pub fn writes(&self, root: &Path) -> Vec<String> {
         let home = home();
-        self.read.iter().chain(&self.write).any(|f| {
-            if f == "*" {
-                return true;
-            }
-            let folder = plain(&whole(f, root, home.as_deref()));
-            if within(path, &folder) {
-                return true;
-            }
-            folder.canonicalize().is_ok_and(|real| within(path, &real))
-        })
+        self.write
+            .iter()
+            .map(|f| {
+                if f == "*" {
+                    return "*".to_string();
+                }
+                slashed(&whole(f, root, home.as_deref()))
+            })
+            .collect()
     }
 
     /// Adds what `--allow read=data,write=out` grants (spec/system.md §18
@@ -157,6 +170,22 @@ impl Permissions {
         }
         Ok(())
     }
+}
+
+/// Whether `path` is in one of the granted `folders`, each as written
+/// (relative to `root`, `~` the home folder) or with its links followed.
+fn in_any<'a>(folders: impl Iterator<Item = &'a String>, root: &Path, path: &Path) -> bool {
+    let home = home();
+    folders.into_iter().any(|f| {
+        if f == "*" {
+            return true;
+        }
+        let folder = plain(&whole(f, root, home.as_deref()));
+        if within(path, &folder) {
+            return true;
+        }
+        folder.canonicalize().is_ok_and(|real| within(path, &real))
+    })
 }
 
 /// The home folder, when it is known.

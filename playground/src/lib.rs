@@ -68,7 +68,21 @@ pub fn documents(docs: Option<&str>) -> Vec<(String, String)> {
 
 static LAST_PANIC: Mutex<String> = Mutex::new(String::new());
 
-/// Remember the message of a crash so the page can show it.
+// The page's clock and random numbers, for `time now`, `clock now` and
+// `n random bytes` (spec/system.md §16.3).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Date, js_name = now)]
+    fn date_now() -> f64;
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
+    #[wasm_bindgen(js_namespace = crypto, js_name = getRandomValues)]
+    fn get_random_values(buf: &mut [u8]);
+}
+
+/// Remember the message of a crash so the page can show it, and give the
+/// prom runtime the page's clock and random numbers.
 #[wasm_bindgen(start)]
 pub fn start() {
     std::panic::set_hook(Box::new(|info| {
@@ -76,6 +90,17 @@ pub fn start() {
             *last = info.to_string();
         }
     }));
+    #[cfg(target_arch = "wasm32")]
+    prom::runtime::system::in_browser(prom::runtime::system::Browser {
+        now: date_now,
+        clock: performance_now,
+        // `getRandomValues` fills at most 65536 bytes at a time.
+        random: |buf| {
+            for chunk in buf.chunks_mut(65536) {
+                get_random_values(chunk);
+            }
+        },
+    });
 }
 
 /// The message of the last crash, if any.

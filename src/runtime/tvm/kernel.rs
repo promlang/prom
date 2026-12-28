@@ -371,9 +371,8 @@ impl<'p> Runtime<'p, '_> {
                 }
                 KFn::ReadFile => {
                     use crate::runtime::system::{Op, call};
-                    let Value::Text(s) =
-                        call(self.p, Op::ReadFile, false, fl.text(fr, a[0]).as_str())?
-                    else {
+                    let path = Value::Text(fl.text(fr, a[0]).clone());
+                    let Value::Text(s) = call(self.p, Op::ReadFile, false, &[path])? else {
                         unreachable!("the text of a file")
                     };
                     std::ptr::write(out as *mut Text, s);
@@ -383,7 +382,11 @@ impl<'p> Runtime<'p, '_> {
                 KFn::System(code) => {
                     use crate::runtime::system::{Op, call};
                     let (op, tried) = Op::of_code(code).expect("a system operation");
-                    let v = call(self.p, op, tried, fl.text(fr, a[0]).as_str())?;
+                    let args: Vec<Value> = a
+                        .iter()
+                        .map(|r| l.to_dyn_in(fl.ty(*r), fl.at(fr, *r), Some(&mut self.tvm.cx)))
+                        .collect();
+                    let v = call(self.p, op, tried, &args)?;
                     self.t_adopt_made(prog, fl, fr, dst, &v)?;
                 }
                 KFn::OrStop => {

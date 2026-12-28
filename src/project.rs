@@ -194,6 +194,14 @@ pub struct Project {
     pub entry: Option<usize>,
     /// Built by [`from_memory`]: every file is in `sources`, none on disk.
     pub in_memory: bool,
+    /// The folder on disk the operations of the system layer start from
+    /// (spec/system.md §8.1, `project folder`): the root of a project read
+    /// from disk; the folder an executable made by `prom build` was started
+    /// in; none in the browser playground, which has no disk.
+    pub folder: Option<PathBuf>,
+    /// Checked for the browser playground (spec/system.md §16.3): what it
+    /// cannot do is an error of the check (E0421).
+    pub browser: bool,
     /// Which modules a run lowers, by number, when not all of them: a file
     /// given alone without `prom.toml` whose check reported no error, in a
     /// folder where files it does not use have errors. Only the modules the
@@ -499,6 +507,7 @@ fn load_parts(
 
     (
         Project {
+            folder: Some(root.clone()),
             root,
             config,
             has_config,
@@ -507,6 +516,7 @@ fn load_parts(
             knowledge,
             entry,
             in_memory: false,
+            browser: false,
             lowers: None,
             shapes: Default::default(),
         },
@@ -1087,6 +1097,8 @@ fn from_memory_parts<'f>(
             knowledge,
             entry,
             in_memory: true,
+            folder: None,
+            browser: false,
             lowers: None,
             shapes: Default::default(),
         },

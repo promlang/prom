@@ -2,7 +2,9 @@
 
 Status: **design** (PROM-158, M12 T1); steps S1 and S2 (§3, §4) are built
 (PROM-159, [typed.md](typed.md) §6.75), S3 (§5, PROM-163, typed.md
-§6.77), and S4 (§6, §7, PROM-168, typed.md §6.81); the rest is not. It is the contract
+§6.77), S4 (§6, §7, PROM-168, typed.md §6.81), and S5 (§8, the folders,
+time and random bytes of §9.3 and §9.5, and §11's rules for streams,
+PROM-171, typed.md §6.83); the rest is not. It is the contract
 for M12 (PROM-126): a low-level layer
 in prom good enough to write prom's own runtime, so that the last Rust
 (about 83,000 lines today, most of it the runtime and its two engines) can
@@ -803,6 +805,87 @@ by a value is an error today, so none of these changes an existing program):
                | (file | folder) <value1> exists
                | open file <value1> for (reading | writing | appending)
 ```
+
+*As built (S5)*, where the design left a choice, was silent, or said two
+things (typed.md §6.83 has the rest):
+
+- **Relative paths stay at the project root**, for every operation, not
+  at the current folder (§8.1): the grants of `prom.toml` are relative to
+  the project root, the checker can then tell where a path written out
+  goes (E0420), and a test or an executable gives the same result from
+  any folder. `current folder` is there (§9.3) for a program that wants
+  it: `current folder + "/" + p`. An absolute path inside the project is
+  allowed too, as `project folder + "/data/a.csv"` (S4 refused it without
+  grants); `read file` keeps its old rules and messages.
+- **`write` is effective**, and needed for everything that changes the
+  disk, inside the project too: `write`, `append`, `make folder`, `move`,
+  `copy` (to), `delete`, `touch`, `hold lock` and `open file` for writing
+  or appending. Without any `write` grant each of them is E0420 wherever
+  its path comes from; with grants, a path written out in none of them
+  is. A folder granted to write may be read. A path worked out while
+  running is checked then, after the links of the folders above it are
+  followed (the last part is not followed for `delete` and the source of
+  `move`, which act on a link itself).
+- **Executables work on the disk** from the folder they are started in,
+  which is their project folder: relative paths and the grants of the
+  `prom.toml` they carry start there (S4 deferred the grants to this).
+  `read file` still reads the copies they carry. So an executable built
+  from a project and started in the project's folder does what `prom run`
+  does there.
+- **The playground** (§16.3) reads the project's files it holds, from
+  `/`, which is also its `project folder` and `current folder`; the
+  checker refuses what it cannot do with E0421 (writing, folders made,
+  moved or deleted, locks, open files, `temporary folder`, `user cache
+  folder`), and the run says the same with kind `"not available"` if it
+  gets there. `time now`, `clock now` and `n random bytes` come from the
+  browser (`Date.now`, `performance.now`, `crypto.getRandomValues`).
+- **Names.** Each operation is a call of the built-in its words name,
+  the values left out: `"write to file"`, `"write to file, private"`,
+  `"append to file"`, `"make folder"`, `"move file"`, `"copy file"`,
+  `"delete all of folder"`, `"hold lock on file, if free"`, `"open file
+  for reading"`, `"read up to bytes from"`, `"write to"` (a stream),
+  `"project folder"`, `"time now"`, `"random bytes"`, ... A statement is
+  an expression statement whose value is the call (no new node), and
+  gives `nothing`: `try` before it gives the plain `outcome`, `outcome of
+  nothing`, whose `done` has no field. `hold lock on file p:` is read as
+  an `if` whose condition is the call that takes the lock (yes, or with
+  `, if free` no when another process holds it); lowering lets the lock
+  go at the block's end and before each `finish` and `hand over` inside
+  it, and a run that stops lets every lock it holds go.
+- **`copy folder`** of the grammar is not built: §8.3 has `copy file`
+  only, and copying a tree is a loop over `entries of folder`.
+- **Streams** have the type `stream`, a name a project may still declare
+  for itself. The checker applies §11.2 to streams (built here, before S7
+  makes it general): `set b to s`, putting `s` in a list or a record,
+  `add s to l` and `close s` give it away, and reading it after, on any
+  path, is E0410; giving it to a flow with `run` lends it, and a flow
+  lent a stream cannot give it away (E0410: the flows that *take* a handle
+  wait for S7); comparing streams is E0411; giving away in a loop a
+  stream made before it is E0412. A record or list holding a stream is
+  not followed yet (S7). The run keeps a closed stream's operations
+  failing with kind `"closed"` for the cases the checker cannot see.
+- **`read line from s`** strips `\n` and a `\r` before it, and gives
+  `missing` at the end; a last line without `\n` is still a line.
+- **Locks** are `flock`-style advisory locks on Unix and `LockFileEx` on
+  Windows (Rust's `File::lock`), on a file made if needed and never
+  truncated. E0414 is reported for the same path written out as text
+  (after `.` and `..` are taken away); the run refuses the same file
+  again (compared by `permissions::slashed`, links followed) with kind
+  `"not valid"`.
+- **Messages** are the same on every system: the problem's `message` is
+  fixed for each kind (`no such file or folder`, `it is a folder`, `the
+  folder is not empty`, ...), and the system's own error number is in
+  `code`. `read text of file`, `read bytes of file` and `file p exists`
+  keep the words of S4.
+- **`touch file p`** fails with `"not found"` when `p` is not there: it
+  changes a time, it does not make files.
+- **`p is an absolute path`** is yes for a path from `/` on every system
+  (it is on the drive of the project's folder on Windows, as in
+  `prom.toml`), and on Windows also for a drive (`C:/a`) or a share.
+- **`prom check`'s summary** shows `writes files`, `uses the clock` and
+  `uses random bytes` after `system` (or `ai`), as `reads files`.
+- **`n random bytes`** with `n` below 0 stops the run; more than 1 GB at
+  once is a failure of kind `"too large"`.
 
 ---
 
@@ -1622,10 +1705,10 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S2** (built, PROM-159) | Integers as bits (§4) | FNV-1a, `hash128` and the 4-lane checksum in prom (`cache/bytes.rs` `fnv`, `sum`; `cache/mod.rs` `hash128`), compared with Rust on every cache entry of the test corpus |
 | **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
 | **S4** (built, PROM-168) | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
-| **S5** | Files and folders (§8.1 to §8.4); `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
+| **S5** (built, PROM-171) | Files and folders (§8.1 to §8.4), and open files (§8.5) with §11.2's rules for streams, brought forward from S7; `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** | The user store (§15) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
 | **S6** | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
-| **S7** | Handles and their checker rules (§11: E0410 to E0412); open files (§8.5); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
+| **S7** | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
 | **S9** | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom | `cli/serve.rs` (889) deleted; `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates |
 | **S10** | `unsafe` (§14): `[permissions] unsafe`, machine types, memory records, raw operations, atomics, foreign and exported flows, E0430 to E0433, on both engines; first user: `k_text_eq` in prom, compared with the Rust one | the way for S11 and S12 |
@@ -1725,9 +1808,9 @@ To be added to [errors.md](errors.md) by the step that builds each.
 | E0401 | S4 | `try` before something that is not a system operation (a flow's `run`, a built-in that cannot fail for outside reasons) |
 | E0403 | S4 | A line that starts with `try` and keeps nothing: ignoring a failure is written out |
 | E0404 | S3 | A fixed-width integer above 8 bits without `little endian` or `big endian` |
-| E0410 | S7 | A handle used after it was given away (stored, sent, given to a flow that takes it) |
-| E0411 | S7 | A handle in two places at once, compared, shown as text, given to `ask`, written in a test or taken as JSON |
-| E0412 | S7 | A handle made before a loop given away inside it |
+| E0410 | S5, S7 | A handle used after it was given away (stored, sent, given to a flow that takes it) |
+| E0411 | S5, S7 | A handle in two places at once, compared, shown as text, given to `ask`, written in a test or taken as JSON |
+| E0412 | S5, S7 | A handle made before a loop given away inside it |
 | E0414 | S5 | `hold lock` on a file whose lock the block already holds |
 | E0415 | S8 | Inside `change`: another `change`, `send`, `receive`, `wait`, `hold lock`, an operation that can wait, or `ask` (also in the flows it runs) |
 | E0420 | S4 | A flow uses an operation the project's `[permissions]` does not grant; names the chain of flows and the line to add |

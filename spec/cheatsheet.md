@@ -23,6 +23,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | File and folder names | ASCII only: lowercase letters, digits, `_`, `-` |
 | Import | optional, names are found automatically in the project |
 | Folders read outside the project | `prom.toml`, `[permissions]` `read = ["../shared"]`; a single file: `prom run f.prom --allow read=../shared` |
+| Folders written | `prom.toml`, `[permissions]` `write = ["out"]` (needed even inside the project); a single file: `prom run f.prom --allow write=out` |
 
 ## Declarations
 
@@ -156,6 +157,15 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `set r to try read text of file p` | an `outcome of text`: `done` with `value`, or `failed` with `problem` (`kind`, `message`, `path`) instead of stopping the run |
 | `when r is done:` / `if r is failed:`, `r otherwise d`, `r or stop` | look into an outcome; its value or `d`; its value or stop with its problem's message |
 | `finish with outcome.failed { problem: problem of r }` | hand a failure on as an outcome of another type |
+| `write v to file p`, `append v to file p`, `write v to file p, private` | a whole file replaced at once (text or bytes, line endings kept), added to, owner only |
+| `make folder p`, `move file a to b`, `copy file a to b`, `delete file p`, `delete all of folder p`, `touch file p` | folders and files changed (also `move folder`, `delete folder` for an empty one) |
+| `folder p exists`, `entries of folder p`, `details of file p` | whether it is a folder; what it holds, sorted by name (`name`, `kind`, `size`, `modified`); a file's `kind`, `size`, `modified`, `private` |
+| `folder part of p`, `name part of p`, `path parts of p`, `p is an absolute path`, `p resolved` | paths as text: `"a/b"`, `"c.md"`, `["a", "b", "c.md"]`; whole path, links followed |
+| `project folder`, `current folder`, `temporary folder`, `user cache folder` | folders of the system, absolute |
+| `time now`, `clock now`, `16 random bytes` | milliseconds since 1970; nanoseconds for measuring; secure random bytes |
+| `set s to open file p for reading` (`writing`, `appending`) | a stream: `read line from s` (or `missing`), `read up to n bytes from s`, `read all of s`, `write v to s`, `flush s`, `close s`; one owner at a time |
+| `hold lock on file p:` (`, if free`) | the block runs holding a lock other processes wait for (or skip it); let go when the block ends |
+| `set r to try write v to file p` | an `outcome`: `done`, or `failed` with its `problem` |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests

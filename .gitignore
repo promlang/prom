@@ -7,3 +7,4 @@
 /dist
 .env*
 /bench/rust/target
+/tests/fixtures/offline/files/scratch/

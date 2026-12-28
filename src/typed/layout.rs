@@ -438,7 +438,9 @@ struct Builder<'t> {
 /// The fields of a record type: name, type, optional.
 fn fields_of(types: &Types, t: TypeId) -> Cow<'_, [FieldType]> {
     match types.get(t) {
-        Type::Record { .. } | Type::Problem => Cow::Borrowed(types.fields(t).unwrap_or_default()),
+        Type::Record { .. } | Type::Builtin(_) => {
+            Cow::Borrowed(types.fields(t).unwrap_or_default())
+        }
         Type::Structural(f) => Cow::Owned(
             f.iter()
                 .map(|(n, t)| (n.clone(), *t, matches!(types.get(*t), Type::Optional(_))))
@@ -451,7 +453,7 @@ fn fields_of(types: &Types, t: TypeId) -> Cow<'_, [FieldType]> {
 fn is_record(types: &Types, t: TypeId) -> bool {
     matches!(
         types.get(t),
-        Type::Record { .. } | Type::Problem | Type::Structural(_)
+        Type::Record { .. } | Type::Builtin(_) | Type::Structural(_)
     )
 }
 
@@ -475,7 +477,7 @@ impl Builder<'_> {
     /// record, or the record of `t, optional`.
     fn in_place_record(&self, t: TypeId) -> Option<TypeId> {
         match self.types.get(t) {
-            Type::Record { .. } | Type::Problem | Type::Structural(_) => Some(t),
+            Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => Some(t),
             Type::Optional(i) => self.in_place_record(*i),
             _ => None,
         }
@@ -574,7 +576,7 @@ impl Builder<'_> {
                 (self.variant_size(t), 8)
             }
             Type::Choice { .. } | Type::Outcome(_) => (8, 8),
-            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
+            Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => {
                 if self.boxed(t) {
                     (8, 8)
                 } else {
@@ -654,7 +656,7 @@ impl Builder<'_> {
             Type::YesNo => Niche::Byte(YES_NO_MISSING),
             Type::Number => Niche::Byte(NUMBER_MISSING),
             Type::Integer => Niche::Flag { flag: 0, at: 8 },
-            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
+            Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => {
                 if self.boxed(t) {
                     Niche::Null
                 } else {
@@ -683,7 +685,7 @@ impl Builder<'_> {
             Type::Choice { .. } => out.push(Ptr::Choice(at)),
             // An outcome always has its options.
             Type::Outcome(_) => out.push(Ptr::Block(at, t)),
-            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
+            Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => {
                 if self.boxed(t) {
                     out.push(Ptr::Block(at, t));
                 } else {
@@ -904,7 +906,7 @@ impl Builder<'_> {
                 inner: i,
                 niche: self.niche(i),
             },
-            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
+            Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => {
                 let boxed = self.boxed(t);
                 Kind::Record {
                     body: self.body(t, 0),

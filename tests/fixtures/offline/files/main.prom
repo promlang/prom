@@ -1,0 +1,255 @@
+# Files and folders (spec/system.md §8): whole files written and read back,
+# folders made, listed and deleted, files moved and copied, failures as
+# outcomes, open files read and written piece by piece, and locks. The
+# project grants `scratch/` to write; each test works in a folder of its
+# own there, named by random bytes so that runs at the same time do not
+# meet, and deletes it before it finishes. Some tests stop on purpose:
+# `tests/engines.rs` checks that every engine stops them alike.
+
+# A new folder of its own under `scratch/`.
+flow fresh, gives text:
+    set r to 6 random bytes
+    set name to "scratch/run"
+    for each b in r:
+        set name to name + "-" + b as text
+    make folder name
+    finish with name
+
+# Whole files: line endings kept as written, appended to, replaced.
+flow whole, gives list of text:
+    set dir to run fresh
+    set p to dir + "/a.txt"
+    set got to an empty list
+    write "one\r\ntwo\n" to file p
+    add read text of file p to got
+    append "three" to file p
+    add read text of file p to got
+    write "new" as bytes to file p
+    add read text of file p to got
+    set d to details of file p
+    add kind of d as text + " " + size of d as text to got
+    delete all of folder dir
+    set gone to folder dir exists
+    add gone as text to got
+    finish with got
+
+# A folder made with the folders above it, listed by name.
+flow listing, gives list of text:
+    set dir to run fresh
+    make folder dir + "/b/c"
+    write "12345" to file dir + "/z.txt"
+    write "" to file dir + "/a.txt"
+    set got to an empty list
+    for each e in entries of folder dir:
+        add name of e + " " + kind of e as text + " " + size of e as text to got
+    set folders to 0
+    for each e in entries of folder dir:
+        if kind of e is folder:
+            set folders to folders + 1
+    add folders as text to got
+    delete all of folder dir
+    finish with got
+
+# Moved, copied, deleted.
+flow moved, gives list of yes/no:
+    set dir to run fresh
+    write "x" to file dir + "/a.txt"
+    copy file dir + "/a.txt" to dir + "/b.txt"
+    move file dir + "/b.txt" to dir + "/c.txt"
+    make folder dir + "/sub"
+    move folder dir + "/sub" to dir + "/sub2"
+    set a to file dir + "/a.txt" exists
+    set b to file dir + "/b.txt" exists
+    set c to file dir + "/c.txt" exists
+    set sub to folder dir + "/sub2" exists
+    delete file dir + "/a.txt"
+    delete folder dir + "/sub2"
+    set a_2 to file dir + "/a.txt" exists
+    touch file dir + "/c.txt"
+    delete all of folder dir
+    finish with a, b, c, sub, a_2
+
+# Failures, as outcomes: each its kind and message.
+flow failures, gives list of text:
+    set dir to run fresh
+    set got to an empty list
+    set r to try read text of file dir + "/none.txt"
+    add run told with r: r to got
+    set r_2 to try delete file dir + "/none.txt"
+    add run told_nothing with r: r_2 to got
+    make folder dir + "/f"
+    set r_3 to try write "x" to file dir + "/f"
+    add run told_nothing with r: r_3 to got
+    write "x" to file dir + "/g"
+    set r_4 to try make folder dir + "/g"
+    add run told_nothing with r: r_4 to got
+    set r_5 to try delete folder dir
+    add run told_nothing with r: r_5 to got
+    set r_6 to try entries of folder dir + "/none"
+    when r_6 is failed:
+        add kind of problem of r_6 as text to got
+    otherwise:
+        add "listed" to got
+    delete all of folder dir
+    finish with got
+
+flow told r as outcome of text, gives text:
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+    otherwise:
+        finish with "done"
+
+flow told_nothing r as outcome, gives text:
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+    otherwise:
+        finish with "done"
+
+# A path worked out while running, outside the folders granted to write:
+# refused then.
+flow refused name as text, gives text:
+    set r to try write "x" to file name
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+    otherwise:
+        finish with "written"
+
+flow refused_untried name as text, gives text:
+    write "x" to file name
+    finish with "written"
+
+# Open files: written, appended to, and read piece by piece.
+flow streams, gives list of text:
+    set dir to run fresh
+    set p to dir + "/log.txt"
+    set w to open file p for writing
+    write "first\r\n" to w
+    write "second\n" as bytes to w
+    flush w
+    close w
+    set a to open file p for appending
+    write "third" to a
+    close a
+    set got to an empty list
+    set s to open file p for reading
+    set line to read line from s
+    repeat while line is not missing:
+        add line otherwise "" to got
+        set line to read line from s
+    close s
+    set s_2 to open file p for reading
+    set head to read up to 5 bytes from s_2
+    set rest to read all of s_2
+    add head as text otherwise "?" to got
+    add count of rest as text to got
+    close s_2
+    delete all of folder dir
+    finish with got
+
+# A file opened for reading is not written to.
+flow wrong_way, gives text:
+    set s to open file "data/lines.txt" for reading
+    set r to try write "x" to s
+    close s
+    when r is failed:
+        finish with kind of problem of r as text
+    otherwise:
+        finish with "written"
+
+# Locks: held for a block, another file's inside it; free when no other
+# process holds them.
+flow locked, gives list of text:
+    set dir to run fresh
+    set got to an empty list
+    hold lock on file dir + "/a.lock":
+        add "a" to got
+        hold lock on file dir + "/b.lock", if free:
+            add "b" to got
+    hold lock on file dir + "/a.lock", if free:
+        add "a again" to got
+    delete all of folder dir
+    finish with got
+
+# Stopping inside a lock's block lets the lock go. The lock's file is one
+# for every run: a file open for a lock is not deleted on every system.
+flow stops_locked:
+    hold lock on file "scratch/stopped.lock":
+        stop with "stopped with the lock held"
+
+# Paths as text.
+flow paths, gives list of text:
+    set got to an empty list
+    add name part of "notes/2026/june.txt" to got
+    add folder part of "notes/2026/june.txt" to got
+    add folder part of "june.txt" to got
+    add path parts of "notes//2026/june.txt" joined with "|" to got
+    set a to "/etc/hosts" is an absolute path
+    set b to "notes/june.txt" is an absolute path
+    set c to "notes" is not an absolute path
+    add a as text + " " + b as text + " " + c as text to got
+    set whole to "data/lines.txt" resolved
+    set d to whole is an absolute path
+    set e to whole ends with "lines.txt"
+    add d as text + " " + e as text to got
+    set f to project folder is an absolute path
+    set g to current folder is an absolute path
+    add f as text + " " + g as text to got
+    finish with got
+
+# The clock and random bytes: not the same twice, but of known sizes.
+flow now_and_random, gives list of text:
+    set t to time now
+    set c to clock now
+    set c_2 to clock now
+    set got to an empty list
+    add (t is more than 1767225600000) as text to got
+    add (c_2 is at least c) as text to got
+    set b to 16 random bytes
+    set b_2 to 16 random bytes
+    add count of b as text to got
+    add (b is not b_2) as text to got
+    set none to 0 random bytes
+    add count of none as text to got
+    finish with got
+
+test "whole files" for whole:
+    expect result: "one\r\ntwo\n", "one\r\ntwo\nthree", "new", "file 3" and "no"
+
+test "a folder listed by name" for listing:
+    expect result: "a.txt file 0", "b folder 0", "z.txt file 5" and "1"
+
+test "moved, copied and deleted" for moved:
+    expect result: yes, no, yes, yes and no
+
+test "failures as outcomes" for failures:
+    expect result: "not found: no such file", "not found: no such file", "is a folder: it is a folder", "already exists: a file is there, not a folder", "not empty: the folder is not empty" and "not found"
+
+test "a write outside the folders granted" for refused:
+    name: "data/x.txt"
+    expect result: "refused: the path is outside the folders granted to write"
+
+test "a write that leads outside" for refused:
+    name: "scratch/../data/x.txt"
+    expect result: "refused: the path is outside the folders granted to write"
+
+test "a write refused, untried (fails on purpose)" for refused_untried:
+    name: "x.txt"
+    expect result: "written"
+
+test "open files" for streams:
+    expect result: "first", "second", "third", "first" and "14"
+
+test "a stream read, written to" for wrong_way:
+    expect result: "not valid"
+
+test "locks" for locked:
+    expect result: "a", "b" and "a again"
+
+test "a stop inside a lock's block (fails on purpose)" for stops_locked:
+    expect stop: "stopped with the lock held"
+
+test "paths" for paths:
+    expect result: "june.txt", "notes/2026", ".", "notes|2026|june.txt", "yes no yes", "yes yes" and "yes yes"
+
+test "the clock and random bytes" for now_and_random:
+    expect result: "yes", "yes", "16", "yes" and "0"

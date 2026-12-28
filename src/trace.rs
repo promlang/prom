@@ -551,6 +551,8 @@ pub fn literal(v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        // No literal is an open file.
+        Value::Stream(s) => format!("missing # an open stream of {}", quote(s.path())),
     }
 }
 

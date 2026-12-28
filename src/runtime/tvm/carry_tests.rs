@@ -90,9 +90,26 @@ fn bytes() -> Vec<(String, String)> {
 /// `system problem`, the system's kernel functions and `or stop`, with the
 /// project's file they read.
 fn outcomes() -> Vec<(String, String)> {
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/offline/outcomes");
-    ["main.prom", "prom.toml", "data/note.txt"]
+    fixture("outcomes", &["main.prom", "prom.toml", "data/note.txt"])
+}
+
+/// The offline tests of files and folders (spec/typed.md §6.83): the
+/// operations of the system that write, open files and locks, and the
+/// types of what they give.
+fn files() -> Vec<(String, String)> {
+    fixture("files", &["main.prom", "prom.toml", "data/lines.txt"])
+}
+
+/// The folder of the offline fixture `name`.
+fn fixture_dir(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/offline")
+        .join(name)
+}
+
+fn fixture(name: &str, files: &[&str]) -> Vec<(String, String)> {
+    let dir = fixture_dir(name);
+    files
         .iter()
         .map(|f| {
             (
@@ -257,7 +274,14 @@ fn run(p: &Project, m: usize, name: &str, inputs: serde_json::Value, dynamic: bo
 
 #[test]
 fn a_carried_program_is_the_program_made() {
-    for files in [support(), engine_tests(), unsound(), bytes(), outcomes()] {
+    for files in [
+        support(),
+        engine_tests(),
+        unsound(),
+        bytes(),
+        outcomes(),
+        files(),
+    ] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
         let there = carried(&files, bytes.clone()).expect("carried");
@@ -348,10 +372,31 @@ fn a_carried_program_runs_as_the_program_made() {
             "tone",
             serde_json::json!({"s": {"kind": "light", "level": 4}}),
         ),
+        (files(), "whole", serde_json::json!({})),
+        (files(), "listing", serde_json::json!({})),
+        (files(), "failures", serde_json::json!({})),
+        (files(), "streams", serde_json::json!({})),
+        (files(), "locked", serde_json::json!({})),
+        (files(), "stops_locked", serde_json::json!({})),
+        (files(), "paths", serde_json::json!({})),
+        (
+            files(),
+            "refused",
+            serde_json::json!({"name": "scratch/../data/x.txt"}),
+        ),
     ];
     for (files, name, inputs) in cases {
-        let here = lowered_here(&files);
-        let there = carried(&files, lowered_of(&here)).expect("carried");
+        let mut here = lowered_here(&files);
+        let mut there = carried(&files, lowered_of(&here)).expect("carried");
+        // Both work on the disk from the fixture's folder, as an
+        // executable started there does (spec/system.md §8.1).
+        let folder = if files.iter().any(|(f, _)| f == "data/lines.txt") {
+            fixture_dir("files")
+        } else {
+            fixture_dir("outcomes")
+        };
+        here.folder = Some(folder.clone());
+        there.folder = Some(folder);
         let m = here.entry.unwrap_or(0);
         let m = (0..here.modules.len())
             .find(|&k| {
@@ -367,7 +412,7 @@ fn a_carried_program_runs_as_the_program_made() {
             let got = run(&there, m, name, inputs.clone(), dynamic);
             assert_eq!(want, got, "{name}, every value dyn: {dynamic}");
             if name == "note" {
-                // The project's file is read from the copies carried.
+                // The project's file is read from the disk.
                 assert!(got.starts_with("Ok(String(\"hello\\n\"))"), "{got}");
             }
         }
@@ -428,7 +473,14 @@ fn with_checksum(modules: &[(String, Vec<u8>)], typed: &[u8], dynamic: &[u8]) ->
 
 #[test]
 fn bytes_that_are_not_a_lowered_program_are_refused() {
-    for files in [support(), unsound(), engine_tests(), bytes(), outcomes()] {
+    for files in [
+        support(),
+        unsound(),
+        engine_tests(),
+        bytes(),
+        outcomes(),
+        files(),
+    ] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);
         let parts = lowered::split(&good).expect("whole");

@@ -63,9 +63,32 @@ pub enum Type {
     /// with `value: X` or `failed` with `problem: system problem`; its
     /// options are in [`Types::variant`] as a declared choice's are.
     Outcome(TypeId),
-    /// The built-in record `system problem` (spec/system.md §6.2); its
-    /// fields are in [`Types::fields`] as a declared record's are.
+    /// A built-in record: `system problem` (spec/system.md §6.2), `folder
+    /// entry` or `file details` (§8.3); its fields are in [`Types::fields`]
+    /// as a declared record's are.
+    Builtin(Builtin),
+}
+
+/// The records built into prom (spec/system.md §6.2, §8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    /// `system problem`.
     Problem,
+    /// `folder entry`.
+    Entry,
+    /// `file details`.
+    Details,
+}
+
+impl Builtin {
+    /// Its name, as a program writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Builtin::Problem => "system problem",
+            Builtin::Entry => "folder entry",
+            Builtin::Details => "file details",
+        }
+    }
 }
 
 /// The options of `outcome of X`, in order.
@@ -90,6 +113,10 @@ pub const PROBLEM_KINDS: [&str; 15] = [
     "not available",
     "other",
 ];
+
+/// The kinds of a `folder entry` and of `file details` (`entry kind`,
+/// spec/system.md §8.3), in order.
+pub const ENTRY_KINDS: [&str; 4] = ["file", "folder", "link", "other"];
 
 /// A field of a declared record type: its name, type and whether it is
 /// optional (its type is then `Optional`).
@@ -251,7 +278,7 @@ impl Types {
 
     /// `system problem` (spec/system.md §6.2), with its fields.
     pub fn problem(&mut self) -> TypeId {
-        let id = self.intern(Type::Problem);
+        let id = self.intern(Type::Builtin(Builtin::Problem));
         if !self.has_fields(id) {
             let kinds = PROBLEM_KINDS.iter().map(|k| k.to_string()).collect();
             let kind = self.intern(Type::Choice {
@@ -275,18 +302,57 @@ impl Types {
         id
     }
 
+    /// `folder entry` or `file details` (spec/system.md §8.3), with its
+    /// fields; `system problem` for [`Builtin::Problem`].
+    pub fn builtin(&mut self, b: Builtin) -> TypeId {
+        if b == Builtin::Problem {
+            return self.problem();
+        }
+        let id = self.intern(Type::Builtin(b));
+        if !self.has_fields(id) {
+            let kinds = ENTRY_KINDS.iter().map(|k| k.to_string()).collect();
+            let kind = self.intern(Type::Choice {
+                decl: None,
+                options: kinds,
+            });
+            let text = self.intern(Type::Text);
+            let int = self.intern(Type::Integer);
+            let yes_no = self.intern(Type::YesNo);
+            let fields = match b {
+                Builtin::Entry => vec![
+                    ("name".into(), text, false),
+                    ("kind".into(), kind, false),
+                    ("size".into(), int, false),
+                    ("modified".into(), int, false),
+                ],
+                _ => vec![
+                    ("kind".into(), kind, false),
+                    ("size".into(), int, false),
+                    ("modified".into(), int, false),
+                    ("private".into(), yes_no, false),
+                ],
+            };
+            self.set_fields(id, fields);
+        }
+        id
+    }
+
     /// `outcome of value` (spec/system.md §6.2), with its options.
     pub fn outcome(&mut self, value: TypeId) -> TypeId {
         let id = self.intern(Type::Outcome(value));
         if !self.has_variant(id) {
             let problem = self.problem();
+            // The plain `outcome` of an operation that gives nothing (`try
+            // write v to file p`): `done` has no field.
+            let done = if matches!(self.get(value), Type::Nothing) {
+                vec![]
+            } else {
+                vec![("value".into(), value, false)]
+            };
             self.set_variant(
                 id,
                 vec![
-                    (
-                        OUTCOME_OPTIONS[0].into(),
-                        vec![("value".into(), value, false)].into(),
-                    ),
+                    (OUTCOME_OPTIONS[0].into(), done.into()),
                     (
                         OUTCOME_OPTIONS[1].into(),
                         vec![("problem".into(), problem, false)].into(),
@@ -501,7 +567,7 @@ impl Types {
             },
             Type::Choice { options, .. } => format!("one of {}", options.join(", ")),
             Type::Outcome(t) => format!("outcome of {}", self.show(*t, p)),
-            Type::Problem => "system problem".into(),
+            Type::Builtin(b) => b.name().into(),
             Type::Structural(fields) => {
                 let fields: Vec<String> = fields
                     .iter()
@@ -535,7 +601,7 @@ impl Types {
                 self.fits_in(*x, *y, seen)
             }
             (Type::Choice { options: x, .. }, Type::Choice { options: y, .. }) => x == y,
-            (Type::Structural(have), Type::Record { .. } | Type::Problem) => {
+            (Type::Structural(have), Type::Record { .. } | Type::Builtin(_)) => {
                 let Some(want) = self.fields(b) else {
                     return false;
                 };
@@ -582,8 +648,8 @@ impl Types {
             (Type::Missing, Type::Optional(_)) => true,
             (_, Type::Optional(y)) => self.widens_in(a, *y, seen),
             (
-                Type::Structural(_) | Type::Record { .. } | Type::Problem,
-                Type::Record { .. } | Type::Problem,
+                Type::Structural(_) | Type::Record { .. } | Type::Builtin(_),
+                Type::Record { .. } | Type::Builtin(_),
             ) => {
                 let Some(want) = self.fields(b) else {
                     return false;
@@ -637,17 +703,17 @@ impl Types {
             (Type::Optional(_) | Type::Missing, _) => false,
             (_, Type::Optional(y)) => self.never_widens(a, *y),
             (x, y) if scalar(x) && scalar(y) => true,
-            (x, Type::Record { .. } | Type::Problem | Type::List(_) | Type::Table(_))
+            (x, Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(_))
                 if scalar(x) =>
             {
                 true
             }
-            (Type::Record { .. } | Type::Problem | Type::List(_) | Type::Table(_), y)
+            (Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(_), y)
                 if scalar(y) =>
             {
                 true
             }
-            (Type::Structural(have), Type::Record { .. } | Type::Problem) => {
+            (Type::Structural(have), Type::Record { .. } | Type::Builtin(_)) => {
                 let Some(want) = self.fields(b) else {
                     return false;
                 };
@@ -717,8 +783,8 @@ impl Types {
             // Two records of different fields: the declared record type both
             // fit, when there is one.
             (
-                Type::Structural(_) | Type::Record { .. } | Type::Problem,
-                Type::Structural(_) | Type::Record { .. } | Type::Problem,
+                Type::Structural(_) | Type::Record { .. } | Type::Builtin(_),
+                Type::Structural(_) | Type::Record { .. } | Type::Builtin(_),
             ) => match self.common_record(a, b) {
                 Some(r) => r,
                 None => self.dyn_type(),
@@ -1391,7 +1457,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                         .iter()
                         .find(|(n, _)| *n == f.name)
                         .map_or(dyn_type, |(_, t)| *t),
-                    Type::Record { .. } | Type::Problem => self
+                    Type::Record { .. } | Type::Builtin(_) => self
                         .types
                         .fields(b)
                         .and_then(|fs| fs.iter().find(|(n, _, _)| *n == f.name))
@@ -1421,7 +1487,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                 let Ok(b) = known(first) else { return None };
                 let Type::Structural(have) = self.types.get(b) else {
                     return Some(match self.types.get(b) {
-                        Type::Record { .. } | Type::Problem => b,
+                        Type::Record { .. } | Type::Builtin(_) => b,
                         _ => dyn_type,
                     });
                 };

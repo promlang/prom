@@ -424,7 +424,7 @@ pub enum KFn {
     /// value is handed over (`Inst::Kernel` followed by its drop) and
     /// held once.
     SetIntAt(u32),
-    /// An operation of the system layer on a path (spec/system.md §8;
+    /// An operation of the system layer (spec/system.md §8, §9;
     /// `system::Op::code`: the operation, and whether `try` is before it,
     /// which makes it give an outcome).
     System(u32),
@@ -1132,15 +1132,24 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
         // The system layer (spec/system.md §6, §8): the value, or with
         // `try` the outcome of it, interned when the program has one.
         KFn::System(code) => {
-            use crate::runtime::system::Op;
+            use crate::runtime::system::{Gives, Op};
             let (op, tried) = Op::of_code(code)?;
-            if n != 1 || !is(0, text) {
+            if n != op.arity() || (0..n).any(|i| op.takes_text(i) && !is(i, text)) {
                 return None;
             }
-            let value = match op {
-                Op::ReadFile | Op::ReadText => text,
-                Op::ReadBytes => find(Type::Bytes)?,
-                Op::Exists => find(Type::YesNo)?,
+            let value = match op.gives() {
+                Gives::Text => text,
+                Gives::Bytes => find(Type::Bytes)?,
+                Gives::YesNo => find(Type::YesNo)?,
+                Gives::Integer => int,
+                Gives::Texts => find(Type::List(text))?,
+                Gives::Entries => find(Type::List(find(Type::Builtin(
+                    crate::types::Builtin::Entry,
+                ))?))?,
+                Gives::Details => find(Type::Builtin(crate::types::Builtin::Details))?,
+                Gives::MaybeText => find(Type::Optional(text))?,
+                Gives::Stream => find(Type::Dyn)?,
+                Gives::Nothing => find(Type::Nothing)?,
             };
             if tried {
                 find(Type::Outcome(value))

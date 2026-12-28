@@ -1094,9 +1094,14 @@ read = ["../shared", "~/.config/invoices", "/srv/data"]
   granted folder is an error at its line (E0420), with the line to add.
   A path worked out while running is checked then: outside the grants, the
   operation fails with kind `refused`, or stops the run without `try`.
-- `[permissions]` also takes `write`, `environment`, `run`, `network`,
-  `tasks` and `unsafe` (spec/system.md §7.2), for operations that come in
-  later versions: they are checked now (E0209 for anything else) and grant
+- `write` lists the folders the program may write, make, move, delete
+  and lock files in (§5.18), relative ones from the project root as for
+  `read`. Nothing is written without it, not even in the project: with no
+  `write` grant, every operation that writes is an error (E0420). A folder
+  granted to write may also be read.
+- `[permissions]` also takes `environment`, `run`, `network`, `tasks` and
+  `unsafe` (spec/system.md §7.2), for operations that come in later
+  versions: they are checked now (E0209 for anything else) and grant
   nothing yet.
 - A single file without `prom.toml` is granted more for one run with
   `prom run <file> --allow read=../shared` (several kinds: `--allow
@@ -1105,10 +1110,148 @@ read = ["../shared", "~/.config/invoices", "/srv/data"]
   ever comes from an environment variable.
 - `prom check` shows a flow that reads files, or runs one that does, as
   `system reads files` (`ai reads files` when it also asks the AI), as it
-  shows `ai` for a flow that asks the AI (§6.3).
-- An executable made by `prom build` and the playground read only their
-  own copies of the project's `.md` and `.txt` files, as `read file` does
-  there, and nothing outside the project.
+  shows `ai` for a flow that asks the AI (§6.3); likewise `writes files`,
+  `uses the clock` and `uses random bytes` (§5.18).
+- An executable made by `prom build` carries its project's `prom.toml` and
+  works on the disk from the folder it is started in, as if the project
+  were there: relative paths and the grants start there. `read file` still
+  reads its own copies of the project's `.md` and `.txt` files.
+- The playground reads only the project's own files, which it holds in
+  memory, from `/`: it writes nothing, holds no lock and opens no file
+  (E0421, §5.18).
+
+### 5.18. Files and folders (advanced)
+
+A program with a `write` grant (§5.17) writes files, makes folders, moves,
+copies and deletes them, opens files to read or write them piece by piece,
+and holds locks between processes (spec/system.md §8). Each operation that
+can fail goes after `try` too (§5.17).
+
+A path is text, written with `/` on every system. A relative path starts
+at the project root, as for `read file`; `project folder` and `current
+folder` give the folders as absolute paths.
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `write v to file p` | | `v` (text or bytes) becomes the whole content of `p`, created if needed. It replaces the file at once: written to a file of its own next to it, then renamed over it, so a reader sees the old content or the new one. Line endings are written as they are |
+| `write v to file p, private` | | the same, readable and writable by its owner only |
+| `append v to file p` | | adds `v` at the end of `p`, made if needed |
+| `make folder p` | | makes `p` and the folders above it that are missing; nothing if it is there. `, private` as above |
+| `move file a to b`, `move folder a to b` | | renames `a` to `b`; a file `b` is replaced |
+| `copy file a to b` | | copies the content, replacing `b` at once as `write` does |
+| `delete file p`, `delete folder p` | | removes a file, or an empty folder |
+| `delete all of folder p` | | removes the folder and everything in it, links not followed |
+| `touch file p` | | sets the time `p` was changed to now; `p` must be there |
+| `folder p exists` | yes/no | whether `p` is a folder |
+| `entries of folder p` | list of folder entry | what `p` holds, sorted by name |
+| `details of file p` | file details | what `p` is, its size, when it changed, whether it is private |
+| `folder part of p`, `name part of p` | text | `"a/b"` and `"c.md"` of `"a/b/c.md"`; the folder part of `"c.md"` is `"."` |
+| `path parts of p` | list of text | the parts between `/`, empty parts and `.` left out |
+| `p is an absolute path` | yes/no | whether `p` starts at the top of the disk (`/a`, and `C:/a` on Windows) |
+| `p resolved` | text | the absolute path of `p`, links followed and `.` and `..` gone; it must be there |
+| `project folder`, `current folder` | text | the project root, and the folder the run was started in |
+| `temporary folder`, `user cache folder` | text | the system's folders for temporary files and for caches |
+| `time now` | integer | milliseconds since 1970-01-01 UTC |
+| `clock now` | integer | nanoseconds on a clock that only goes forward, for measuring |
+| `n random bytes` | bytes | `n` bytes from the system's secure source |
+
+```
+folder entry has:
+    name: text
+    kind: entry kind              # file, folder, link or other; a link is not followed
+    size: integer                 "bytes; 0 for a folder"
+    modified: integer             "milliseconds since 1970-01-01 UTC"
+
+file details has:
+    kind: entry kind
+    size: integer
+    modified: integer
+    private: yes/no               "only its owner may read and write it"
+```
+
+```prom
+flow save_note folder as text and name as text and note as text:
+    make folder folder
+    write note to file folder + "/" + name
+
+flow notes folder as text, gives list of text:
+    set found to an empty list
+    for each e in entries of folder folder:
+        if kind of e is file and name of e ends with ".md":
+            add name of e to found
+    finish with found
+```
+
+A failure of one of them stops the run, naming the operation and the path
+as written; after `try` it is an outcome (§5.17): `try write r to file p`
+is an `outcome` (an `outcome of nothing`: `done` has no field). The kinds
+of problem are those of §5.17, with the same message on every system: a
+file not there is `"not found"`, a folder where a file should be `"is a
+folder"`, a folder not empty `"not empty"`.
+
+**Open files.** A file read or written piece by piece is opened as a
+**stream**:
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `open file p for reading` | stream | the file `p`, to read from its start |
+| `open file p for writing` | stream | the file `p`, emptied, or made |
+| `open file p for appending` | stream | the file `p`, to write at its end, made if needed |
+| `read line from s` | text, optional | the next line, without its line ending (`\n` or `\r\n`); `missing` at the end |
+| `read up to n bytes from s` | bytes | the next `n` bytes, fewer at the end, none after it |
+| `read all of s` | bytes | the rest of the file |
+| `write v to s` | | writes `v` (text or bytes) |
+| `flush s` | | makes sure what was written is in the file |
+| `close s` | | flushes and closes it |
+
+```prom
+flow count_lines path as text, gives integer:
+    set s to open file path for reading
+    set n to 0
+    set line to read line from s
+    repeat while line is not missing:
+        set n to n + 1
+        set line to read line from s
+    close s
+    finish with n
+```
+
+A stream is one open file: it has one owner at a time, and is never
+copied (spec/system.md §11). The checker holds a flow to that:
+
+- `set b to s`, putting `s` in a list or a record, `add s to l` and `close
+  s` give it away: using `s` after is an error (E0410), on any path that
+  gets there. `set s to ...` makes `s` a new one.
+- Reading from it, writing to it and giving it to a flow with `run` only
+  lend it. A flow is lent the streams it is given and cannot give them
+  away (E0410).
+- A stream is not compared (E0411).
+- A stream made before a loop is not given away inside it (E0412).
+
+A stream not closed is closed when the run ends with it.
+
+**Locks.** Two processes that share a folder take turns with a lock:
+
+```prom
+flow sweep_once store as text:
+    hold lock on file store + "/.sweep", if free:
+        run sweep with store: store
+```
+
+- `hold lock on file p:` waits until no other process holds the lock on
+  `p` (made if needed), runs its block, and lets the lock go when the block
+  ends, however it ends: `finish`, `stop`, a failure.
+- With `, if free`, it does not wait: when another process holds the lock,
+  the block is skipped.
+- A lock on another file may be taken inside the block; the same file
+  again is an error (E0414), and at run time, worked out while running,
+  a failure of kind `"not valid"`.
+
+`prom check` shows what a flow does outside: `system writes files`, `uses
+the clock`, `uses random bytes`. The playground has no disk: writing,
+locks and open files are errors there (E0421); `time now`, `clock now` and
+random bytes come from the browser, and `project folder` and `current
+folder` are `/`.
 
 ## 6. Execution semantics
 

@@ -1,0 +1,9 @@
+# expect: E0414
+# A lock is held until its block ends (spec/system.md §8.4): taking the
+# lock on the same file inside its block is an error, written the same way
+# or not; a lock on another file inside it is fine.
+flow nested:
+    hold lock on file "out/a.lock":
+        hold lock on file "out/b.lock", if free:
+            hold lock on file "out/./a.lock":
+                touch file "out/a.txt"

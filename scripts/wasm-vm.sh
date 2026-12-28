@@ -37,6 +37,10 @@ tested=()
 all=()
 while IFS= read -r f; do
     all+=("$f")
+    # A project granted a folder to write tests files, folders and locks,
+    # which the playground does not have (spec/system.md §16.3): the
+    # checker refuses it there (E0421), on both builds alike.
+    if grep -qs '^write *=' "$(dirname "$f")/prom.toml"; then continue; fi
     if grep -q '^test ' "$f"; then tested+=("$f"); fi
 done < <(git ls-files '*.prom' | grep -v '^editors/' | sort)
 runs=()

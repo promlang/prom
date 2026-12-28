@@ -1,0 +1,7 @@
+[project]
+name = "files"
+
+# The tests write only in `scratch/`, each in a folder of its own that it
+# deletes before it finishes (spec/system.md §7.2, §8).
+[permissions]
+write = ["scratch"]

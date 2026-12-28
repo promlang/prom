@@ -72,6 +72,7 @@ project has:
     earlier: list of diagnostic   "the problems found while loading the project: a file that cannot be read, a file name that is not a module path, prom.toml"
     typing: yes/no, optional      "yes: the checker also gives the types lowering needs (`checked.typing`, spec/typed.md §6.56)"
     permissions: permissions, optional "what `[permissions]` in prom.toml (or `prom run --allow`) grants; missing: nothing but the defaults"
+    browser: yes/no, optional     "yes: checked for the browser playground, which cannot write files, hold locks or open them (E0421, spec/system.md §16.3)"
 
 # What a project may do beyond the defaults (spec/system.md §7.2): the
 # folders outside the project it may read (`read` and `write` of
@@ -83,6 +84,7 @@ project has:
 # (`/c:/users/x`) and all of it in lower case.
 permissions has:
     reads: list of text   "the folders it may read: whole, without `.` or `..`; `*` for every folder"
+    writes: list of text  "the folders it may write, make and delete in, as `reads`"
     root: text            "the project's folder, whole"
     home: text            "the home folder (`~`), whole; empty when it is not known"
     drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"
@@ -170,6 +172,7 @@ symbols has:
     typing: yes/no                       "whether the types of the values of each flow are written down for lowering (`project.typing`)"
     permissions: permissions, optional   "as `project.permissions`"
     has_config: yes/no                   "whether the project has a prom.toml"
+    browser: yes/no                      "as `project.browser`"
 
 # Where the checker is: the module being checked, its file, and the names
 # of the project. Made once per module, so the tokens in it are checked
@@ -890,6 +893,7 @@ flow collect project as project and books as list of places.book, gives collecti
         typing: typing of project otherwise no
         permissions: permissions of project
         has_config: has_config of project
+        browser: browser of project otherwise no
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
@@ -1177,6 +1181,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         if name of type is "problem kind":
             set kind_type to run values.problem_kind_type
             finish with { ty: kind_type, diagnostics: an empty list }
+        # Files and folders (spec/system.md §8.3).
+        if name of type is one of "folder entry", "file details":
+            finish with { ty: name of type, diagnostics: an empty list }
+        if name of type is "entry kind":
+            set entry_kind to run values.entry_kind_type
+            finish with { ty: entry_kind, diagnostics: an empty list }
         set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
         if kind of r is "found":
             finish with { ty: value of r, diagnostics: an empty list }
@@ -1184,6 +1194,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         # name is still its own.
         if name of type is "bytes" and kind of r is not "ambiguous":
             finish with { ty: "bytes", diagnostics: an empty list }
+        # An open file (spec/system.md §8.5) and the plain `outcome` of an
+        # operation that gives nothing (§6.2), likewise.
+        if name of type is "stream" and kind of r is not "ambiguous":
+            finish with { ty: "stream", diagnostics: an empty list }
+        if name of type is "outcome" and kind of r is not "ambiguous":
+            finish with { ty: "outcome of nothing", diagnostics: an empty list }
         if quiet:
             finish with { ty: "unknown", diagnostics: an empty list }
         set at to run places.type_span with book: book, type: type
@@ -1191,7 +1207,7 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             set start to run places.token_at with book: book, line: line of type, col: col of type
             set d to run ambiguous_type with scene: scene, name: name of type, found_in: places of r, start: start, at: at
             finish with { ty: "unknown", diagnostics: [d] }
-        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + name of type + "`", notes: ["built-in types are text, number, integer, yes/no and bytes"]
+        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + name of type + "`", notes: ["built-in types are text, number, integer, yes/no, bytes and stream"]
         finish with { ty: "unknown", diagnostics: [d] }
 
 # E0206 for a written type that names more than one declaration

@@ -155,6 +155,11 @@ impl Program<'static> {
             Some((project::Ast::decls_only(d), vec![]))
         };
         let (mut project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &with);
+        // The files it carries are its project; the system layer works on
+        // the disk from the folder it was started in (spec/system.md §8.1,
+        // *As built (S5)*): `project folder`, and where relative paths and
+        // the grants of its `prom.toml` start.
+        project.folder = std::env::current_dir().ok();
         if !given
             .into_inner()
             .unwrap_or_else(|e| e.into_inner())

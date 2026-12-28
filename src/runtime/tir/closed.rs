@@ -104,14 +104,14 @@ struct Analysis<'t> {
 fn is_record(types: &Types, t: TypeId) -> bool {
     matches!(
         types.get(t),
-        Type::Record { .. } | Type::Problem | Type::Structural(_)
+        Type::Record { .. } | Type::Builtin(_) | Type::Structural(_)
     )
 }
 
 /// The fields of record type `t`: name and type.
 fn fields(types: &Types, t: TypeId) -> Vec<(&str, TypeId)> {
     match types.get(t) {
-        Type::Record { .. } | Type::Problem => types
+        Type::Record { .. } | Type::Builtin(_) => types
             .fields(t)
             .map(|f| f.iter().map(|(n, t, _)| (n.as_str(), *t)).collect())
             .unwrap_or_default(),
@@ -130,7 +130,7 @@ impl Analysis<'_> {
                 continue;
             }
             match self.types.get(t) {
-                Type::Record { .. } | Type::Problem | Type::Structural(_) => {
+                Type::Record { .. } | Type::Builtin(_) | Type::Structural(_) => {
                     self.open[t.0 as usize] = true;
                     todo.extend(fields(self.types, t).into_iter().map(|(_, f)| f));
                 }
@@ -164,8 +164,8 @@ impl Analysis<'_> {
             // No value of it holds a record (`missing`, the items of `[]`).
             (Type::Missing | Type::Nothing, _) => {}
             (
-                Type::Record { .. } | Type::Problem | Type::Structural(_),
-                Type::Record { .. } | Type::Problem | Type::Structural(_),
+                Type::Record { .. } | Type::Builtin(_) | Type::Structural(_),
+                Type::Record { .. } | Type::Builtin(_) | Type::Structural(_),
             ) => {
                 let (have, want) = (fields(self.types, a), fields(self.types, b));
                 if self.open[a.0 as usize]

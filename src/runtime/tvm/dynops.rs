@@ -276,12 +276,12 @@ impl<'p> Runtime<'p, '_> {
                 Ok(total)
             }
             ("read_file", [x]) => {
-                let path = text_ref("read_file", x)?;
+                text_ref("read_file", x)?;
                 crate::runtime::system::call(
                     self.p,
                     crate::runtime::system::Op::ReadFile,
                     false,
-                    path,
+                    &[(*x).clone()],
                 )
             }
             ("first" | "last", [x]) => match x {

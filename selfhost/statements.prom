@@ -46,6 +46,8 @@ walk has:
     log: list of integer              "with `typing`: for each value typed, in the order the Rust checker types them, three integers (values.logged): how it was typed (values.noted) and its type, by its place in `type_texts`, then where the value starts and ends"
     type_at: table of integer         "with `typing`: each type in `type_texts`, to its place there"
     type_texts: list of text          "with `typing`: the types named in `log`, each once"
+    moved: list of text               "the handles given away so far (spec/system.md §11.2): each the name, `\u{1}`, and how it was given away, as a message says it"
+    outer: list of text               "inside a loop, the names made before the innermost one: a handle among them cannot be given away in it (E0412)"
 
 # What the walk knows about values at one point: kept where the walk is
 # kept only for it (before a loop or a group, at the end of a branch), so
@@ -225,6 +227,8 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         log: an empty list
         type_at: table of integer
         type_texts: an empty list
+        moved: an empty list
+        outer: an empty list
 
 # Walk through a flow: its result type, its inputs, and its body.
 flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
@@ -334,7 +338,16 @@ flow with_var w as walk and name as text and var as variable, gives walk:
 flow into_loop w as walk and name as text and var as variable, gives walk:
     set scope to table of variable
     set scope[name] to var
-    finish with w with loops: loops of w + [scope], depth: depth of w + 1
+    set outer to run outer_names with w: w
+    finish with w with loops: loops of w + [scope], depth: depth of w + 1, outer: outer
+
+# The names made before a loop the walk enters: the flow's, and the items
+# of the loops it is in.
+flow outer_names w as walk, gives list of text:
+    set out to keys of vars of w
+    for each scope in loops of w:
+        set out to out + keys of scope
+    finish with out
 
 # The walk after a loop: its item is gone, and what was known when the
 # body started (`entry`) holds again: nothing the body found out is known
@@ -641,6 +654,10 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
         # `set`, the commonest line, straight to its check.
         when s is "set":
             set now to run check_set with scene: scene, w: (now with ends: no), s: s
+            # `set b to a` moves a handle (spec/system.md §11.2): `a` is
+            # gone after, and `b` holds it, whatever it held before.
+            set now to run values.give_away with scene: scene, w: now, value: value of s, how: "given to `" + name of s + "`"
+            set now to run values.unmoved with w: now, name: name of s
         otherwise:
             set now to run check_statement with scene: scene, w: now, s: s
         if now.ends:
@@ -650,6 +667,15 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
 # Walk one statement. The walk given back says whether it always ends the
 # flow.
 flow check_statement scene as checker.scene and w as walk and s as statement, gives walk:
+    set now to run check_statement_here with scene: scene, w: w, s: s
+    # A handle added to a list is given away (spec/system.md §11.2).
+    when s is "add":
+        finish with run values.give_away with scene: scene, w: now, value: value of s, how: "added to `" + list of s + "`"
+    otherwise:
+        finish with now
+
+# A statement, as `check_statement`, but for the handles it gives away.
+flow check_statement_here scene as checker.scene and w as walk and s as statement, gives walk:
     set book to book of scene
     set now to w with ends: no
     when s is "ask":
@@ -723,17 +749,35 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         set group to groups of where of now
         set inside_branch to run inside_branch with parent: parent, group: group, i: 0
         set now to run at_branch with w: now, branch: inside_branch
+        set moved_before to moved of now
         set now to run check_block with scene: scene, w: now, statements: body of s
         set then_ends to now.ends
+        set moved_then to moved of now
+        set now to now with moved: moved_before
         set after_then to run known_of with w: now
         set now to now with nonnull: nonnull of entry + no_nonnull, narrowed: narrowed of entry + no_facts
         set else_ends to no
+        # `hold lock on file p:` (spec/system.md §8.4) is read as an `if`
+        # whose condition is the lock taken: without `, if free`, its block
+        # always runs.
+        set lock to run values.lock_of with value: cond
+        if lock is "hold lock on file":
+            set else_ends to yes
+        if lock is not "":
+            set lock_path to run values.lock_path with value: cond
+            set now to run same_locks with scene: scene, w: now, statements: body of s, path: lock_path
         if else_body of s is not missing:
             set inside_branch to run inside_branch with parent: parent, group: group, i: 1
             set now to run at_branch with w: now, branch: inside_branch
             set now to run check_block with scene: scene, w: now, statements: else_body of s
             set else_ends to now.ends
         set after_else to run known_of with w: now
+        # A handle given away in either branch is gone after the `if`.
+        set moved_after to moved of now
+        for each m in moved_then:
+            if m is not one of moved_after:
+                add m to moved_after
+        set now to now with moved: moved_after
         set now to run at_branch with w: now, branch: parent
         # Only a name made inside the group can change at its end.
         if count of log of where of now is more than item group of now.where.starts:
@@ -774,11 +818,13 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set word_span to run places.word_span with book: book, line: line of s, col: col of s, steps: 2
             set answer_warning to run answer_warning with book: book, at: word_span
             set now to run report_one with w: now, problem: answer_warning
+        set saved_outer to outer of now
         set now to run into_loop with w: now, name: variable of s, var: { kind: "loop", ty: item }
         set now to run forget_set_in with w: now, body: body of s
         set entry to run known_of with w: now
         set now to run check_block with scene: scene, w: now, statements: body of s
-        finish with run out_of_loop with w: now, scoped: yes, entry: entry
+        set now to run out_of_loop with w: now, scoped: yes, entry: entry
+        finish with now with outer: saved_outer
     when s is for_range:
         set now to run values.check_expr with scene: scene, w: now, value: s.from, expected: "integer"
         set now to run values.check_expr with scene: scene, w: now, value: s.to, expected: "integer"
@@ -786,18 +832,23 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set word_span to run places.word_span with book: book, line: line of s, col: col of s, steps: 2
             set answer_warning to run answer_warning with book: book, at: word_span
             set now to run report_one with w: now, problem: answer_warning
+        set saved_outer to outer of now
         set now to run into_loop with w: now, name: variable of s, var: { kind: "loop", ty: "integer" }
         set now to run forget_set_in with w: now, body: body of s
         set entry to run known_of with w: now
         set now to run check_block with scene: scene, w: now, statements: body of s
-        finish with run out_of_loop with w: now, scoped: yes, entry: entry
+        set now to run out_of_loop with w: now, scoped: yes, entry: entry
+        finish with now with outer: saved_outer
     when s is repeat_while:
         # The condition is checked again after each round.
         set now to run forget_set_in with w: now, body: body of s
         set now to run values.check_cond with scene: scene, w: now, value: condition of s
         set entry to run known_of with w: now
-        set now to run check_block with scene: scene, w: (now with depth: depth of now + 1), statements: body of s
-        finish with run out_of_loop with w: now, scoped: no, entry: entry
+        set outer to run outer_names with w: now
+        set saved_outer to outer of now
+        set now to run check_block with scene: scene, w: (now with depth: depth of now + 1, outer: outer), statements: body of s
+        set now to run out_of_loop with w: now, scoped: no, entry: entry
+        finish with now with outer: saved_outer
     when s is "finish":
         if gives of now is not "":
             if value of s is not missing:
@@ -840,11 +891,52 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set at to run places.value_span with book: book, value: value of s
             set problem to run checker.problem with book: book, code: "E0403", at: at, message: "this line tries an operation and keeps nothing, so a failure would go unseen", notes: ["keep what it gives, `set r to try ...`, and look at it: `if r is failed: ...`", "or leave out `try`: then the run stops with a message when the operation fails"]
             finish with run report_one with w: now, problem: problem
-        if value of s is not "run":
+        # A statement of files, folders or streams gives nothing, and does
+        # something (spec/system.md §8).
+        if value of s is not "run" and ty of now is not "nothing":
             set at to run places.value_span with book: book, value: value of s
             set problem to run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"]
             set now to run report_one with w: now, problem: problem
         finish with now
+
+# E0414 (spec/system.md §8.4): a `hold lock` block inside one that holds
+# the lock on the same file, written out as the same text (`path`; empty
+# when it is worked out while running, which the run checks). A block on
+# another file is fine, and what is inside a block found is looked at when
+# that block is checked.
+flow same_locks scene as checker.scene and w as walk and statements as list of statement and path as text, gives walk:
+    if path is "":
+        finish with w
+    set now to w
+    for each s in statements:
+        set inner to an empty list
+        when s is "if":
+            set lock to run values.lock_of with value: condition of s
+            set inner_path to ""
+            if lock is not "":
+                set inner_path to run values.lock_path with value: condition of s
+            if inner_path is not "" and inner_path is path:
+                set span to run values.span_of with scene: scene, value: condition of s
+                set now to run values.err with scene: scene, w: now, code: "E0414", at: span, message: "this block already holds the lock on `" + path + "`", notes: ["a lock is held until its block ends; take it once, around everything that needs it"]
+            else:
+                set inner to body of s + (else_body of s otherwise an empty list)
+        when s is "when":
+            for each arm in arms of s:
+                set inner to inner + body of arm
+            set inner to inner + (otherwise_body of s otherwise an empty list)
+        when s is for_each:
+            set inner to body of s
+        when s is for_range:
+            set inner to body of s
+        when s is repeat_while:
+            set inner to body of s
+        when s is "together":
+            set inner to branches of s
+        otherwise:
+            set inner to inner
+        if count of inner is more than 0:
+            set now to run same_locks with scene: scene, w: now, statements: inner, path: path
+    finish with now
 
 # `together:` (spec/core.md §5.9, src/check.rs, `check_together`): each
 # line is a branch that runs at the same time as the others, so it is an
@@ -1112,6 +1204,9 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         set entry to run known_of with w: now
         set after to entry
         set i to 0
+        # A handle given away in any arm is gone after the `when`.
+        set moved_before to moved of now
+        set moved_after to moved_before
         for each arm in arms of s:
             for each v in values of arm:
                 set now to run when_value with scene: scene, w: now, value: v, base: base, options: options, choice: choice
@@ -1133,7 +1228,10 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
                     set label to run when_label with w: now, value: first of values of arm
                     if label is not missing and (label otherwise "") is one of options:
                         set now to now with narrowed: narrowed + [path + "\u{1}" + base + "\u{1}" + (label otherwise "")]
-            set now to run check_block with scene: scene, w: now, statements: body of arm
+            set now to run check_block with scene: scene, w: (now with moved: moved_before), statements: body of arm
+            for each m in moved of now:
+                if m is not one of moved_after:
+                    add m to moved_after
             set now to run at_branch with w: now, branch: parent
             add not now.ends to carry_on
             if not now.ends:
@@ -1155,14 +1253,17 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
                             add o to left
                     if count of left is 1:
                         set now to now with narrowed: narrowed of now + [path + "\u{1}" + base + "\u{1}" + first of left]
-            set now to run check_block with scene: scene, w: now, statements: otherwise_body of s
+            set now to run check_block with scene: scene, w: (now with moved: moved_before), statements: otherwise_body of s
+            for each m in moved of now:
+                if m is not one of moved_after:
+                    add m to moved_after
             set now to run at_branch with w: now, branch: parent
             add not now.ends to carry_on
             set all_end to all_end and now.ends
             if not now.ends:
                 set known_of to run known_of with w: now
                 set after to run meet with a: after, b: known_of
-        set now to run restore with w: now, facts: after
+        set now to run restore with w: (now with moved: moved_after), facts: after
         if count of log of where of now is more than item group of now.where.starts:
             set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
         if otherwise_body of s is missing:

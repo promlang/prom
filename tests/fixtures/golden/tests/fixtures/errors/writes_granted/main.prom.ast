@@ -1,0 +1,355 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 15,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 31,
+      "name": "writes_granted",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 6,
+          "col": 21,
+          "end_line": 6,
+          "end_col": 33,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 29,
+            "end_line": 6,
+            "end_col": 33,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "expression",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 34,
+          "value": {
+            "kind": "call",
+            "line": 7,
+            "col": 5,
+            "end_line": 7,
+            "end_col": 34,
+            "function": {
+              "kind": "name",
+              "line": 7,
+              "col": 5,
+              "end_line": 7,
+              "end_col": 10,
+              "name": "write to file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 11,
+                "end_line": 7,
+                "end_col": 14,
+                "value": "x"
+              },
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 23,
+                "end_line": 7,
+                "end_col": 34,
+                "value": "out/a.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 36,
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 5,
+            "end_line": 8,
+            "end_col": 36,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 5,
+              "end_line": 8,
+              "end_col": 10,
+              "name": "write to file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 8,
+                "col": 11,
+                "end_line": 8,
+                "end_col": 14,
+                "value": "x"
+              },
+              {
+                "kind": "binary",
+                "line": 8,
+                "col": 23,
+                "end_line": 8,
+                "end_col": 36,
+                "op": "+",
+                "left": {
+                  "kind": "text",
+                  "line": 8,
+                  "col": 23,
+                  "end_line": 8,
+                  "end_col": 29,
+                  "value": "out/"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 8,
+                  "col": 32,
+                  "end_line": 8,
+                  "end_col": 36,
+                  "name": "name"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 51,
+          "value": {
+            "kind": "call",
+            "line": 9,
+            "col": 5,
+            "end_line": 9,
+            "end_col": 51,
+            "function": {
+              "kind": "name",
+              "line": 9,
+              "col": 5,
+              "end_line": 9,
+              "end_col": 9,
+              "name": "copy file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 9,
+                "col": 15,
+                "end_line": 9,
+                "end_col": 26,
+                "value": "notes.txt"
+              },
+              {
+                "kind": "text",
+                "line": 9,
+                "col": 30,
+                "end_line": 9,
+                "end_col": 51,
+                "value": "../shared/notes.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 43,
+          "value": {
+            "kind": "call",
+            "line": 10,
+            "col": 5,
+            "end_line": 10,
+            "end_col": 43,
+            "function": {
+              "kind": "name",
+              "line": 10,
+              "col": 5,
+              "end_line": 10,
+              "end_col": 9,
+              "name": "move file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 10,
+                "col": 15,
+                "end_line": 10,
+                "end_col": 26,
+                "value": "out/a.txt"
+              },
+              {
+                "kind": "text",
+                "line": 10,
+                "col": 30,
+                "end_line": 10,
+                "end_col": 43,
+                "value": "out/b/a.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 34,
+          "value": {
+            "kind": "call",
+            "line": 11,
+            "col": 5,
+            "end_line": 11,
+            "end_col": 34,
+            "function": {
+              "kind": "name",
+              "line": 11,
+              "col": 5,
+              "end_line": 11,
+              "end_col": 10,
+              "name": "write to file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 11,
+                "col": 11,
+                "end_line": 11,
+                "end_col": 14,
+                "value": "x"
+              },
+              {
+                "kind": "text",
+                "line": 11,
+                "col": 23,
+                "end_line": 11,
+                "end_col": 34,
+                "value": "notes.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 33,
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 5,
+            "end_line": 12,
+            "end_col": 33,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 5,
+              "end_line": 12,
+              "end_col": 11,
+              "name": "delete folder"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 12,
+                "col": 19,
+                "end_line": 12,
+                "end_col": 33,
+                "value": "../elsewhere"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "if",
+          "line": 13,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 31,
+          "condition": {
+            "kind": "call",
+            "line": 13,
+            "col": 5,
+            "end_line": 13,
+            "end_col": 33,
+            "function": {
+              "kind": "name",
+              "line": 13,
+              "col": 5,
+              "end_line": 13,
+              "end_col": 9,
+              "name": "hold lock on file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 13,
+                "col": 23,
+                "end_line": 13,
+                "end_col": 33,
+                "value": "out/lock"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "expression",
+              "line": 14,
+              "col": 9,
+              "end_line": 14,
+              "end_col": 31,
+              "value": {
+                "kind": "call",
+                "line": 14,
+                "col": 9,
+                "end_line": 14,
+                "end_col": 31,
+                "function": {
+                  "kind": "name",
+                  "line": 14,
+                  "col": 9,
+                  "end_line": 14,
+                  "end_col": 14,
+                  "name": "touch file"
+                },
+                "arguments": [
+                  {
+                    "kind": "text",
+                    "line": 14,
+                    "col": 20,
+                    "end_line": 14,
+                    "end_col": 31,
+                    "value": "out/a.txt"
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        }
+      ]
+    }
+  ]
+}

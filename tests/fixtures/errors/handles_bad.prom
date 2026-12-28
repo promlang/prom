@@ -1,0 +1,52 @@
+# expect: E0410 E0411 E0412
+# A stream is a handle (spec/system.md §11): one owner at a time. It is
+# gone after it is given to another name, put in a list or a record, or
+# closed, and using it after is an error (E0410); an input of a flow is
+# lent to it, so it can't give it away (E0410). Two streams are never
+# compared (E0411), and one made before a loop is not given away inside it
+# (E0412).
+flow closed_then_read, gives text:
+    set s to open file "notes.txt" for reading
+    close s
+    set l to read line from s
+    finish with l otherwise ""
+
+flow moved_then_read, gives bytes:
+    set s to open file "notes.txt" for reading
+    set t to s
+    finish with read all of s
+
+flow kept_in_a_list, gives integer:
+    set s to open file "notes.txt" for reading
+    set all to [s]
+    close s
+    finish with count of all
+
+flow lent s as stream:
+    close s
+
+flow compared, gives yes/no:
+    set s to open file "notes.txt" for reading
+    set t to open file "notes.txt" for reading
+    finish with s is t
+
+flow in_a_loop:
+    set s to open file "notes.txt" for reading
+    for each i from 1 to 3:
+        close s
+
+# Fine: a stream read from, lent to a flow, given away in one branch and
+# made again, and closed once.
+flow fine, gives text:
+    set s to open file "notes.txt" for reading
+    set l to read line from s
+    run lent_fine with s: s
+    if l is missing:
+        close s
+        set s to open file "notes.txt" for reading
+    set rest to read all of s
+    close s
+    finish with l otherwise ""
+
+flow lent_fine s as stream:
+    set n to read up to 4 bytes from s

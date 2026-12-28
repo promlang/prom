@@ -741,6 +741,7 @@ pub(crate) fn types_again(_: &Project) -> crate::types::Types {
 pub fn load_memory(files: &[(&str, &str)]) -> (Project, Result<Json, String>) {
     let (mut project, earlier) =
         project::from_memory_cached(files, &ParseCache::unread(), Path::new(""));
+    project.browser = true;
     let out = check_memory(&project, &earlier);
     let doc = out.and_then(|(doc, reads, typing)| {
         let errors = doc["errors"].as_u64().unwrap_or(0);
@@ -1957,6 +1958,7 @@ fn project_record(
         ("models", Value::list(models)),
         ("typing", Value::Bool(typing)),
         ("permissions", permissions_record(p)),
+        ("browser", Value::Bool(p.browser)),
     ])
 }
 
@@ -1969,11 +1971,17 @@ fn permissions_record(p: &Project) -> Value {
         return Value::Missing;
     }
     let reads = grants.reads(&p.root).into_iter().map(Value::text).collect();
+    let writes = grants
+        .writes(&p.root)
+        .into_iter()
+        .map(Value::text)
+        .collect();
     let home = crate::permissions::home()
         .map(|h| crate::permissions::slashed(&h))
         .unwrap_or_default();
     record(vec![
         ("reads", Value::list(reads)),
+        ("writes", Value::list(writes)),
         ("root", Value::text(crate::permissions::slashed(&p.root))),
         ("home", Value::text(home)),
         ("drive", Value::text(crate::permissions::drive(&p.root))),

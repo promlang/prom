@@ -1901,8 +1901,14 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             finish with run plain with kind: "text"
         if called is "read bytes of file":
             finish with run plain with kind: "bytes"
-        if called is "file exists":
+        if called is one of "file exists", "folder exists", "is an absolute path", "hold lock on file", "hold lock on file, if free":
             finish with run plain with kind: "yes/no"
+        if called is one of "folder part of", "name part of", "resolved", "project folder", "current folder", "temporary folder", "user cache folder":
+            finish with run plain with kind: "text"
+        if called is one of "read all of", "read up to bytes from", "random bytes":
+            finish with run plain with kind: "bytes"
+        if called is one of "time now", "clock now":
+            finish with run plain with kind: "integer"
         if called ends with " at" and (called starts with "signed " or called starts with "unsigned " or called starts with "float " or called starts with "set "):
             if called starts with "set ":
                 finish with run plain with kind: "bytes"

@@ -20,7 +20,7 @@ pub(crate) mod bytes;
 mod engine;
 mod native;
 pub(crate) mod says;
-pub(crate) mod system;
+pub mod system;
 mod text_fn;
 pub mod tir;
 mod tvm;
@@ -832,7 +832,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             TypeName::YesNo => Schema::Bool,
             TypeName::List(i) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
             TypeName::Table(i) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
-            TypeName::Outcome(i) => system::outcome_schema(self.schema_in(m, i, above, shared)),
+            TypeName::Outcome(i) => {
+                system::outcome_schema(Some(self.schema_in(m, i, above, shared)))
+            }
             TypeName::OneOf(opts) => Schema::Choice {
                 name: None,
                 options: opts.iter().map(|o| (o.clone(), None)).collect(),
@@ -847,6 +849,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         // no project declares them.
                         "system problem" => return system::problem_schema(),
                         "problem kind" => return system::problem_kind_schema(),
+                        "folder entry" => return system::entry_schema(),
+                        "file details" => return system::details_schema(),
+                        "entry kind" => return system::entry_kind_schema(),
                         _ => {}
                     }
                 }
@@ -919,6 +924,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     // The built-in `bytes`, unless the project declares
                     // a type of that name (spec/system.md §5).
                     _ if matches!(q.as_slice(), [n] if n == "bytes") => Schema::Bytes,
+                    // The plain `outcome` of an operation that gives
+                    // nothing (spec/system.md §6.2), likewise.
+                    _ if matches!(q.as_slice(), [n] if n == "outcome") => {
+                        system::outcome_schema(None)
+                    }
                     _ => Schema::Any,
                 }
             }
@@ -1006,7 +1016,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
             std::thread::Builder::new()
                 .name("prom-run".into())
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(scope, || self.run_flow(m, flow.decl, inputs))
+                .spawn_scoped(scope, || {
+                    let got = self.run_flow(m, flow.decl, inputs);
+                    // A run that stopped inside a `hold lock` block lets
+                    // its locks go here (spec/system.md §8.4).
+                    system::let_locks_go();
+                    got
+                })
                 .map_err(|e| Halt::Error(format!("cannot start the run: {e}")))?
                 .join()
                 .unwrap_or_else(|_| Err(Halt::Error("the run crashed".into())))

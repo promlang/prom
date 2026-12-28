@@ -28,7 +28,7 @@
 
 use super::*;
 use crate::cache::bytes::{Reader, Writer};
-use crate::types::{FieldType, VariantOption};
+use crate::types::{Builtin, FieldType, VariantOption};
 use std::collections::HashMap;
 
 /// The version of the format; another one is a miss. (The key of an entry
@@ -720,7 +720,11 @@ fn ty(w: &mut Writer, t: &Type) {
             w.u8(14);
             w.uint(i.0.into());
         }
-        Type::Problem => w.u8(15),
+        Type::Builtin(b) => w.u8(match b {
+            Builtin::Problem => 15,
+            Builtin::Entry => 16,
+            Builtin::Details => 17,
+        }),
         Type::Structural(f) => {
             w.u8(12);
             w.len(f.len());
@@ -746,7 +750,9 @@ fn read_ty(r: &mut Reader) -> Option<Type> {
         8 => Type::Table(TypeId(r.u32()?)),
         9 => Type::Optional(TypeId(r.u32()?)),
         14 => Type::Outcome(TypeId(r.u32()?)),
-        15 => Type::Problem,
+        15 => Type::Builtin(Builtin::Problem),
+        16 => Type::Builtin(Builtin::Entry),
+        17 => Type::Builtin(Builtin::Details),
         10 => Type::Record {
             module: r.number()?,
             decl: r.number()?,

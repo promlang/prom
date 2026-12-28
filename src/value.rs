@@ -9,8 +9,10 @@ use std::sync::{Arc, OnceLock, Weak};
 
 mod bytes;
 pub(crate) mod count;
+mod stream;
 mod text;
 pub use bytes::{Bytes, hex_of};
+pub use stream::{State as StreamState, Stream};
 pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
@@ -48,6 +50,9 @@ pub enum Value {
     /// `bytes` (spec/system.md §5): its JSON form is the list of its
     /// numbers, as `l as bytes` takes them.
     Bytes(Bytes),
+    /// An open file (spec/system.md §8.5): a handle, never written as
+    /// data; its JSON form only names it.
+    Stream(Stream),
 }
 
 // A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
@@ -1343,6 +1348,7 @@ impl Value {
             Value::Choice(_) => "answer",
             Value::Table(_) => "table",
             Value::Bytes(_) => "bytes",
+            Value::Stream(_) => "stream",
         }
     }
 
@@ -1367,6 +1373,7 @@ impl Value {
                     .collect(),
             ),
             Value::Bytes(b) => Json::Array(b.as_slice().iter().map(|&x| json!(x)).collect()),
+            Value::Stream(s) => Json::String(format!("<stream of {}>", s.path())),
         }
     }
 
@@ -1464,6 +1471,7 @@ impl PartialEq for Value {
             (Record(a), Record(b)) => a == b,
             (Table(a), Table(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
+            (Stream(a), Stream(b)) => crate::value::Stream::same(a, b),
             _ => false,
         }
     }

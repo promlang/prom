@@ -91,6 +91,8 @@ impl Enc {
                 self.w.len(b.len());
                 self.w.raw(b.as_slice());
             }
+            // An open file is not data: what holds one is not kept.
+            Value::Stream(_) => return false,
             Value::Table(entries) => {
                 self.w.u8(9);
                 self.w.len(entries.len());

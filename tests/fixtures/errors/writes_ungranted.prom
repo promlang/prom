@@ -1,0 +1,12 @@
+# expect: E0420
+# Nothing is written without a folder granted to write (spec/system.md
+# §7.2, §8.2): with no `write` under `[permissions]`, each operation that
+# writes, makes, moves, deletes or locks is an error at its line, whether
+# its path is written out or worked out while running.
+flow writes_ungranted name as text:
+    write "x" to file "out/a.txt"
+    append "y" to file "out/" + name
+    make folder "out/sub"
+    delete file "out/a.txt"
+    set s to open file "out/log.txt" for writing
+    close s

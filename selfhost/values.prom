@@ -267,6 +267,41 @@ flow is_variant symbols as checker.symbols and ty as text, gives yes/no:
 flow problem_kind_type, gives text:
     finish with "one of 0:0\u{1}not found\u{1}not allowed\u{1}already exists\u{1}not a folder\u{1}is a folder\u{1}not empty\u{1}not valid\u{1}timed out\u{1}closed\u{1}interrupted\u{1}no room\u{1}too large\u{1}refused\u{1}not available\u{1}other"
 
+# The lock a condition takes, when it is the one a `hold lock on file p:`
+# block is read as (spec/system.md §8.4): `hold lock on file` or `hold
+# lock on file, if free`; "" for any other condition.
+flow lock_of value as expr, gives text:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is one of "hold lock on file", "hold lock on file, if free":
+                finish with name of callee
+            finish with ""
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+
+# The path of a lock (`lock_of`) when it is written out as one text, with
+# no `.` and each `..` taken away with the part before it; "" otherwise.
+flow lock_path value as expr, gives text:
+    when value is "call":
+        set path to first of arguments of value
+        when path is "text":
+            set p to value of path
+            if p starts with "/" or p starts with "~":
+                finish with p
+            finish with run calls.plain_relative with path: p
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+
+# The type `entry kind` (spec/system.md §8.3), as the answers of a choice
+# are written: what an entry of a folder is.
+flow entry_kind_type, gives text:
+    finish with "one of 0:1\u{1}file\u{1}folder\u{1}link\u{1}other"
+
 # The answers of a choice, in order.
 flow options_of symbols as checker.symbols and ty as text, gives list of text:
     if ty starts with "one of ":
@@ -281,6 +316,14 @@ flow options_of symbols as checker.symbols and ty as text, gives list of text:
 
 # The fields of a record type.
 flow record_fields symbols as checker.symbols and ty as text, gives list of typed_field:
+    if ty is one of "folder entry", "file details":
+        set entry_kind to run entry_kind_type
+        set kind_field to typed_field { name: "kind", ty: entry_kind, optional: no }
+        set size_field to typed_field { name: "size", ty: "integer", optional: no }
+        set modified_field to typed_field { name: "modified", ty: "integer", optional: no }
+        if ty is "folder entry":
+            finish with [typed_field { name: "name", ty: "text", optional: no }, kind_field, size_field, modified_field]
+        finish with [kind_field, size_field, modified_field, typed_field { name: "private", ty: "yes/no", optional: no }]
     if ty is "system problem":
         set kind_type to run problem_kind_type
         finish with typed_field { name: "kind", ty: kind_type, optional: no }, typed_field { name: "message", ty: "text", optional: no }, typed_field { name: "path", ty: "optional text", optional: yes } and typed_field { name: "code", ty: "optional integer", optional: yes }
@@ -290,6 +333,9 @@ flow record_fields symbols as checker.symbols and ty as text, gives list of type
 # without fields).
 flow option_fields symbols as checker.symbols and ty as text and option as text, gives list of typed_field:
     if ty starts with "outcome of ":
+        if option is "done" and ty is "outcome of nothing":
+            # The plain `outcome`: `done` has no field.
+            finish with an empty list
         if option is "done":
             finish with [typed_field { name: "value", ty: characters 12 to (length of ty) of ty, optional: no }]
         if option is "failed":
@@ -330,11 +376,15 @@ flow shown ty as text, gives text:
     if ty starts with "optional ":
         set shown to run shown with ty: characters 10 to (length of ty) of ty
         finish with shown + " (optional)"
+    if ty is "outcome of nothing":
+        finish with "outcome"
     if ty starts with "outcome of ":
         set shown to run shown with ty: characters 12 to (length of ty) of ty
         finish with "outcome of " + shown
     if ty starts with "one of 0:0\u{1}":
         finish with "problem kind"
+    if ty starts with "one of 0:1\u{1}":
+        finish with "entry kind"
     if ty starts with "record " or ty starts with "choice ":
         finish with item 3 of (ty split by " ")
     if ty starts with "one of ":
@@ -706,7 +756,7 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
         # Most names are made in the flow and not optional: their type is
         # known at once.
         set v to run statements.lookup with w: w, name: name of value
-        if kind of v is not "" and not ty of v starts with "optional ":
+        if kind of v is not "" and not ty of v starts with "optional " and count of moved of w is 0:
             finish with w with ty: ty of v
         finish with run type_of_name with scene: scene, w: w, value: value
     when value is "field":
@@ -779,11 +829,17 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
                             set message to "items of a list must have one type: expected " + shown + ", found " + shown_2
                             set span to run span_of with scene: scene, value: item
                             set now to run err with scene: scene, w: now, code: "E0250", at: span, message: message, notes: an empty list
+        for each item_2 in items of value:
+            set now to run give_away with scene: scene, w: now, value: item_2, how: "put in a list"
         finish with now with ty: "list of " + elem
     when value is "update":
         finish with run type_of_update with scene: scene, w: w, value: value
     when value is "record":
-        finish with run type_of_record with scene: scene, w: w, value: value
+        set now to run type_of_record with scene: scene, w: w, value: value
+        set t to ty of now
+        for each f in fields of value:
+            set now to run give_away with scene: scene, w: now, value: value of f, how: "put in a record"
+        finish with now with ty: t
 
 # The types of the values of the fields of a record written out, looked
 # into for their own problems only.
@@ -793,11 +849,73 @@ flow type_fields scene as checker.scene and w as statements.walk and fields as l
         set now to run type_of with scene: scene, w: now, value: value of f
     finish with now
 
+# Whether values of the type `ty` are owned handles, moved and never
+# copied (spec/system.md §11.1): a stream, and what holds one.
+flow is_owned ty as text, gives yes/no:
+    finish with ty is "stream" or ty ends with " stream"
+
+# How the handle `name` was given away, when it was (spec/system.md §11.2):
+# the end of the message of E0410; empty when it was not.
+flow moved_how w as statements.walk and name as text, gives text:
+    for each m in moved of w:
+        if m starts with name + "\u{1}":
+            finish with characters (length of name + 2) to (length of m) of m
+    finish with ""
+
+# The walk with the handle `name` held again, as after `set name to ...`.
+flow unmoved w as statements.walk and name as text, gives statements.walk:
+    set how to run moved_how with w: w, name: name
+    if how is "":
+        finish with w
+    set kept to an empty list
+    for each m in moved of w:
+        if not m starts with name + "\u{1}":
+            add m to kept
+    finish with w with moved: kept
+
+# A value given away where it is (`how`: `given to `b``, `added to `l``,
+# `put in a list`, `closed`, ...): when it is the name of a handle, the
+# handle is gone after this (spec/system.md §11.2). E0412 when the handle
+# was made before the loop the walk is in, which would give it away once
+# for each round; E0410 when it is an input of the flow, which the flow is
+# only lent. Typed already: nothing else is said about it.
+flow give_away scene as checker.scene and w as statements.walk and value as expr and how as text, gives statements.walk:
+    when value is "name":
+        set name to name of value
+        set v to run statements.lookup with w: w, name: name
+        set owned to run is_owned with ty: ty of v
+        if not owned:
+            finish with w
+        set what to run handle_word with ty: ty of v
+        set span to run span_of with scene: scene, value: value
+        if kind of v is "input":
+            finish with run err with scene: scene, w: w, code: "E0410", at: span, message: "the " + what + " `" + name + "` is an input of this flow; it is lent to the flow, which can't give it away", notes: ["use it here, or give the flow's caller the job of keeping it"]
+        if depth of w is more than 0 and name is one of outer of w:
+            finish with run err with scene: scene, w: w, code: "E0412", at: span, message: "the " + what + " `" + name + "` was made before this loop; giving it away here would give it away once for each round", notes: ["make it inside the loop, or give it away after the loop"]
+        set line_text to line of value as text
+        finish with w with moved: moved of w + [name + "\u{1}" + how + " on line " + line_text]
+    otherwise:
+        finish with w
+
+# What a message calls a value of the owned type `ty`.
+flow handle_word ty as text, gives text:
+    if ty is "stream":
+        finish with "stream"
+    finish with "value"
+
 # A name: what the flow made with it, or E0240.
 flow type_of_name scene as checker.scene and w as statements.walk and value as expr, gives statements.walk:
     when value is "name":
         set name to name of value
         set v to run statements.lookup with w: w, name: name
+        set how to run moved_how with w: w, name: name
+        if how is not "" and kind of v is not "":
+            # E0410 (spec/system.md §11.2): a handle read after it was given
+            # away.
+            set span_2 to run span_of with scene: scene, value: value
+            set what to run handle_word with ty: ty of v
+            set now_2 to run err with scene: scene, w: w, code: "E0410", at: span_2, message: "the " + what + " `" + name + "` was " + how + "; it can't be used after that", notes: ["a " + what + " has one owner at a time: use it before it is given away, or give it away last"]
+            finish with now_2 with ty: ty of v
         if kind of v is not "":
             if ty of v starts with "optional ":
                 set narrow to run narrow with w: w, path: name, ty: ty of v
@@ -864,7 +982,7 @@ flow type_of_field scene as checker.scene and w as statements.walk and value as 
             set now to run err with scene: scene, w: now, code: "W0280", at: span, message: "this value may be missing", notes: [note]
             set bt to characters 10 to (length of bt) of bt
         set ft to "unknown"
-        if bt starts with "record " or bt is "system problem":
+        if bt starts with "record " or bt is one of "system problem", "folder entry", "file details":
             set fields to run record_fields with symbols: syms, ty: bt
             set ft to run field_type with fields: fields, name: name of value
             if ft is "":
@@ -1068,7 +1186,7 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
             set bt to characters 10 to (length of bt) of bt
         set declared to an empty list
         set owner to ""
-        if bt starts with "record " or bt is "system problem":
+        if bt starts with "record " or bt is one of "system problem", "folder entry", "file details":
             set declared to run record_fields with symbols: syms, ty: bt
             set owner to run shown with ty: bt
         else if run is_variant with symbols: syms, ty: bt:
@@ -1285,7 +1403,7 @@ flow path_type scene as checker.scene and w as statements.walk and value as expr
         if bt is "":
             finish with ""
         set bt to run strip_optional with ty: bt
-        if bt starts with "record " or bt is "system problem":
+        if bt starts with "record " or bt is one of "system problem", "folder entry", "file details":
             set record_fields to run record_fields with symbols: syms, ty: bt
             finish with run field_type with fields: record_fields, name: name of value
         if run is_variant with symbols: syms, ty: bt:
@@ -1322,6 +1440,12 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
         if op is one of "==", "!=":
             set now to run type_of with scene: scene, w: w, value: left of value
             set lt to ty of now
+            if run is_owned with ty: lt:
+                # E0411 (spec/system.md §11.2): a handle is one thing, not a
+                # value to compare.
+                set span_3 to run span_of with scene: scene, value: value
+                set what_3 to run handle_word with ty: lt
+                set now to run err with scene: scene, w: now, code: "E0411", at: span_3, message: "a " + what_3 + " can't be compared", notes: ["a " + what_3 + " is one open thing, not a value; compare what was read from it"]
             if lt is one of "unknown", "missing":
                 set now to run type_of with scene: scene, w: now, value: right of value
             else if right of value is not "missing":
@@ -1491,7 +1615,7 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
     set actual to ""
     when value is "record":
         if type of value is missing:
-            if target starts with "record " or target is "system problem":
+            if target starts with "record " or target is one of "system problem", "folder entry", "file details":
                 set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
                 finish with run note with w: now, value: value, how: 1, t: target
             if run is_variant with symbols: symbols of scene, ty: target:
@@ -1713,7 +1837,7 @@ flow check_given scene as checker.scene and w as statements.walk and value as ex
             for each f in fields of value:
                 set now to run check_given with scene: scene, w: now, value: value of f, expected: characters 10 to (length of target) of target
             finish with run note with w: now, value: value, how: 1, t: target
-        if target starts with "record " or target is "system problem":
+        if target starts with "record " or target is one of "system problem", "folder entry", "file details":
             set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: yes
             finish with run note with w: now, value: value, how: 1, t: target
     if value is "list" and target starts with "list of ":

@@ -1,0 +1,160 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 10,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 39,
+      "name": "nested",
+      "inputs": [],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 6,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 39,
+          "condition": {
+            "kind": "call",
+            "line": 6,
+            "col": 5,
+            "end_line": 6,
+            "end_col": 35,
+            "function": {
+              "kind": "name",
+              "line": 6,
+              "col": 5,
+              "end_line": 6,
+              "end_col": 9,
+              "name": "hold lock on file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 6,
+                "col": 23,
+                "end_line": 6,
+                "end_col": 35,
+                "value": "out/a.lock"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "if",
+              "line": 7,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 39,
+              "condition": {
+                "kind": "call",
+                "line": 7,
+                "col": 9,
+                "end_line": 7,
+                "end_col": 48,
+                "function": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 9,
+                  "end_line": 7,
+                  "end_col": 13,
+                  "name": "hold lock on file, if free"
+                },
+                "arguments": [
+                  {
+                    "kind": "text",
+                    "line": 7,
+                    "col": 27,
+                    "end_line": 7,
+                    "end_col": 39,
+                    "value": "out/b.lock"
+                  }
+                ]
+              },
+              "body": [
+                {
+                  "kind": "if",
+                  "line": 8,
+                  "col": 13,
+                  "end_line": 9,
+                  "end_col": 39,
+                  "condition": {
+                    "kind": "call",
+                    "line": 8,
+                    "col": 13,
+                    "end_line": 8,
+                    "end_col": 45,
+                    "function": {
+                      "kind": "name",
+                      "line": 8,
+                      "col": 13,
+                      "end_line": 8,
+                      "end_col": 17,
+                      "name": "hold lock on file"
+                    },
+                    "arguments": [
+                      {
+                        "kind": "text",
+                        "line": 8,
+                        "col": 31,
+                        "end_line": 8,
+                        "end_col": 45,
+                        "value": "out/./a.lock"
+                      }
+                    ]
+                  },
+                  "body": [
+                    {
+                      "kind": "expression",
+                      "line": 9,
+                      "col": 17,
+                      "end_line": 9,
+                      "end_col": 39,
+                      "value": {
+                        "kind": "call",
+                        "line": 9,
+                        "col": 17,
+                        "end_line": 9,
+                        "end_col": 39,
+                        "function": {
+                          "kind": "name",
+                          "line": 9,
+                          "col": 17,
+                          "end_line": 9,
+                          "end_col": 22,
+                          "name": "touch file"
+                        },
+                        "arguments": [
+                          {
+                            "kind": "text",
+                            "line": 9,
+                            "col": 28,
+                            "end_line": 9,
+                            "end_col": 39,
+                            "value": "out/a.txt"
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "else_body": null
+                }
+              ],
+              "else_body": null
+            }
+          ],
+          "else_body": null
+        }
+      ]
+    }
+  ]
+}

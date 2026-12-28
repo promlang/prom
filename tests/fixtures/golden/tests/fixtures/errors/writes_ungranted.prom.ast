@@ -1,0 +1,265 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 13,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 12,
+      "name": "writes_ungranted",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 6,
+          "col": 23,
+          "end_line": 6,
+          "end_col": 35,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 31,
+            "end_line": 6,
+            "end_col": 35,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "expression",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 34,
+          "value": {
+            "kind": "call",
+            "line": 7,
+            "col": 5,
+            "end_line": 7,
+            "end_col": 34,
+            "function": {
+              "kind": "name",
+              "line": 7,
+              "col": 5,
+              "end_line": 7,
+              "end_col": 10,
+              "name": "write to file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 11,
+                "end_line": 7,
+                "end_col": 14,
+                "value": "x"
+              },
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 23,
+                "end_line": 7,
+                "end_col": 34,
+                "value": "out/a.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 37,
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 5,
+            "end_line": 8,
+            "end_col": 37,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 5,
+              "end_line": 8,
+              "end_col": 11,
+              "name": "append to file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 8,
+                "col": 12,
+                "end_line": 8,
+                "end_col": 15,
+                "value": "y"
+              },
+              {
+                "kind": "binary",
+                "line": 8,
+                "col": 24,
+                "end_line": 8,
+                "end_col": 37,
+                "op": "+",
+                "left": {
+                  "kind": "text",
+                  "line": 8,
+                  "col": 24,
+                  "end_line": 8,
+                  "end_col": 30,
+                  "value": "out/"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 8,
+                  "col": 33,
+                  "end_line": 8,
+                  "end_col": 37,
+                  "name": "name"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 26,
+          "value": {
+            "kind": "call",
+            "line": 9,
+            "col": 5,
+            "end_line": 9,
+            "end_col": 26,
+            "function": {
+              "kind": "name",
+              "line": 9,
+              "col": 5,
+              "end_line": 9,
+              "end_col": 9,
+              "name": "make folder"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 9,
+                "col": 17,
+                "end_line": 9,
+                "end_col": 26,
+                "value": "out/sub"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 28,
+          "value": {
+            "kind": "call",
+            "line": 10,
+            "col": 5,
+            "end_line": 10,
+            "end_col": 28,
+            "function": {
+              "kind": "name",
+              "line": 10,
+              "col": 5,
+              "end_line": 10,
+              "end_col": 11,
+              "name": "delete file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 10,
+                "col": 17,
+                "end_line": 10,
+                "end_col": 28,
+                "value": "out/a.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 49,
+          "name": "s",
+          "value": {
+            "kind": "call",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 49,
+            "function": {
+              "kind": "name",
+              "line": 11,
+              "col": 14,
+              "end_line": 11,
+              "end_col": 18,
+              "name": "open file for writing"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 11,
+                "col": 24,
+                "end_line": 11,
+                "end_col": 37,
+                "value": "out/log.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 12,
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 5,
+            "end_line": 12,
+            "end_col": 12,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 5,
+              "end_line": 12,
+              "end_col": 10,
+              "name": "close"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 12,
+                "col": 11,
+                "end_line": 12,
+                "end_col": 12,
+                "name": "s"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

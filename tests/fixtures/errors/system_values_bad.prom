@@ -1,0 +1,13 @@
+# expect: E0401 E0250 E0403 E0420
+# Files, folders, time and random bytes (spec/system.md §8, §9): `try`
+# goes only before an operation that can fail (`folder part of` cannot,
+# E0401); each takes values of its own types (E0250); and an action tried
+# and kept nowhere hides a failure (E0403). Nothing is granted to write
+# (E0420).
+flow bad_values n as integer:
+    set a to try folder part of "a/b"
+    set b to entries of folder n
+    set c to "x" random bytes
+    set s to open file "notes.txt" for reading
+    write 3 to s
+    try touch file "notes.txt"

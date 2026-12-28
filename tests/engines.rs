@@ -271,6 +271,17 @@ fn every_checker_input_agrees() {
 // ----- `prom build` and the cache of native code -----
 
 /// A folder of its own under the system's temporary folder, empty.
+/// The project a file is in: the nearest folder above it with a
+/// `prom.toml`, or its own folder.
+fn project_root(file: &Path) -> PathBuf {
+    let folder = file.parent().unwrap();
+    folder
+        .ancestors()
+        .find(|d| d.join("prom.toml").is_file())
+        .unwrap_or(folder)
+        .to_path_buf()
+}
+
 fn scratch(name: &str) -> TempDir {
     TempDir::new(&format!("prom-engines-{name}"))
 }
@@ -561,8 +572,10 @@ fn built_executables_agree_with_prom_run() {
         let mut exe = isolated(&exe_of(case), &providers);
         // The executable carries what the front end written in prom made
         // of its project, and runs no checker at start (spec/typed.md
-        // §6.58).
-        exe.args(["--input", &case.input, "--no-trace"])
+        // §6.58). Started in its project's folder, it works on the disk
+        // there, as `prom run` does (spec/system.md §8, *As built (S5)*).
+        exe.current_dir(project_root(&case.file))
+            .args(["--input", &case.input, "--no-trace"])
             .env("PROM_NATIVE_STATS", "1")
             .env("PROM_TYPES_STRICT", "1");
         let out = run_raw(exe, case, &state);
@@ -1177,5 +1190,177 @@ flow kept_in name as text, gives text:
         trace["permissions"],
         serde_json::json!({"read": ["../outside"]})
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writing needs a `write` grant (spec/system.md §7.2, §8): without one an
+/// operation that writes is an error before running (E0420); `prom run
+/// --allow write=...` grants a single file a folder, and a path worked out
+/// while running outside it is refused then. A lock is held between
+/// processes: while one holds it, `hold lock on file p, if free:` in
+/// another skips its block, and takes it once it is let go. Open files are
+/// written and read back. Every engine gives the same output, messages and
+/// exit code, byte for byte.
+#[test]
+fn writes_and_locks_hold_on_every_engine() {
+    let dir = scratch("writes");
+    let lone = dir.join("lone");
+    let project = dir.join("project");
+    for d in [&lone, &project.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        lone.join("w.prom"),
+        r#"flow main name as text, gives text:
+    make folder "out"
+    set p to "out/" + name
+    set r to try write "line one\r\nline two\n" to file p
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+    otherwise:
+        set s to open file p for reading
+        set first to read line from s
+        set rest to read all of s
+        close s
+        finish with (first otherwise "") + " | " + ((rest as text) otherwise "")
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        lone.join("fixed.prom"),
+        "flow main:\n    write \"x\" to file \"out/x.txt\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("prom.toml"),
+        "[project]\nname = \"locks\"\n\n[permissions]\nwrite = [\"out\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("hold.prom"),
+        r#"flow main, gives text:
+    hold lock on file "out/the.lock":
+        write "held" to file "out/held"
+        repeat while not (file "out/release" exists):
+            set t to clock now
+        delete file "out/release"
+    finish with "let go"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("try.prom"),
+        r#"flow main, gives text:
+    set got to "busy"
+    hold lock on file "out/the.lock", if free:
+        set got to "free"
+    finish with got
+"#,
+    )
+    .unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let command = |engine: &str, target: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(target.parent().unwrap())
+            .arg("run")
+            .arg(target)
+            .args(args)
+            .arg("--no-trace")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        cmd
+    };
+    let run = |engine: &str, target: &Path, args: &[&str]| {
+        ran(command(engine, target, args).output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let alike = |target: &Path, args: &[&str]| {
+        let want = run("vm", target, args);
+        for engine in &engines[1..] {
+            assert_eq!(
+                run(engine, target, args),
+                want,
+                "{engine}, {} {args:?}",
+                target.display()
+            );
+        }
+        want
+    };
+    let w = lone.join("w.prom");
+    let fixed = lone.join("fixed.prom");
+
+    // No grant: an error before running, with the grant that allows it.
+    let r = alike(&w, &["a.txt"]);
+    assert_eq!(r.code, Some(1), "{r:?}");
+    assert!(r.stderr.contains("E0420"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("prom run --allow write=<folder>"),
+        "{}",
+        r.stderr
+    );
+    let r = alike(&fixed, &[]);
+    assert!(
+        r.stderr.contains("prom run --allow write=out"),
+        "{}",
+        r.stderr
+    );
+    assert!(!lone.join("out").exists());
+
+    // Granted: written, then read back piece by piece, line endings kept.
+    let r = alike(&w, &["--allow", "write=out", "a.txt"]);
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert_eq!(r.stdout.trim_end(), "line one | line two");
+    assert_eq!(
+        std::fs::read(lone.join("out/a.txt")).unwrap(),
+        b"line one\r\nline two\n"
+    );
+    // A path worked out while running, outside the grant: refused then.
+    let r = alike(&w, &["--allow", "write=out", "../b.txt"]);
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert_eq!(
+        r.stdout.trim_end(),
+        "refused: the path is outside the folders granted to write"
+    );
+    assert!(!lone.join("b.txt").exists());
+    // Granted another folder: the path written out is an error.
+    let r = alike(&fixed, &["--allow", "write=elsewhere"]);
+    assert_eq!(r.code, Some(1), "{r:?}");
+    assert!(
+        r.stderr
+            .contains("outside the folders the project grants to write"),
+        "{}",
+        r.stderr
+    );
+
+    // A lock held by another process.
+    let hold = project.join("hold.prom");
+    let try_it = project.join("try.prom");
+    assert_eq!(alike(&try_it, &[]).stdout.trim_end(), "free");
+    let holder = command("vm", &hold, &[])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !project.join("out/held").exists() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the lock was never taken"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let busy = alike(&try_it, &[]);
+    std::fs::write(project.join("out/release"), "").unwrap();
+    let held = holder.wait_with_output().unwrap();
+    assert_eq!(busy.stdout.trim_end(), "busy", "{busy:?}");
+    assert!(held.status.success(), "{held:?}");
+    assert_eq!(String::from_utf8_lossy(&held.stdout).trim_end(), "let go");
+    assert_eq!(alike(&try_it, &[]).stdout.trim_end(), "free");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,14 @@
+# expect: E0420
+# A project that grants folders to write (spec/system.md §7.2): paths in
+# them are fine, worked out while running too (checked then); a path
+# written out in no folder granted to write is an error, and a folder of
+# the project is no exception.
+flow writes_granted name as text:
+    write "x" to file "out/a.txt"
+    write "x" to file "out/" + name
+    copy file "notes.txt" to "../shared/notes.txt"
+    move file "out/a.txt" to "out/b/a.txt"
+    write "x" to file "notes.txt"
+    delete folder "../elsewhere"
+    hold lock on file "out/lock":
+        touch file "out/a.txt"

@@ -38,7 +38,8 @@ primitives), `src/cache/value_codec.rs` (values, §7.6).
   and is the first to name `bytes` (type 13, kernel functions 36 to 51,
   values of kind 10: typed.md §6.77), and of outcomes and system problems
   (types 14 and 15, kernel functions 52 and 53, `typename` 5: typed.md
-  §6.81);
+  §6.81), of folder entries and file details (types 16 and 17) and of the
+  operations of the system 4 to 42 (typed.md §6.83);
   versions 1 to 5 were only ever read by the build of prom that wrote them.
 - A reader takes one version of each and refuses any other. Changing any
   layout below changes the version.
@@ -156,6 +157,8 @@ field: str name, u32 type, bool optional
 | 13 | bytes (typed.md §6.77) | |
 | 14 | outcome of (typed.md §6.81) | `u32` the type of its value |
 | 15 | system problem (typed.md §6.81) | |
+| 16 | folder entry (typed.md §6.83) | |
+| 17 | file details (typed.md §6.83) | |
 
 Refused (`Types::from_table`): a type there twice, a list, table, optional,
 outcome or structural record that names a type not before it in the table (a writer
@@ -419,9 +422,57 @@ big endian + 128 if its order is written. Refused: n of 256 or more, another
 width, a float of 1 or 2 bytes or not signed, big endian without its order.
 
 An operation of the system (`runtime::system::Op::code`) is n = 2 × the
-operation + 1 if it is tried (`try`, giving an outcome): operation 0 `read
-file`, 1 `read text of file`, 2 `read bytes of file`, 3 `file p exists`.
-Refused: n of 8 or more.
+operation + 1 if it is tried (`try`, giving an outcome). The operations
+(typed.md §6.81, §6.83), with the values each takes:
+
+| Operation | Written | Takes |
+|---|---|---|
+| 0 | `read file p` | p |
+| 1 | `read text of file p` | p |
+| 2 | `read bytes of file p` | p |
+| 3 | `file p exists` | p |
+| 4 | `folder p exists` | p |
+| 5 | `entries of folder p` | p |
+| 6 | `details of file p` | p |
+| 7 | `p resolved` | p |
+| 8 | `p is an absolute path` (never tried) | p |
+| 9 | `folder part of p` (never tried) | p |
+| 10 | `name part of p` (never tried) | p |
+| 11 | `path parts of p` (never tried) | p |
+| 12 | `project folder` (never tried) | |
+| 13 | `current folder` (never tried) | |
+| 14 | `temporary folder` (never tried) | |
+| 15 | `user cache folder` (never tried) | |
+| 16 | `time now` (never tried) | |
+| 17 | `clock now` (never tried) | |
+| 18 | `n random bytes` | n |
+| 19 | `write v to file p` | v, p |
+| 20 | `write v to file p, private` | v, p |
+| 21 | `append v to file p` | v, p |
+| 22 | `make folder p` | p |
+| 23 | `make folder p, private` | p |
+| 24 | `move file a to b` | a, b |
+| 25 | `move folder a to b` | a, b |
+| 26 | `copy file a to b` | a, b |
+| 27 | `delete file p` | p |
+| 28 | `delete folder p` | p |
+| 29 | `delete all of folder p` | p |
+| 30 | `touch file p` | p |
+| 31 | `hold lock on file p:` taken (never tried) | p |
+| 32 | `hold lock on file p, if free:` taken (never tried) | p |
+| 33 | the lock on `p` let go (never tried) | p |
+| 34 | `open file p for reading` | p |
+| 35 | `open file p for writing` | p |
+| 36 | `open file p for appending` | p |
+| 37 | `write v to s` | v, s |
+| 38 | `read line from s` | s |
+| 39 | `read up to n bytes from s` | n, s |
+| 40 | `read all of s` | s |
+| 41 | `flush s` | s |
+| 42 | `close s` | s |
+
+Refused: n of 86 or more, and n odd (tried) for an operation never tried.
+A stream (`s`) is a `dyn` value: it has no type code of its own.
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a
 `binop` (`u8`: 0 or, 1 and, 2 `=`, 3 `≠`, 4 `<`, 5 `≤`, 6 `>`, 7 `≥`, 8 `+`,

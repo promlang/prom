@@ -1176,11 +1176,16 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         set two to no
         if w is "system":
             set two to run word_is with at: at of after + 1, word: "problem"
-        else if w is "problem":
+        else if w is "problem" or w is "entry":
             set two to run word_is with at: at of after + 1, word: "kind"
+        else if w is "folder":
+            set two to run word_is with at: at of after + 1, word: "entry"
+        else if w is "file":
+            set two to run word_is with at: at of after + 1, word: "details"
         if two:
-            # The built-in types `system problem` and `problem kind`: one
-            # name of two words.
+            # The built-in types `system problem`, `problem kind`, `folder
+            # entry`, `file details` and `entry kind`: one name of two
+            # words.
             set e_2 to run end_of with at: at of after + 1
             set second to run text_at with at: at of after + 1
             finish with run read_type with n: { kind: "named_type", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, name: w + " " + second }, after: { at: at of after + 2, errors: errors of after }
@@ -1317,6 +1322,16 @@ flow statement cur as cursor and after as spot, gives statement_read:
                 finish with run remove_statement
         if k is "hand" and k2 is "over":
             finish with run hand_over_statement
+        if k is "name":
+            # Files and folders, locks and streams (spec/system.md §8,
+            # §9.4): a verb, then its words; anything else is read as
+            # before.
+            set verb to run text_at with at: at of after
+            if verb is "hold":
+                finish with run hold_statement
+            set is_action to run is_action with word: verb
+            if is_action:
+                finish with run action_statement
         finish with run expression_statement
 
 # A value on its own line, such as `print(x)`.
@@ -2364,7 +2379,22 @@ flow predicate_after cur as cursor and first as value_read and in_list as yes/no
             set skip to 1
         set a to run word_is with at: at + 1 + skip, word: "a"
         if not a:
-            finish with first with text: "none"
+            # `p is an absolute path` (spec/system.md §8.1).
+            set an to run word_is with at: at + 1 + skip, word: "an"
+            set absolute to run word_is with at: at + 2 + skip, word: "absolute"
+            set path_word to run word_is with at: at + 3 + skip, word: "path"
+            if not (an and absolute and path_word):
+                finish with first with text: "none"
+            set e_2 to run end_of with at: at + 3 + skip
+            set call_2 to run builtin_call with name: "is an absolute path", word: at, from: { line: line of value of first, col: col of value of first }, to: { line: line of e_2, col: col of e_2 }, arguments: [value of first], after: { at: at + 4 + skip, errors: errors of next of first }
+            set value_2 to call_2
+            if skip is 1:
+                set value_2 to run value_of with n: { kind: "unary", line: line of value of first, col: col of value of first, end_line: line of e_2, end_col: col of e_2, op: "not", value: value of call_2 }, after: next of call_2
+            set after_2 to run peek with at: at of next of value_2
+            if run is_comparison with code: after_2:
+                set chained_2 to run chained with after: next of value_2
+                finish with run value_failed with after: next of chained_2
+            finish with value_2
         set what to ""
         set k_3 to run peek with at: at + 2 + skip
         if k_3 is "name":
@@ -2543,7 +2573,7 @@ flow phrase_after cur as cursor and first as value_read and in_list as yes/no an
     set name to run suffix_word with at: at
     repeat while name is not "":
         set words to 1
-        if name is one of "text_of", "number_of", "integer_of", "split", "join", "as hex", "as bytes":
+        if name is one of "text_of", "number_of", "integer_of", "split", "join", "as hex", "as bytes", "random bytes":
             set words to 2
         set bits to run bits_word with name: name
         if bits:
@@ -2631,6 +2661,15 @@ flow suffix_word cur as cursor and at as integer, gives text:
         set op to run text_at with at: at + 1
         if op is one of "plus", "minus", "times":
             finish with "wrapping " + op
+        finish with ""
+    when w is "resolved":
+        # `p resolved` (spec/system.md §8.1).
+        finish with "resolved"
+    when w is "random":
+        # `n random bytes` (spec/system.md §9.5).
+        set bytes_word to run word_is with at: at + 1, word: "bytes"
+        if bytes_word:
+            finish with "random bytes"
         finish with ""
     when w is "trimmed":
         finish with "trim"
@@ -2737,6 +2776,35 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         set item to run item_follows
         if item:
             finish with run item_phrase
+    if name is "" and k_2 is "name":
+        # `project folder`, `time now`, ... (spec/system.md §8.1, §9.3,
+        # §9.5): a few words and no value.
+        set system to run system_value with at: at
+        if system is not "":
+            set size to count of (system split by " ")
+            set start_3 to run place_of with at: at
+            set end_3 to run end_of with at: at + size - 1
+            finish with run builtin_call with name: system, word: at, from: start_3, to: end_3, arguments: an empty list, after: { at: at + size, errors: errors of after }
+    if name is "" and w is one of "folder", "name", "path" and k_2 is "name":
+        # `folder part of p`, `name part of p`, `path parts of p` (spec/
+        # system.md §8.1).
+        set w_2 to run text_at with at: at + 1
+        set k_3 to run peek with at: at + 2
+        set part to "part"
+        if w is "path":
+            set part to "parts"
+        if w_2 is part and k_3 is "of":
+            set value to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: ""
+            if not ok of value:
+                finish with value
+            set start to run place_of with at: at
+            finish with run builtin_call with name: w + " " + part + " of", word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+    if name is "" and w is one of "entries", "details", "open", "read":
+        # `entries of folder p`, `open file p for reading`, `read line from
+        # s`, ... (spec/system.md §8.3, §8.5, §9.4).
+        set found_3 to run files_phrase
+        if ok of found_3:
+            finish with found_3
     if name is "" and w is "read":
         set file to run word_is with at: at + 1, word: "file"
         if file:
@@ -2753,12 +2821,12 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
                 set starts_2 to run value_starts with at: at + 4
                 if starts_2:
                     finish with run read_phrase with what: what
-    if name is "" and w is "file" and k_2 is not "of":
-        # `file p exists` (spec/system.md §8.3); without `exists` after the
-        # value, `file` is a name.
+    if name is "" and w is one of "file", "folder" and k_2 is not "of":
+        # `file p exists`, `folder p exists` (spec/system.md §8.2); without
+        # `exists` after the value, `file` and `folder` are names.
         set starts_3 to run value_starts with at: at + 1
         if starts_3:
-            set found_2 to run exists_phrase
+            set found_2 to run exists_phrase with what: w
             if ok of found_2:
                 finish with found_2
     if name is "" and w is "try" and k_2 is not "of":
@@ -2790,10 +2858,11 @@ flow read_phrase cur as cursor and after as spot and fields as yes/no and what a
     set start to run place_of with at: at
     finish with run builtin_call with name: "read " + what + " of file", word: at, from: start, to: { line: end_line of value of path, col: end_col of value of path }, arguments: [value of path], after: next of path
 
-# `file p exists` (spec/system.md §8.3), at `at of after`: the built-in
-# `file exists` on the path, a value at the level of `+`; not ok (and
-# nothing said) when `exists` does not follow it.
-flow exists_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+# `file p exists` and `folder p exists` (spec/system.md §8.2), at `at of
+# after`, `what` the first word: the built-in `file exists` (`folder
+# exists`) on the path, a value at the level of `+`; not ok (and nothing
+# said) when `exists` does not follow it.
+flow exists_phrase cur as cursor and after as spot and fields as yes/no and what as text, gives value_read:
     set at to at of after
     set path to run additive with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
     if not ok of path:
@@ -2804,17 +2873,286 @@ flow exists_phrase cur as cursor and after as spot and fields as yes/no, gives v
         finish with path with ok: no, next: after
     set start to run place_of with at: at
     set e to run end_of with at: word_at
-    finish with run builtin_call with name: "file exists", word: at, from: start, to: e, arguments: [value of path], after: { at: word_at + 1, errors: errors of next of path }
+    finish with run builtin_call with name: what + " exists", word: at, from: start, to: e, arguments: [value of path], after: { at: word_at + 1, errors: errors of next of path }
 
 # `try` and the operation after it (spec/system.md §6), at `at of after`:
 # the built-in `try` on that operation, read as one phrase.
 flow try_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
     set at to at of after
+    # A statement made a value (spec/system.md §6.4): `try write r to file
+    # p`.
+    set verb to run text_at with at: at + 1
+    set k_verb to run peek with at: at + 1
+    set is_action to run is_action with word: verb
+    if k_verb is "name" and is_action:
+        set action to run action_value with after: { at: at + 1, errors: errors of after }
+        if ok of action:
+            set start_2 to run place_of with at: at
+            finish with run builtin_call with name: "try", word: at, from: start_2, to: { line: end_line of value of action, col: end_col of value of action }, arguments: [value of action], after: next of action
     set operation to run of_phrase with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
     if not ok of operation:
         finish with operation
     set start to run place_of with at: at
     finish with run builtin_call with name: "try", word: at, from: start, to: { line: end_line of value of operation, col: end_col of value of operation }, arguments: [value of operation], after: next of operation
+
+# Whether a statement of files, folders or streams (spec/system.md §8,
+# §9.4) may start with `word`.
+flow is_action word as text, gives yes/no:
+    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close"
+
+# Whether `, private` (spec/system.md §8.2) is at `at`.
+flow private_follows cur as cursor and at as integer, gives yes/no:
+    set k to run peek with at: at
+    if k is not ",":
+        finish with no
+    finish with run word_is with at: at + 1, word: "private"
+
+# A statement of files, folders or streams on a line of its own (spec/
+# system.md §8, §9.4), read as the call its words name (`action_value`);
+# any other line that starts with one of its verbs is read as before.
+flow action_statement cur as cursor and after as spot, gives statement_read:
+    set value to run action_value
+    if not ok of value:
+        finish with run expression_statement
+    set ended to run end_of_line with after: next of value
+    if not ok of ended:
+        finish with run statement_failed with after: next of ended
+    set v to value of value
+    finish with run statement_of with n: { kind: "expression", line: line of v, col: col of v, end_line: end_line of v, end_col: end_col of v, value: v }, after: next of ended
+
+# The statements of files, folders and streams (spec/system.md §8, §9.4),
+# at `at of after`, each the call of the built-in its words name: `write v
+# to file p` (`write to file`), `write v to file p, private` (`write to
+# file, private`), `append v to file p` (`append to file`), `write v to s`
+# (`write to`, a stream), `make folder p` (`make folder`, and `make folder,
+# private`), `move file a to b`, `move folder a to b`, `copy file a to b`,
+# `delete file p`, `delete folder p`, `delete all of folder p`, `touch file
+# p`, `flush s` and `close s`. Not ok, and nothing said, when the words do
+# not follow.
+flow action_value cur as cursor and after as spot, gives value_read:
+    set at to at of after
+    set w to run text_at with at: at
+    set start to run place_of with at: at
+    set no_action to run value_failed with after: after
+    when w is "write" or "append":
+        set value to run expression with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
+        if not ok of value:
+            finish with no_action
+        set to_at to at of next of value
+        set k to run peek with at: to_at
+        if k is not "to":
+            finish with no_action
+        set file_word to run word_is with at: to_at + 1, word: "file"
+        set starts to run value_starts with at: to_at + 2
+        if file_word and starts:
+            set path to run expression with after: { at: to_at + 2, errors: errors of next of value }, whole: "", in_list: no
+            if not ok of path:
+                finish with no_action
+            set name to w + " to file"
+            set s to next of path
+            if w is "write":
+                set private to run private_follows with at: at of s
+                if private:
+                    set name to "write to file, private"
+                    set s to { at: at of s + 2, errors: errors of s }
+            set e to run end_of with at: at of s - 1
+            finish with run builtin_call with name: name, word: at, from: start, to: e, arguments: [value of value, value of path], after: s
+        set stream_starts to run value_starts with at: to_at + 1
+        if w is not "write" or not stream_starts:
+            finish with no_action
+        set stream to run expression with after: { at: to_at + 1, errors: errors of next of value }, whole: "", in_list: no
+        if not ok of stream:
+            finish with no_action
+        set e_2 to run end_of with at: at of next of stream - 1
+        finish with run builtin_call with name: "write to", word: at, from: start, to: e_2, arguments: [value of value, value of stream], after: next of stream
+    when w is "flush" or "close":
+        set starts_2 to run value_starts with at: at + 1
+        if not starts_2:
+            finish with no_action
+        set stream_2 to run expression with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
+        if not ok of stream_2:
+            finish with no_action
+        set e_3 to run end_of with at: at of next of stream_2 - 1
+        finish with run builtin_call with name: w, word: at, from: start, to: e_3, arguments: [value of stream_2], after: next of stream_2
+    otherwise:
+        # `<verb> file|folder p`, `delete all of folder p`, and `move` and
+        # `copy` with `to` and a second path.
+        set what to run text_at with at: at + 1
+        set k_what to run peek with at: at + 1
+        set lead to 2
+        set name to ""
+        if k_what is "name":
+            when w is "make":
+                if what is "folder":
+                    set name to "make folder"
+            when w is "move":
+                if what is one of "file", "folder":
+                    set name to "move " + what
+            when w is "copy" or "touch":
+                if what is "file":
+                    set name to w + " file"
+            when w is "delete":
+                if what is one of "file", "folder":
+                    set name to "delete " + what
+                else if what is "all":
+                    set of_word to run peek with at: at + 2
+                    set folder_word to run word_is with at: at + 3, word: "folder"
+                    if of_word is "of" and folder_word:
+                        set name to "delete all of folder"
+                        set lead to 4
+            otherwise:
+                set name to name
+        if name is "":
+            finish with no_action
+        set starts_3 to run value_starts with at: at + lead
+        if not starts_3:
+            finish with no_action
+        set path_2 to run expression with after: { at: at + lead, errors: errors of after }, whole: "", in_list: no
+        if not ok of path_2:
+            finish with no_action
+        set s_2 to next of path_2
+        set arguments to [value of path_2]
+        if w is one of "move", "copy":
+            set k_to to run peek with at: at of s_2
+            set starts_4 to run value_starts with at: at of s_2 + 1
+            if k_to is not "to" or not starts_4:
+                finish with no_action
+            set target to run expression with after: { at: at of s_2 + 1, errors: errors of s_2 }, whole: "", in_list: no
+            if not ok of target:
+                finish with no_action
+            add value of target to arguments
+            set s_2 to next of target
+        if w is "make":
+            set private_2 to run private_follows with at: at of s_2
+            if private_2:
+                set name to "make folder, private"
+                set s_2 to { at: at of s_2 + 2, errors: errors of s_2 }
+        set e_4 to run end_of with at: at of s_2 - 1
+        finish with run builtin_call with name: name, word: at, from: start, to: e_4, arguments: arguments, after: s_2
+
+# `hold lock on file p:` and its block (spec/system.md §8.4), with `, if
+# free` before the `:`, read as an `if` whose condition is the call of
+# `hold lock on file` (or `hold lock on file, if free`) on the path: the
+# block runs once the lock is held. Any other line that starts with `hold`
+# is read as before.
+flow hold_statement cur as cursor and after as spot, gives statement_read:
+    set at to at of after
+    set lock_word to run word_is with at: at + 1, word: "lock"
+    set on_word to run word_is with at: at + 2, word: "on"
+    set file_word to run word_is with at: at + 3, word: "file"
+    set starts to run value_starts with at: at + 4
+    if not (lock_word and on_word and file_word and starts):
+        finish with run expression_statement
+    set start to run place_of with at: at
+    set path to run expression with after: { at: at + 4, errors: errors of after }, whole: "", in_list: no
+    if not ok of path:
+        finish with run statement_failed with after: next of path
+    set s to next of path
+    set name to "hold lock on file"
+    set comma to run peek with at: at of s
+    set if_word to run peek with at: at of s + 1
+    set free_word to run word_is with at: at of s + 2, word: "free"
+    if comma is "," and if_word is "if" and free_word:
+        set name to "hold lock on file, if free"
+        set s to { at: at of s + 3, errors: errors of s }
+    set e to run end_of with at: at of s - 1
+    set condition to run builtin_call with name: name, word: at, from: start, to: e, arguments: [value of path], after: s
+    set body to run block_after_colon with after: next of condition
+    if not ok of body:
+        finish with run statement_failed with after: next of body
+    set e_2 to run last_end with at: at of next of body
+    finish with run statement_of with n: { kind: "if", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, condition: value of condition, body: statements of body, else_body: missing }, after: next of body
+
+# The phrases of the system that are a few words and no value (spec/
+# system.md §8.1, §9.3, §9.5) at `at`: `project folder`, `current
+# folder`, `temporary folder`, `user cache folder`, `time now` and `clock
+# now`; the built-in they name, or "".
+flow system_value cur as cursor and at as integer, gives text:
+    set w to run text_at with at: at
+    set folder to run word_is with at: at + 1, word: "folder"
+    if w is one of "project", "current", "temporary" and folder:
+        finish with w + " folder"
+    set now to run word_is with at: at + 1, word: "now"
+    if w is one of "time", "clock" and now:
+        finish with w + " now"
+    if w is "user":
+        set cache to run word_is with at: at + 1, word: "cache"
+        set folder_2 to run word_is with at: at + 2, word: "folder"
+        if cache and folder_2:
+            finish with "user cache folder"
+    finish with ""
+
+# The phrases of files and folders that start with their own words and end
+# with a path (spec/system.md §8.3, §8.5), at `at of after`: `entries of
+# folder p`, `details of file p`, `open file p for reading` (or `writing`,
+# `appending`), `read line from s`, `read all of s` and `read up to n bytes
+# from s`. Not ok, and nothing said, when the words do not follow (`entries
+# of x` is then the field `entries` of `x`).
+flow files_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set w to run text_at with at: at
+    set start to run place_of with at: at
+    set no_phrase to run value_failed with after: after
+    set k_2 to run peek with at: at + 1
+    when w is "entries" or "details":
+        set want to "file"
+        set name to "details of file"
+        if w is "entries":
+            set want to "folder"
+            set name to "entries of folder"
+        set kind_word to run word_is with at: at + 2, word: want
+        set starts to run value_starts with at: at + 3
+        if k_2 is not "of" or not kind_word or not starts:
+            finish with no_phrase
+        set path to run additive with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+        if not ok of path:
+            finish with path
+        finish with run builtin_call with name: name, word: at, from: start, to: { line: end_line of value of path, col: end_col of value of path }, arguments: [value of path], after: next of path
+    when w is "open":
+        set file_word to run word_is with at: at + 1, word: "file"
+        set starts_2 to run value_starts with at: at + 2
+        if not file_word or not starts_2:
+            finish with no_phrase
+        set path_2 to run additive with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no
+        if not ok of path_2:
+            finish with path_2 with ok: no, next: after
+        set for_at to at of next of path_2
+        set for_word to run peek with at: for_at
+        set how to run text_at with at: for_at + 1
+        set how_word to run peek with at: for_at + 1
+        if for_word is not "for" or how_word is not "name" or how is not one of "reading", "writing", "appending":
+            finish with no_phrase
+        set e to run end_of with at: for_at + 1
+        finish with run builtin_call with name: "open file for " + how, word: at, from: start, to: e, arguments: [value of path_2], after: { at: for_at + 2, errors: errors of next of path_2 }
+    when w is "read":
+        set what to run text_at with at: at + 1
+        set k_3 to run peek with at: at + 2
+        if k_2 is "name" and what is "line" and k_3 is "from":
+            set stream to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+            if not ok of stream:
+                finish with stream
+            finish with run builtin_call with name: "read line from", word: at, from: start, to: { line: end_line of value of stream, col: end_col of value of stream }, arguments: [value of stream], after: next of stream
+        if k_2 is "name" and what is "all" and k_3 is "of":
+            set stream_2 to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+            if not ok of stream_2:
+                finish with stream_2
+            finish with run builtin_call with name: "read all of", word: at, from: start, to: { line: end_line of value of stream_2, col: end_col of value of stream_2 }, arguments: [value of stream_2], after: next of stream_2
+        if k_2 is "name" and what is "up" and k_3 is "to":
+            set count to run additive with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+            if not ok of count:
+                finish with count with ok: no, next: after
+            set bytes_at to at of next of count
+            set bytes_word to run word_is with at: bytes_at, word: "bytes"
+            set from_word to run peek with at: bytes_at + 1
+            if not bytes_word or from_word is not "from":
+                finish with no_phrase
+            set stream_3 to run of_phrase with after: { at: bytes_at + 2, errors: errors of next of count }, whole: "", in_list: no
+            if not ok of stream_3:
+                finish with stream_3
+            finish with run builtin_call with name: "read up to bytes from", word: at, from: start, to: { line: end_line of value of stream_3, col: end_col of value of stream_3 }, arguments: [value of count, value of stream_3], after: next of stream_3
+        finish with no_phrase
+    otherwise:
+        finish with no_phrase
 
 # `position of p in t` and `position of p in t from i` (spec/system.md
 # §3), at `at of after`: not ok (and nothing said) when `in` does not

@@ -89,6 +89,7 @@ pub(super) fn lower<'p>(
         switches: vec![],
         togethers: vec![],
         reasons: BTreeMap::new(),
+        locks: vec![],
     };
     // Text 0 is empty: `Narrow` without a message of its own.
     l.text("");
@@ -208,6 +209,27 @@ struct L<'r, 'p, 'a, 'l> {
     switches: Vec<SwitchInfo>,
     togethers: Vec<Box<[(Reg, BlockId)]>>,
     reasons: BTreeMap<&'static str, usize>,
+    /// The paths of the `hold lock` blocks around, innermost last: their
+    /// locks are let go before the flow finishes inside them (spec/
+    /// system.md §8.4).
+    locks: Vec<Reg>,
+}
+
+/// The lock a `hold lock on file p:` block takes (spec/system.md §8.4),
+/// read as an `if` whose condition is the call `hold lock on file` (or
+/// `hold lock on file, if free`) of the path: the operation and the path.
+fn lock_of(cond: &Expr) -> Option<(crate::runtime::system::Op, &Expr)> {
+    use crate::runtime::system::Op;
+    let ExprKind::Call(f, args) = &cond.kind else {
+        return None;
+    };
+    let ExprKind::Var(name) = &f.kind else {
+        return None;
+    };
+    match (Op::of_name(name)?, args.as_slice()) {
+        (op @ (Op::Lock | Op::LockIfFree), [path]) => Some((op, path)),
+        _ => None,
+    }
 }
 
 /// `x.a.b` as its first name and the names of the fields.
@@ -794,6 +816,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             Stmt::If {
                 cond,
                 then,
+                otherwise: None,
+                ..
+            } if lock_of(cond).is_some() => self.hold_lock(cond, then),
+            Stmt::If {
+                cond,
+                then,
                 otherwise,
                 ..
             } => {
@@ -956,6 +984,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                         self.coerce(r, gives, Why::Value)
                     }
                 };
+                self.let_locks_go();
                 self.end(Term::Ret { src: r });
             }
             Stmt::Stop { message, .. } => {
@@ -970,6 +999,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let r = self.run(run);
                 let gives = self.gives();
                 let r = self.coerce(r, gives, Why::Value);
+                self.let_locks_go();
                 self.end(Term::Ret { src: r });
             }
             Stmt::Together { branches, .. } => self.together(branches, rest),
@@ -1608,6 +1638,46 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let c = self.truth(r);
                 self.end(Term::Br { cond: c, t, f });
             }
+        }
+    }
+
+    /// `hold lock on file p:` and its block (spec/system.md §8.4), read as
+    /// an `if` whose condition is the lock taken: yes once it is held, or,
+    /// with `, if free`, no when another process holds it, and the block is
+    /// skipped. The lock is let go where the block ends, and before a
+    /// `finish` or `hand over` inside it; a stop or a failure ends the run,
+    /// which lets every lock go.
+    fn hold_lock(&mut self, cond: &'p Expr, then: &'p [Stmt]) {
+        use crate::runtime::system::Op;
+        let Some((op, path)) = lock_of(cond) else {
+            return;
+        };
+        let r = self.expr(path);
+        let held = self.kernel_or_dyn(op.name(), KFn::System(op.code(false)), vec![r]);
+        let held = self.truth(held);
+        let (t, end) = (self.new_block(), self.new_block());
+        self.end(Term::Br {
+            cond: held,
+            t,
+            f: end,
+        });
+        self.cur = t;
+        self.locks.push(r);
+        self.block(then);
+        self.locks.pop();
+        if !self.ended() {
+            let name = Op::Unlock.name();
+            self.kernel_or_dyn(name, KFn::System(Op::Unlock.code(false)), vec![r]);
+        }
+        self.place(end);
+    }
+
+    /// Lets go the locks of the `hold lock` blocks around, innermost first.
+    fn let_locks_go(&mut self) {
+        use crate::runtime::system::Op;
+        for r in self.locks.clone().into_iter().rev() {
+            let name = Op::Unlock.name();
+            self.kernel_or_dyn(name, KFn::System(Op::Unlock.code(false)), vec![r]);
         }
     }
 
@@ -2880,14 +2950,15 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         })
     }
 
-    /// The system layer (spec/system.md §6, §8): `read text of file p`,
-    /// `read bytes of file p`, `file p exists`, `try` before one of them
-    /// (or before `read file p`), and `x or stop`; `None` for any other
-    /// name. A flow run with every value `dyn` runs them by name (`try
-    /// read text of file`), with the same kernel function.
+    /// The system layer (spec/system.md §6, §8, §9): each operation by
+    /// its name (`read text of file`, `write to file`, `time now`, ...),
+    /// `try` before one of them (or before `read file p`), and `x or stop`;
+    /// `None` for any other name. A flow run with every value `dyn` runs
+    /// them by name (`try read text of file`), with the same kernel
+    /// function.
     fn system_call(&mut self, fname: &str, args: &'p [Expr]) -> Option<Reg> {
         use crate::runtime::system::Op;
-        let (op, tried, path, name) = match (fname, args) {
+        let (op, tried, given, name) = match (fname, args) {
             ("or stop", [x]) => {
                 let a = self.expr(x);
                 return Some(self.kernel_or_dyn(fname, KFn::OrStop, vec![a]));
@@ -2896,21 +2967,25 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let ExprKind::Call(f, a) = &inner.kind else {
                     return None;
                 };
-                let (ExprKind::Var(n), [p]) = (&f.kind, a.as_slice()) else {
+                let ExprKind::Var(n) = &f.kind else {
                     return None;
                 };
-                (Op::of_name(n)?, true, p, n.as_str())
+                let op = Op::of_name(n).filter(|op| op.tryable() && op.arity() == a.len())?;
+                (op, true, a.as_slice(), n.as_str())
             }
-            (name, [p]) if name != "read_file" => (Op::of_name(name)?, false, p, name),
+            (name, a) if name != "read_file" => {
+                let op = Op::of_name(name).filter(|op| op.arity() == a.len())?;
+                (op, false, a, name)
+            }
             _ => return None,
         };
-        let r = self.expr(path);
+        let regs: Vec<Reg> = given.iter().map(|e| self.expr(e)).collect();
         let named = if tried {
             format!("try {name}")
         } else {
             name.to_string()
         };
-        Some(self.kernel_or_dyn(&named, KFn::System(op.code(tried)), vec![r]))
+        Some(self.kernel_or_dyn(&named, KFn::System(op.code(tried)), regs))
     }
 
     /// `r otherwise d` where `r` is an outcome (spec/system.md §6.3): the

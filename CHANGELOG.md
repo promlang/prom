@@ -8,6 +8,33 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Files and folders (PROM-171, M12 S5; spec/core.md §5.18, spec/system.md
+  §8, spec/typed.md §6.83). `write v to file p` (replaced at once, through
+  a file of its own renamed over it; `, private` for the owner only),
+  `append v to file p`, `make folder p`, `move file a to b`, `move folder a
+  to b`, `copy file a to b`, `delete file p`, `delete folder p`, `delete
+  all of folder p`, `touch file p`; `folder p exists`, `entries of folder
+  p` (sorted by name, each a `folder entry`), `details of file p`; paths as
+  text: `folder part of p`, `name part of p`, `path parts of p`, `p is an
+  absolute path`, `p resolved`; `project folder`, `current folder`,
+  `temporary folder`, `user cache folder`; `time now`, `clock now`, `n
+  random bytes`. Open files: `open file p for reading` (`writing`,
+  `appending`) gives a `stream`, read with `read line from s`, `read up to
+  n bytes from s` and `read all of s`, written with `write v to s`,
+  `flush s` and `close s`; a stream has one owner at a time, which the
+  checker holds a flow to (E0410 used after it was given away or closed,
+  E0411 compared, E0412 given away in a loop). Locks between processes:
+  `hold lock on file p:` and `hold lock on file p, if free:` hold the lock
+  for their block (E0414 the same file again inside it). Each of them can
+  be tried, `try write v to file p` giving the plain `outcome`. The `write`
+  permission is effective: nothing is written without a `write` grant in
+  prom.toml (or `prom run --allow write=...`), even in the project (E0420).
+  `prom check` shows `writes files`, `uses the clock`, `uses random
+  bytes`. Executables made by `prom build` carry their project's grants
+  and work on the disk from the folder they are started in. The playground
+  reads its project's files only (E0421 for the rest), with the browser's
+  clock and random numbers. A relative path still starts at the project
+  root, for every operation. No word became a keyword.
 - Failure as a value and permissions (PROM-168, M12 S4; spec/core.md
   §5.17, spec/system.md §6 and §7, spec/typed.md §6.81). `read text of file
   p`, `read bytes of file p` and `file p exists` read files; `try` before
