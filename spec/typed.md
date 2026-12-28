@@ -14954,6 +14954,157 @@ in place, since lowering every flow is more work than its types. Step 8
 then makes `prom` the default and keeps the seed's TIR made by it; step 9
 deletes `lower.rs`, `prom_types.rs` and `ast*.rs`.
 
+### 6.84. Lowering's types in prom, made fast (PROM-172)
+
+§6.82 left `selfhost/lower.prom` 13 times slower than the Rust it
+replaces: 93.7 ms against 7.2 ms for the selfhost project. Steps 7b and
+7c build on its structure, so it is made fast first. (§6.83 is
+PROM-171's.)
+
+**What changed.**
+
+- *The trees of the check.* With `PROM_LOWER` set to `prom` or `compare`,
+  the check runs `lower.check_sources`, not `checker.check_sources`. It
+  runs the check, keeping the trees the check has just read, and when
+  there is no error it works out the types from those trees. It hands
+  them over in `lowered` of the check's `typing` (an optional `bytes`).
+  `prom_types::prom_bytes` takes them from there, so no module is read
+  twice. `flow_types`, which reads the modules again, stays for a
+  `typing` that comes from elsewhere. With `PROM_LOWER` unset, nothing of
+  this runs.
+- *One walk, values in bytes.* The values of a flow are numbered by the
+  same walk that works out definite assignment (`a_block`, `a_stmt`,
+  `a_expr`), with no walk of its own. What is known of each value is kept
+  in a `bytes` written over in place, 32 bytes per value at `number * 32
+  + 1`:
+  - where the value starts (8 bytes);
+  - where it ends, times 32, plus its kind (8 bytes);
+  - its type plus 1, with 0 for none (4 bytes);
+  - the number after the last value inside it (4 bytes);
+  - how many values before it may hold a hole (4 bytes).
+
+  The buffer is kept from flow to flow and grows only when a flow has
+  more values than any before it. This replaces the tables keyed by text
+  (`"start:end:kind"`) and the per-value lists.
+- *The log matched by slots.* The checker's log names a value by its kind
+  and the places it starts and ends. Each value is put in a table of
+  8-byte slots, a `bytes` hashed on its start and end (a multiply-xor
+  hash, the next free slot on a collision). The slot holds the flow's
+  stamp, so the table is never cleared between flows: a slot with an
+  older stamp counts as empty. A record written out without a type is
+  found by where it starts.
+- *Rounds that skip.* Before the joins, `hot_values` counts, for each
+  value, how many values before it may hold a hole: a type that is or
+  holds `dyn`, or a record written out without a type. When a round of
+  `r_expr` reaches a value whose count equals the count at its end, none
+  of the values inside it can change. The round takes the checker's type
+  and jumps past them.
+- *Shared state not copied.* A flow given `st of now` while `now` is
+  still used gets a shared state record, so changing a table in it
+  copies the table. The hot paths now read without changing: the
+  integer type's number is kept in the state (`ints`), `list_known`
+  looks up `list of T` before interning it, and `declared` reads the type
+  out of the table before it recurses. The scope's names are made
+  without a table per name (`made_names` takes the scope's own lists and
+  gives them back), and an input is found in the input names with `is
+  one of`.
+- *Writes of integer kinds in native code* (system.md §5.5). `set <kind>
+  at i of buf to n` on bytes longer than 14 compiles inline when the
+  buffer is a whole block held once and made as bytes or ASCII:
+  - a bounds check;
+  - a check that `n` fits the kind;
+  - a store, byte-swapped for big endian.
+
+  Anything else goes to the kernel as before: bytes kept in place, a
+  shared or partial view, a block that is not ASCII, an out-of-range
+  write, floats. 30 million writes take 0.09 s against 0.82 s through
+  the kernel. Writing bytes no longer resets a character index that was
+  never built (`bytes_write`).
+- *Decoding.* `prom_types::decode` reserves room for the values' types
+  up front, as `types` does, and reuses one `Numbered` across flows: 4.1
+  to about 3.2 ms for the selfhost project.
+
+**Measured.** Release builds on macOS arm64. The base is PROM-169
+(256737b). The machine was loaded throughout (load average 20 to 40), so
+the medians below are of runs alternated at random.
+
+- *Lowering's types, selfhost project* (15 modules, 792 flows, about
+  240 KB of bytes handed over): `lower.prom` went from 88 ms to about 13
+  ms (`types_of`, inside the check, from a profile), and decoding to
+  about 3.5 ms. Rust's `types` takes about 8 to 9 ms on the same
+  machine. Of the 13 ms:
+
+  | Part | Share | About |
+  |---|---|---|
+  | One walk: numbering and definite assignment | 29% | 3.7 ms |
+  | Replay of the log, slots included | 25% | 3.2 ms |
+  | Joins: rounds, `hot_values`, `joins` | 24% | 3.1 ms |
+  | Scope and names | 10% | 1.3 ms |
+  | Writing the bytes | 9% | 1.2 ms |
+  | Reading the modules again | 0 (was 35 ms) | |
+
+  Across all parts, about 11% of the time goes to text-keyed table
+  lookups (the type table's `at` and `by_text`) and about 6% to
+  releasing values.
+- *End to end* (`run lexer.prom` on a copy of `selfhost/` with one module
+  changed, empty caches, median of 11 in ms):
+
+  | | `PROM_LOWER` unset | `rust` | `prom` |
+  |---|---|---|---|
+  | base | 199.7 | 203.5 | 299.1 |
+  | this change | 199.9 | 198.4 | 210.0 |
+
+  `prom` was 47% slower than `rust` and is now 6% slower. `check` of the
+  same copy does not lower: 65.1 to 66.5 ms in every cell. `test --offline
+  --no-cache` of each of the nine examples: every cell within 0.5 ms of
+  the others, 5.7 to 7.6 ms; lowering an example takes 0.02 to 0.04 ms
+  either way. `test --offline --no-cache` of `tests/fixtures/offline`
+  (base, this change): unset 119.3, 116.6; `rust` 120.2, 120.8; `prom`
+  140.2, 120.6.
+- *The default path* (`PROM_LOWER` unset) runs none of this. Its cells
+  above are within noise of the base.
+- *The same types.* `PROM_LOWER=compare` with the sweep of §6.82 (every
+  `.prom` file and folder of the repository and of v0.9.0, v0.12.0 and
+  v0.15.0) finds no difference on either engine. Each run had 1,302
+  targets and 3,704 commands (`build`, `test --offline`, `run`), of
+  which 740 lowered a project (235 builds, 214 tests, 291 runs). With
+  `PROM_LOWER=prom` the same sweep has no failure.
+  `tests/fixtures/offline/bytes.prom` gains tests of long writes: in
+  place, copied when shared, in a loop, at both ends, out of range, of a
+  value that does not fit, and over the bytes of a text that is not
+  ASCII. Both engines run them.
+- *Sizes.*
+
+  | | Base | This change | Change |
+  |---|---|---|---|
+  | `prom` | 12,914,352 B | 12,961,344 B | +0.36% |
+  | Seed | 3,299,317 B | 3,380,115 B | +2.4% |
+  | Playground (`wasm-opt -Oz`) | 2,403,192 B | 2,403,419 B | +227 B |
+  | Playground, brotli | 719,744 B | 720,141 B | +397 B |
+
+**Still slower than Rust, and why.** The prom side is about 13 ms of
+lowering plus 3.5 ms of decoding, against 8 to 9 ms for Rust's `types`.
+For the selfhost project that is about 12 ms end to end, 6%. These
+costs remain:
+
+- *Tables keyed by text are the only maps.* Interning a type looks it up
+  by a key built as text (`"list 5"`) in a SipHash table. Rust hashes the
+  type itself. A map keyed by integers, or a table with a faster hash for
+  keys the program makes itself, would remove most of the 11%.
+- *No array of integers changed in place but `bytes`.* Per-value data
+  lives in `bytes` read with `signed 32 bit little endian at`, which
+  works but costs a bounds check and a kind dispatch for each access. A
+  `list of integer` whose `set item i of l to n` writes in place when
+  held once, inline in native code, would do the same more plainly.
+- *A record field given to a flow that takes it owned is copied.* `run f
+  with st: st of now`, with `now` used afterwards, duplicates `st`, and
+  the first change in `f` then copies the tables inside it. The hot paths
+  avoid this by reading first. Ownership that moves a field out and puts
+  it back around the call would remove it everywhere.
+- *Decoding is a second pass.* The bytes are decoded into Rust's `Types`
+  (3.5 ms). That cost goes away when lowering itself is in prom (steps
+  7b and 7c).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

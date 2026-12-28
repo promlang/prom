@@ -376,14 +376,17 @@ bounds check and a load (§16).
   text's memory (a count, no copy), then its length is read.
 - **Native code** inlines `count of b`, `byte i of b` and the reads of
   integer kinds from bytes longer than 14 (a bounds check and a load; the
-  kernel for bytes kept in place). Float reads, writes and `add` go
-  through the kernel (§16.1 meant to inline writes and `add byte` too):
-  `add b to buf`, `add byte n to buf`, `add <kind> n to buf` and `set
-  <kind> at i of buf to n` hand `buf` to the kernel (the ownership pass
-  gives it, as it gives `add` its list), so it grows or is written over
-  in place when held once, on both engines; building 1,000,000 records
-  of 13 bytes with three `add`s each takes under 0.1 s (typed.md §6.77 has the
-  measurements).
+  kernel for bytes kept in place). It also inlines `set <kind> at i of buf
+  to n` for integer kinds when `buf` is a whole block of more than 14
+  bytes, held once and made as bytes or ASCII. That is a bounds check, a
+  check that `n` fits and a store (typed.md §6.84). Float reads and
+  writes, other writes and `add` go through the kernel (§16.1 meant to
+  inline `add byte` too). `add b to buf`, `add byte n to buf`, `add <kind>
+  n to buf` and `set <kind> at i of buf to n` hand `buf` over: the
+  ownership pass gives it, as it gives `add` its list. So it grows or is
+  written over in place when held once, on both engines. Building
+  1,000,000 records of 13 bytes with three `add`s each takes under 0.1 s
+  (typed.md §6.77 has the measurements).
 - **Out of range.** `byte i of b` fails as `item i of l` does, in its own
   words (`there is no byte 4: there are 3 bytes, numbered from 1 to 3`).
   A float read that is infinite or not a number stops the run, as prom
