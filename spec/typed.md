@@ -14367,6 +14367,93 @@ declarations, the `Lit` values of tests, and their types);
 codec, so that `prom build`'s executables and the selfhost image carry
 the lowered program and the declarations instead of trees.
 
+### 6.80. Every file read by a check kept under its own text (PROM-166)
+
+A fix to the cache of what the prom parser reads of each file
+(`.prom-cache/selfhost-typed/`, `.prom-cache/selfhost/`, §6.11, §6.53).
+(§6.77 is PROM-163's, §6.79 PROM-165's.)
+
+**What was seen.** Once, on CI (`native x86_64-unknown-linux-musl`, PR
+#132), `typed_runs_agree_with_every_value_dyn` failed on its last 109
+runs: every `prom run` of a file of `tests/fixtures/offline/` on `vm` and
+on `native` stopped with `prom: the front end written in prom failed:
+there is no item 139: the list has 62 items, numbered from 1 to 62`, the
+same for every file; the runs with every value `dyn` passed. A file with
+no `prom.toml` is a project of every file of its folder, so all those
+runs checked one project of 30 modules; 62 is the number of lines of
+`gaps.prom`, and 139 the line of a token of `bits.prom`, the first
+module: `places.prom` looked a token of `bits.prom` up in the lines of
+`gaps.prom`.
+
+**Why.** A check on the typed engines is given what the cache keeps typed
+of each file (`GivenTyped`, the field `read` of each item of `sources`,
+written into the input made typed); `check_sources` reads the files
+whose `read` is missing and gives back what it read of them, in order,
+and `Session::check_showing` pairs those reads with the files it did not
+give, in order, to keep them in the cache. A run with every value `dyn`
+(`PROM_EVERY_FLOW_DYN=1`, the third engine of `tests/engines.rs`) took
+the typed engines' path to the cache, but `Runtime::typed_run_at` went
+to the dynamic run without what was given typed: the run read those
+files again and gave back a read for each of them too, and the first
+reads were kept under the texts of the files the run was to read. Here
+`gaps.prom` was kept with what the parser reads of `bits.prom`; every
+later check of the project loaded that entry (the project's own entry,
+§6.54, is made of the files' entries) and failed, and wrote nothing, so
+the failure stayed.
+
+It needs a cache that keeps some files of a project typed and not
+others. In that test the folder's cache goes over its size limit (100 MB,
+`crate::cache::gc`): each of the 30 targets writes an entry of the whole
+project (`selfhost-project`, about 4.5 MB each), and a sweep removes the
+entries used least recently, sometimes some files' entries and not
+others, depending on when each was last read (a read sets the time of
+an entry older than 10 minutes). The next run with every value `dyn`
+then wrote the wrong entry. How long each run took decided it: a rerun
+of the same commit passed.
+
+**What changed.**
+
+- `Runtime::typed_run_at` gives what was given typed as `Value`s (put in
+  the items, as for a flow that does not run typed or another program's
+  layouts) whenever the flow runs on the dynamic path, with every value
+  `dyn` included: every run sees each file's `read`, typed or not.
+- `Session::check_showing` checks that the run gave back exactly one
+  read for each file it was to read (`TakenTyped::count`, or the reads
+  given as `Value`s): one more (never, but for a bug) is an error, and
+  nothing of the run is kept, rather than a file kept under another's
+  text or a tree given to another module.
+
+The format of entries is the same: an entry written wrong before is in
+the folder of a build of prom before this one (`gc::build_name`), which
+this one never reads.
+
+**Tests.** `tests/cache.rs`,
+`a_check_with_every_value_dyn_keeps_each_file_under_its_own_text`: on
+`examples/support`, after a warm check (on `vm`, then on `native`), the
+project's entry and the last file's entries are removed, a check with
+every value `dyn` is run, then checks on `vm` and on `native`: each
+prints what a check without the cache prints. Before the fix the checks
+after the one with every value `dyn` reported `support.prom` with the
+declarations of `billing.prom` (11 errors); with the error alone, the
+check with every value `dyn` failed. It runs on every target CI tests.
+
+**Speed and output.** Main (284436b) and this change, release builds,
+alternated at random, 20 runs each after 3 not counted (p10 of wall
+time, ms, `native`): `--version` 3.75 → 3.67, `check
+examples/shop/shop.prom` 4.84 → 4.65, `test examples/shop/shop.prom
+--offline` 5.16 → 5.21, `check selfhost` 32.61 → 32.39, `test examples
+--offline` 6.38 → 6.20: within the noise (the check of the reads is a
+comparison of two counts). `check --json` of `examples/shop/shop.prom`
+and of `tests/fixtures/offline/`, `test --offline` of `examples/` and of
+`tests/fixtures/offline/`, and `check selfhost` print the same on `vm`
+and on `native`.
+
+**Left as it is.** Each target of a folder without a `prom.toml` keeps an
+entry of the whole folder's project, so `tests/fixtures/offline/` (30
+targets) fills about 135 MB and is swept while the tests run; a sweep
+removing some files' entries is now harmless, but those entries could be
+smaller (one entry per set of texts rather than per target).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

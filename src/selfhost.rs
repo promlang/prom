@@ -1741,6 +1741,21 @@ impl Session {
                     spare.push(read);
                 }
             }
+            // The run's reads are paired with the files it was to read by
+            // their order: a read more than those files (a file the run
+            // read again) would put a file's tokens and tree under another
+            // file's text, in the cache and in the trees given back
+            // (PROM-166, spec/typed.md §6.80). Never, but for a bug: then
+            // nothing is kept.
+            let more = match &taken {
+                Some(t) => t.count() != to_write_taken.len(),
+                None => given.len() != 0,
+            };
+            if more {
+                return Err(
+                    "check_sources gave more reads than files read: nothing of it is kept".into(),
+                );
+            }
         } else if reads {
             all = known.into_iter().flatten().collect();
         } else {

@@ -540,6 +540,69 @@ fn the_project_entry_read_ahead_is_used_only_for_its_texts() {
     std::fs::write(dir.join("bugs.prom"), &original).unwrap();
 }
 
+/// A check with every value `dyn` (`PROM_EVERY_FLOW_DYN=1`) on a cache
+/// that keeps some files of the project typed and not others (an entry
+/// removed by a sweep, spec/typed.md §6.80): each file it reads is kept
+/// under its own text, so the checks after it, on every engine, print
+/// what a check without the cache prints. Before PROM-166 the run read
+/// the files kept typed again, and the file it was to read was kept with
+/// the first file's tokens and tree: every later check of the project
+/// failed or reported the wrong file.
+#[test]
+fn a_check_with_every_value_dyn_keeps_each_file_under_its_own_text() {
+    let dir = support();
+    let args = ["check", "--selfhost", "--json", "."];
+    let run = |vars: &[(&str, &str)]| {
+        let (out, err, code) = prom_with(&dir, &args, vars);
+        (out, code, err)
+    };
+    let want = {
+        let (out, err, code) = prom_with(
+            &dir,
+            &["check", "--selfhost", "--json", "--no-cache", "."],
+            &[],
+        );
+        (out, code, err)
+    };
+    // The last file: the run reads it after the files kept typed, so a
+    // read too many is paired with it.
+    let last = std::fs::read(dir.join("support.prom")).unwrap();
+    let holds = |e: &Path, text: &[u8]| {
+        std::fs::read(e)
+            .unwrap()
+            .windows(text.len())
+            .any(|w| w == text)
+    };
+    for engine in ["vm", "native"] {
+        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        let typed = [("PROM_ENGINE", engine)];
+        assert_eq!(run(&typed), want, "{engine}, cold");
+        assert_eq!(run(&typed), want, "{engine}, warm");
+        let build = prom::cache::gc::build_folder(&dir);
+        let _ = std::fs::remove_dir_all(build.join("selfhost-project"));
+        let kinds = ["selfhost-typed", "selfhost"].map(|k| build.join(k));
+        let removed: Vec<PathBuf> = entries(&dir)
+            .into_iter()
+            .filter(|e| kinds.iter().any(|k| e.starts_with(k)) && holds(e, &last))
+            .collect();
+        assert!(!removed.is_empty(), "{engine}: the last file's entry");
+        for e in &removed {
+            std::fs::remove_file(e).unwrap();
+        }
+        let every_dyn = [("PROM_ENGINE", "vm"), ("PROM_EVERY_FLOW_DYN", "1")];
+        assert_eq!(run(&every_dyn), want, "{engine}: every value dyn");
+        assert!(
+            front_entries(&dir).iter().any(|e| holds(e, &last)),
+            "{engine}: the last file kept typed again"
+        );
+        for after in ["vm", "native"] {
+            let typed = [("PROM_ENGINE", after)];
+            assert_eq!(run(&typed), want, "{engine}, then {after}");
+            assert_eq!(run(&typed), want, "{engine}, then {after}, warm");
+        }
+    }
+}
+
 #[test]
 fn processes_filling_one_cache_at_once_leave_it_whole() {
     let dir = scratch("concurrent");

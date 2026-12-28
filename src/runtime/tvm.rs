@@ -957,6 +957,12 @@ impl TakenTyped {
     pub fn get(&self, i: usize) -> Option<*const u8> {
         self.items.get(i).map(|m| m.as_ptr() as *const u8)
     }
+
+    /// How many items were taken.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
 }
 
 impl Drop for TakenTyped {
@@ -2399,12 +2405,15 @@ impl<'p> Runtime<'p, '_> {
         let fl = &prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize];
         // What was given typed is written into the input made typed when
         // the flow runs typed with the layouts it was loaded with; else it
-        // is given as `Value`s.
+        // is given as `Value`s, so the run sees it either way. A flow run
+        // with every value `dyn` (`PROM_EVERY_FLOW_DYN=1`) is given them as
+        // `Value`s too: dropped, the run would read those files again and
+        // give back more reads than the caller asked for, which it would
+        // pair with the wrong files (PROM-166, spec/typed.md §6.80).
+        let runs_dyn = !fl.runs_typed() || runs_every_flow_dyn();
         let given = match given {
             Some(g) => match fl.bridge_inputs().iter().position(|(n, ..)| n == g.input) {
-                Some(k) if fl.runs_typed() && Arc::ptr_eq(&g.layouts, &prog.layouts) => {
-                    Some((k, g))
-                }
+                Some(k) if !runs_dyn && Arc::ptr_eq(&g.layouts, &prog.layouts) => Some((k, g)),
                 Some(k) => {
                     g.into_values(k, &mut inputs);
                     None
@@ -2413,7 +2422,7 @@ impl<'p> Runtime<'p, '_> {
             },
             None => None,
         };
-        if !fl.runs_typed() || runs_every_flow_dyn() {
+        if runs_dyn {
             return self.dyn_run(m, decl, inputs);
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
