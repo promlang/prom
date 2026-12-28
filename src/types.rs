@@ -99,7 +99,7 @@ pub type FieldType = (String, TypeId, bool);
 pub type VariantOption = (String, Box<[FieldType]>);
 
 /// What is known of the variables of one flow.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct FlowTypes {
     /// For each variable made by `set` or `ask`: the join of the types of
     /// every value it is given ([`Types::join`]). Inputs keep their declared
@@ -152,6 +152,62 @@ impl FlowTypes {
     /// may have no value where `s` runs.
     pub fn target_maybe_unset(&self, s: &Stmt) -> bool {
         self.unset_targets.contains(&addr(s))
+    }
+
+    /// The variables made in the flow (`set`, `ask`, `add`), by number.
+    pub fn made_names(&self) -> Vec<&str> {
+        let mut out: Vec<(&str, usize)> = self.made.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+        out.sort_unstable_by_key(|(_, i)| *i);
+        out.into_iter().map(|(n, _)| n).collect()
+    }
+
+    /// The numbers of the variables surely set where `run` runs, `None`
+    /// when nothing was noted there.
+    pub fn set_at(&self, run: &Run) -> Option<Vec<usize>> {
+        let bits = self.runs.get(&addr(run))?;
+        Some((0..self.made.len()).filter(|&i| bits.contains(i)).collect())
+    }
+
+    /// The types of a flow from their parts (lowering written in prom,
+    /// spec/typed.md §6.82): `made`, the variables by number; `runs`, the
+    /// `run`s (by their node) and the numbers of the variables surely set
+    /// at each; the lines and reads by their nodes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_parts(
+        vars: BTreeMap<String, TypeId>,
+        inputs: Vec<(String, TypeId)>,
+        gives: Option<TypeId>,
+        made: Vec<String>,
+        runs: Vec<(&Run, Vec<usize>)>,
+        unset_targets: Vec<&Stmt>,
+        maybe_unset: Vec<&Expr>,
+    ) -> Option<FlowTypes> {
+        let n = made.len();
+        let mut bits_of = HashMap::default();
+        for (r, set) in runs {
+            let mut bits = Bits::new(n);
+            for i in set {
+                if i >= n {
+                    return None;
+                }
+                bits.insert(i);
+            }
+            bits_of.insert(addr(r), bits);
+        }
+        let made: HashMap<String, usize> =
+            made.into_iter().enumerate().map(|(i, k)| (k, i)).collect();
+        if made.len() != n {
+            return None;
+        }
+        Some(FlowTypes {
+            vars,
+            inputs,
+            gives,
+            made,
+            runs: bits_of,
+            unset_targets: unset_targets.into_iter().map(addr).collect(),
+            maybe_unset: maybe_unset.into_iter().map(addr).collect(),
+        })
     }
 }
 
@@ -314,6 +370,13 @@ impl Types {
 
     pub fn flow(&self, f: &FlowDecl) -> Option<&FlowTypes> {
         self.flows.get(&addr(f))
+    }
+
+    /// The types of the variables of `f`, worked out elsewhere (lowering
+    /// written in prom, spec/typed.md §6.82).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_flow(&mut self, f: &FlowDecl, ft: FlowTypes) {
+        self.flows.insert(addr(f), ft);
     }
 
     /// The fields of a declared record type, once known.

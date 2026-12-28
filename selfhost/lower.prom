@@ -1,0 +1,2017 @@
+# Lowering, written in prom: its first part, the types of the flows
+# (PROM-156 step 7a, spec/typed.md §6.82).
+#
+# Lowering turns the trees of a project and the checker's types into the
+# typed IR the engines run (spec/typed.md §2.7). Before it makes a single
+# instruction, it needs the types: the table of every type the project
+# meets, the type of each value of each flow, the answer type of each
+# `ask`, and for each flow the type of each variable (the join of what it
+# is given), the reads that may find a variable without a value, the
+# variables surely set where a flow is run, and the lists and tables that
+# may have no value where they are changed. This file works them out, from
+# the parser's trees and what the checker wrote down of each flow
+# (`checker.typing`, spec/typed.md §6.56), as src/prom_types.rs and
+# src/types.rs (`Types::finish_flow`) work them out in Rust, call for call:
+# the table is the same, type for type, in the same order.
+#
+# What it gives is bytes (spec/tir-codec.md, "Flow types"): src/prom_types.rs
+# reads them into the Rust tables lowering takes. A value, an `ask` and a
+# `run` are named by their number among the values (or the lines) of their
+# flow, counted in the order a walk of the flow meets them, each line
+# before the values in it and each value before the values in it: the
+# parser's trees and the Rust trees read from them have the same nodes, so
+# both sides count the same.
+#
+# `PROM_LOWER=prom` takes these types, `PROM_LOWER=compare` works them
+# out both ways and stops on the first difference; by default (`rust`)
+# this file is not run. It is a tool (spec/typed.md §6.70): its flows are
+# linked in a part of their own, read the first time one of them runs.
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+
+# ----- what it is given -----
+
+# A file of the project: its module (`/billing`) and its text.
+source_in has:
+    name: text
+    source: text
+
+
+# ----- the table of types -----
+
+# A type (src/types.rs, `Type`).
+ty has:
+    kind: text         "dyn, integer, number, yes/no, text, bytes, missing, nothing, list, table, optional, record, choice or structural"
+    inner: integer     "of a list, a table or an optional value: the type it holds"
+    module: integer    "of a record type or a declared choice: its module, from 0; -1 for a choice written inline"
+    decl: integer      "of a record type or a declared choice: its declaration in the module, from 0"
+    names: list of text    "of a choice: its options; of a structural record: the names of its fields, sorted"
+    ids: list of integer   "of a structural record: the type of each field"
+
+# A field of a record type, or of an option of a choice.
+field_type has:
+    name: text
+    ty: integer
+    optional: yes/no
+
+# An option of a choice whose options carry fields.
+variant_option has:
+    name: text
+    fields: list of field_type
+
+# A module of the project, read.
+module_read has:
+    name: text
+    declarations: list of checker.declaration
+
+# A field of a structural record, while it is made.
+named_type has:
+    name: text
+    ty: integer
+
+# A loop item, and its type (-1: not known yet).
+loop_item has:
+    name: text
+    ty: integer
+
+# What lowering's types are worked out with: the table of types, the
+# project, and what is known of the flow worked on. Each flow here takes
+# it and gives it back; a type worked out is in `got`, -1 for none (a
+# hole of the checker's types not filled yet).
+state has:
+    types: list of ty
+    at: table of integer           "each type of `types`, by `key_of`, to its number"
+    by_text: table of integer      "each type as the checker writes it, to its number"
+    fields: table of list of field_type     "the fields of each record type met, by its number"
+    records: list of integer       "the record types with fields, in the order they were first given some"
+    variants: table of list of variant_option  "the options of each choice with fields met, by its number"
+    decls: table of text           "each record type and choice the checker names, to `<module> <declaration>`"
+    modules: list of module_read
+    typing: checker.typing
+    got: integer
+    dyn: integer                   "the number of `dyn`"
+    # The flow worked on.
+    flow_name: text
+    exprs: table of integer        "the type of each value, by its number"
+    asks: table of integer         "the answer type of each `ask`, by the number of its line"
+    untyped: table of list of named_type "each record written out without a type, by its number: its fields, each with the number of its value"
+    exact: table of integer        "the first value by `<kind> <line> <col> <end line> <end col>`"
+    starts: table of integer       "the first record written out by `<line> <col>`"
+    ask_lines: table of integer    "the first `ask` by its line"
+    xi: integer                    "the number of the next value of the walk"
+    si: integer                    "the number of the next line of the walk"
+    # The variables of the flow: the names `set`, `ask` and `add` make.
+    names: list of text
+    names_at: table of integer
+    inputs: table of yes/no
+    in_names: list of text         "the inputs, in order"
+    in_types: list of integer      "the type of each input"
+    # Definite assignment (src/types.rs, `Assigned`).
+    made_set: table of yes/no      "the variables surely set where the walk is"
+    ends: yes/no                   "whether the lines walked last always end the flow"
+    a_loops: list of text
+    maybe_unset: table of yes/no   "the reads of a variable that may find it without a value, by the number of the value"
+    runs: table of list of integer "for each `run` (`s` and the number of a `hand over to` line, `e` and the number of a value), the variables surely set there"
+    unset_targets: table of yes/no "the `add`, `set t[k] to` and `remove` lines whose list or table may have no value, by their number"
+    # The joins of the variables (src/types.rs, `Refine`).
+    vars: table of integer         "what is known of each variable: its type, -1 for nothing yet"
+    joined: table of integer       "what `joins` worked out of each variable"
+    given: table of list of integer "what each variable is given: a type, -1 (nothing known), -2 (`[]`) or -3 (bytes added)"
+    r_loops: list of loop_item
+    write: yes/no
+    holes: yes/no
+
+# The number of values and lines of some lines.
+counted has:
+    exprs: integer
+    stmts: integer
+
+
+# ----- what Rust runs -----
+
+# The types lowering takes for the project of `sources` (in the project's
+# order), whose checker gave `typing`, as bytes (spec/tir-codec.md, "Flow
+# types").
+flow flow_types sources as list of source_in and typing as checker.typing, gives bytes:
+    set modules to an empty list
+    for each s in sources:
+        set read to run parser.read_of with source: source of s
+        add module_read { name: name of s, declarations: declarations of tree of read } to modules
+    set st to state:
+        types: an empty list
+        at: table of integer
+        by_text: table of integer
+        fields: table of list of field_type
+        records: an empty list
+        variants: table of list of variant_option
+        decls: table of text
+        modules: modules
+        typing: typing
+        got: -1
+        dyn: 0
+        flow_name: ""
+        exprs: table of integer
+        asks: table of integer
+        untyped: table of list of named_type
+        exact: table of integer
+        starts: table of integer
+        ask_lines: table of integer
+        xi: 0
+        si: 0
+        names: an empty list
+        names_at: table of integer
+        inputs: table of yes/no
+        in_names: an empty list
+        in_types: an empty list
+        made_set: table of yes/no
+        ends: no
+        a_loops: an empty list
+        maybe_unset: table of yes/no
+        runs: table of list of integer
+        unset_targets: table of yes/no
+        vars: table of integer
+        joined: table of integer
+        given: table of list of integer
+        r_loops: an empty list
+        write: no
+        holes: no
+    # The types typed code needs whatever the program says, first.
+    for each t in "integer", "number", "yes/no", "text", "missing", "nothing", "unknown", "list of unknown", "list of text", "optional integer" and "optional number":
+        set st to run ty_of with st: st, text: t
+    set st to run intern with st: st, t: ty { kind: "dyn", inner: 0, module: 0, decl: 0, names: an empty list, ids: an empty list }
+    set st to st with dyn: got of st
+    set flows to empty bytes
+    set n to 0
+    set typed to flows of typing
+    set m to 0
+    for each md in modules:
+        set d to 0
+        for each decl in declarations of md:
+            when decl is "flow":
+                set n to n + 1
+                if n is more than count of typed:
+                    stop with "the prom checker typed fewer flows than the project has"
+                set st to run flow_of with st: st, m: m, decl: decl, typed: item n of typed
+                set flows to run flow_bytes with out: flows, st: st, m: m, d: d, unsound: unsound of item n of typed
+            otherwise:
+                set skipped to yes
+            set d to d + 1
+        set m to m + 1
+    if n is less than count of typed:
+        stop with "the prom checker typed more flows than the project has"
+    set out to run table_bytes with st: st
+    set out to run put with out: out, n: n
+    add flows to out
+    finish with out
+
+
+# ----- types as the checker writes them -----
+
+# The type the checker writes `text`, interned as src/prom_types.rs
+# (`Replay::ty`) interns it: what it holds first, a record's fields and a
+# choice's options after it.
+flow ty_of st as state and text as text, gives state:
+    set found to st.by_text[text]
+    if found is not missing:
+        finish with st with got: found otherwise 0
+    set now to run ty_new with st: st, text: text
+    set id to got of now
+    set by_text to by_text of now
+    set now to now with by_text: table of integer
+    set by_text[text] to id
+    finish with now with by_text: by_text
+
+flow ty_new st as state and text as text, gives state:
+    set simple to ""
+    if text is one of "text", "bytes", "number", "integer", "yes/no", "missing", "nothing":
+        set simple to text
+    if text is "unknown":
+        set simple to "dyn"
+    if simple is not "":
+        finish with run interned_of with st: st, kind: simple, inner: 0
+    if text starts with "list of ":
+        set now to run ty_of with st: st, text: characters 9 to (length of text) of text
+        finish with run interned_of with st: now, kind: "list", inner: got of now
+    if text starts with "table of ":
+        set now to run ty_of with st: st, text: characters 10 to (length of text) of text
+        finish with run interned_of with st: now, kind: "table", inner: got of now
+    if text starts with "optional ":
+        set now to run ty_of with st: st, text: characters 10 to (length of text) of text
+        finish with run interned_of with st: now, kind: "optional", inner: got of now
+    if text starts with "record ":
+        finish with run record_of with st: st, symbol: text
+    if text starts with "choice ":
+        finish with run choice_of with st: st, symbol: text
+    if text starts with "one of ":
+        # `one of <line>:<col>`, then each answer after `\u{1}`.
+        set rest to characters 8 to (length of text) of text
+        set parts to rest split by "\u{1}"
+        set options to items 2 to (count of parts) of parts
+        finish with run intern with st: st, t: ty { kind: "choice", inner: 0, module: -1, decl: -1, names: options, ids: an empty list }
+    stop with "the prom checker gave the type `" + text + "`, which is none"
+
+# A type of kind `kind`, holding `inner` (a list, a table, an optional
+# value) or nothing.
+flow run_ty_of kind as text and inner as integer, gives ty:
+    finish with ty { kind: kind, inner: inner, module: 0, decl: 0, names: an empty list, ids: an empty list }
+
+# The module and declaration of the record type or choice `symbol`
+# (`record <module> <name> <line>`), as `<module> <declaration>`.
+flow declared_of st as state and symbol as text, gives text:
+    set known to st.decls[symbol]
+    if known is not missing:
+        finish with known otherwise ""
+    set parts to symbol split by " "
+    set bad to "the prom checker named `" + symbol + "`, which is declared nowhere"
+    if count of parts is less than 4:
+        stop with bad
+    set kind to first of parts
+    set line to last of parts as integer
+    if line is missing:
+        stop with bad
+    set name to item (count of parts - 1) of parts
+    set module to items 2 to (count of parts - 2) of parts joined with " "
+    set m to -1
+    set k to 0
+    for each md in modules of st:
+        if m is -1 and name of md is module:
+            set m to k
+        set k to k + 1
+    if m is -1:
+        stop with bad
+    set at to -1
+    set first_named to -1
+    set k to 0
+    for each d in declarations of item (m + 1) of modules of st:
+        set named to no
+        when d is record_type:
+            set named to kind is "record" and name of d is name
+        when d is choice_type:
+            set named to kind is "choice" and name of d is name
+        otherwise:
+            set named to no
+        if named:
+            if first_named is -1:
+                set first_named to k
+            if at is -1 and line of d is (line otherwise 0):
+                set at to k
+        set k to k + 1
+    if at is -1:
+        set at to first_named
+    if at is -1:
+        stop with bad
+    finish with (m as text) + " " + (at as text)
+
+# `declared_of`, kept.
+flow with_declared st as state and symbol as text, gives state:
+    set found to run declared_of with st: st, symbol: symbol
+    set decls to decls of st
+    set now to st with decls: table of text
+    set decls[symbol] to found
+    finish with now with decls: decls
+
+# The fields of `key` (a record's symbol, or a choice's and an option after
+# `\u{1}`), each type interned; in `got`, nothing.
+flow fields_of st as state and key as text and into as integer and option as text, gives state:
+    set now to st
+    set out to an empty list
+    set all to fields of typing of st
+    for each f in all[key] otherwise an empty list:
+        set now to run ty_of with st: now, text: ty of f
+        add field_type { name: name of f, ty: got of now, optional: optional of f } to out
+    if option is "":
+        finish with run set_fields with st: now, t: into, fields: out
+    set variants to variants of now
+    set now to now with variants: table of list of variant_option
+    set options to variants[into as text] otherwise an empty list
+    remove into as text from variants
+    add variant_option { name: option, fields: out } to options
+    set variants[into as text] to options
+    finish with now with variants: variants
+
+# The fields of record type `t`, set (src/types.rs, `Types::set_fields`).
+flow set_fields st as state and t as integer and fields as list of field_type, gives state:
+    set all to fields of st
+    set records to records of st
+    set now to st with fields: table of list of field_type, records: an empty list
+    if not (all has t as text):
+        add t to records
+    set all[t as text] to fields
+    finish with now with fields: all, records: records
+
+# A record type, with its fields (`Replay::record`).
+flow record_of st as state and symbol as text, gives state:
+    set now to run with_declared with st: st, symbol: symbol
+    set at to (now.decls[symbol] otherwise "0 0") split by " "
+    set m to first of at as integer otherwise 0
+    set d to last of at as integer otherwise 0
+    set now to run intern with st: now, t: ty { kind: "record", inner: 0, module: m, decl: d, names: an empty list, ids: an empty list }
+    set id to got of now
+    # Kept before its fields: a field may hold the record again.
+    set by_text to by_text of now
+    set now to now with by_text: table of integer
+    set by_text[symbol] to id
+    set now to now with by_text: by_text
+    set now to run fields_of with st: now, key: symbol, into: id, option: ""
+    finish with now with got: id
+
+# A choice declared, with the fields of its options when they have some
+# (`Replay::choice`).
+flow choice_of st as state and symbol as text, gives state:
+    set now to run with_declared with st: st, symbol: symbol
+    set at to (now.decls[symbol] otherwise "0 0") split by " "
+    set m to first of at as integer otherwise 0
+    set d to last of at as integer otherwise 0
+    set all_options to options of typing of st
+    set options to all_options[symbol] otherwise an empty list
+    set now to run intern with st: now, t: ty { kind: "choice", inner: 0, module: m, decl: d, names: options, ids: an empty list }
+    set id to got of now
+    set by_text to by_text of now
+    set now to now with by_text: table of integer
+    set by_text[symbol] to id
+    set now to now with by_text: by_text
+    set all_variants to variants of typing of st
+    set variant to all_variants[symbol] otherwise no
+    if variant and not (variants of now has id as text):
+        # Marked first, so that an option holding the choice stops here.
+        set variants to variants of now
+        set now to now with variants: table of list of variant_option
+        set variants[id as text] to an empty list
+        set now to now with variants: variants
+        for each o in options:
+            set now to run fields_of with st: now, key: symbol + "\u{1}" + o, into: id, option: o
+    finish with now with got: id
+
+
+# ----- the table -----
+
+# What tells a type from every other one.
+flow key_of t as ty, gives text:
+    set k to kind of t
+    if k is one of "list", "table", "optional":
+        finish with k + " " + (inner of t as text)
+    if k is "record":
+        finish with "record " + (module of t as text) + " " + (decl of t as text)
+    if k is "choice":
+        finish with "choice " + (module of t as text) + " " + (decl of t as text) + "\u{1}" + (names of t joined with "\u{1}")
+    if k is "structural":
+        set out to "structural"
+        set nth to 0
+        for each n in names of t:
+            set nth to nth + 1
+            set out to out + "\u{1}" + n + "\u{2}" + (item nth of ids of t as text)
+        finish with out
+    finish with k
+
+# `t` in the table, added when it is not there (`Types::intern`); its
+# number in `got`.
+flow intern st as state and t as ty, gives state:
+    set k to run key_of with t: t
+    set found to st.at[k]
+    if found is not missing:
+        finish with st with got: found otherwise 0
+    set id to count of types of st
+    set types to types of st
+    set at to at of st
+    set now to st with types: an empty list, at: table of integer
+    add t to types
+    set at[k] to id
+    finish with now with types: types, at: at, got: id
+
+# The kind of type `t`.
+flow kind_at st as state and t as integer, gives text:
+    finish with kind of item (t + 1) of types of st
+
+# `list of t` (and the others holding one type) in the table.
+flow interned_of st as state and kind as text and inner as integer, gives state:
+    set t to run run_ty_of with kind: kind, inner: inner
+    finish with run intern with st: st, t: t
+
+# A structural record of `fields`, in the table.
+flow structural_type st as state and fields as list of named_type, gives state:
+    set names to an empty list
+    set ids to an empty list
+    for each f in fields:
+        add name of f to names
+        add ty of f to ids
+    finish with run intern with st: st, t: ty { kind: "structural", inner: 0, module: 0, decl: 0, names: names, ids: ids }
+
+# The fields of a structural record type.
+flow fields_named st as state and t as integer, gives list of named_type:
+    set x to item (t + 1) of types of st
+    set out to an empty list
+    set nth to 0
+    for each n in names of x:
+        set nth to nth + 1
+        add named_type { name: n, ty: item nth of ids of x } to out
+    finish with out
+
+# Whether two lists of text are the same.
+flow same_texts a as list of text and b as list of text, gives yes/no:
+    if count of a is not count of b:
+        finish with no
+    set nth to 0
+    for each x in a:
+        set nth to nth + 1
+        if x is not item nth of b:
+            finish with no
+    finish with yes
+
+# Whether every value of type `a` is a value of type `b` (`Types::fits`).
+flow fits st as state and a as integer and b as integer and seen as list of text, gives yes/no:
+    if a is b:
+        finish with yes
+    set pair to (a as text) + " " + (b as text)
+    if pair is one of seen:
+        finish with yes
+    set x to item (a + 1) of types of st
+    set y to item (b + 1) of types of st
+    set xk to kind of x
+    set yk to kind of y
+    if yk is "dyn":
+        finish with yes
+    if xk is "integer" and yk is "number":
+        finish with yes
+    if xk is "missing" and yk is "optional":
+        finish with yes
+    if xk is "optional" and yk is "optional":
+        finish with run fits with st: st, a: inner of x, b: inner of y, seen: seen
+    if yk is "optional":
+        finish with run fits with st: st, a: a, b: inner of y, seen: seen
+    if xk is "list" and yk is "list":
+        set inner_kind to run kind_at with st: st, t: inner of x
+        if inner_kind is "nothing":
+            finish with yes
+    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table"):
+        finish with run fits with st: st, a: inner of x, b: inner of y, seen: seen
+    if xk is "choice" and yk is "choice":
+        finish with run same_texts with a: names of x, b: names of y
+    if xk is "structural" and yk is "record":
+        set want to st.fields[b as text]
+        if want is missing:
+            finish with no
+        set wanted to want otherwise an empty list
+        set inside to seen + [pair]
+        set nth to 0
+        for each n in names of x:
+            set nth to nth + 1
+            set t to item nth of ids of x
+            set any to no
+            for each w in wanted:
+                if not any and name of w is n:
+                    set ok to run fits with st: st, a: t, b: ty of w, seen: inside
+                    if ok:
+                        set any to yes
+            if not any:
+                finish with no
+        for each w in wanted:
+            if not optional of w and not (name of w is one of names of x):
+                finish with no
+        finish with yes
+    if xk is "structural" and yk is "structural":
+        if count of names of x is not count of names of y:
+            finish with no
+        set nth to 0
+        for each n in names of x:
+            set nth to nth + 1
+            if n is not item nth of names of y:
+                finish with no
+            set ok to run fits with st: st, a: item nth of ids of x, b: item nth of ids of y, seen: seen
+            if not ok:
+                finish with no
+        finish with yes
+    finish with no
+
+# Whether a value of type `a` can be given where `b` is expected without a
+# check (`Types::widens`).
+flow widens st as state and a as integer and b as integer and seen as list of text, gives yes/no:
+    if a is b:
+        finish with yes
+    set pair to (a as text) + " " + (b as text)
+    if pair is one of seen:
+        finish with yes
+    set fit to run fits with st: st, a: a, b: b, seen: an empty list
+    if fit:
+        finish with yes
+    set x to item (a + 1) of types of st
+    set y to item (b + 1) of types of st
+    set xk to kind of x
+    set yk to kind of y
+    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table"):
+        finish with run widens with st: st, a: inner of x, b: inner of y, seen: seen
+    if xk is "optional" and yk is "optional":
+        finish with run widens with st: st, a: inner of x, b: inner of y, seen: seen
+    if xk is "missing" and yk is "optional":
+        finish with yes
+    if yk is "optional":
+        finish with run widens with st: st, a: a, b: inner of y, seen: seen
+    if (xk is "structural" or xk is "record") and yk is "record":
+        set want to st.fields[b as text]
+        if want is missing:
+            finish with no
+        set have to an empty list
+        if xk is "structural":
+            set have to run fields_named with st: st, t: a
+        else:
+            set own to st.fields[a as text]
+            if own is missing:
+                finish with no
+            for each f in own otherwise an empty list:
+                add named_type { name: name of f, ty: ty of f } to have
+        set inside to seen + [pair]
+        for each w in want otherwise an empty list:
+            set found to -1
+            for each h in have:
+                if found is -1 and name of h is name of w:
+                    set found to ty of h
+            if found is -1:
+                if not optional of w:
+                    finish with no
+            else:
+                set ok to run widens with st: st, a: found, b: ty of w, seen: inside
+                if not ok:
+                    finish with no
+        finish with yes
+    finish with no
+
+# The type of a variable given values of types `a` and `b` (`Types::join`).
+flow join st as state and a as integer and b as integer, gives state:
+    if a is b:
+        finish with st with got: a
+    set x to item (a + 1) of types of st
+    set y to item (b + 1) of types of st
+    set xk to kind of x
+    set yk to kind of y
+    if xk is "dyn" or yk is "dyn":
+        finish with st with got: dyn of st
+    if xk is "missing" and yk is "optional":
+        finish with st with got: b
+    if xk is "optional" and yk is "missing":
+        finish with st with got: a
+    if xk is "missing":
+        finish with run interned_of with st: st, kind: "optional", inner: b
+    if yk is "missing":
+        finish with run interned_of with st: st, kind: "optional", inner: a
+    if xk is "optional" and yk is "optional":
+        set now to run join with st: st, a: inner of x, b: inner of y
+        finish with run optional with st: now, t: got of now
+    if xk is "optional":
+        set now to run join with st: st, a: inner of x, b: b
+        finish with run optional with st: now, t: got of now
+    if yk is "optional":
+        set now to run join with st: st, a: a, b: inner of y
+        finish with run optional with st: now, t: got of now
+    if xk is "list" and yk is "list":
+        set xi_kind to run kind_at with st: st, t: inner of x
+        if xi_kind is "nothing":
+            finish with st with got: b
+        set yi_kind to run kind_at with st: st, t: inner of y
+        if yi_kind is "nothing":
+            finish with st with got: a
+        set now to run join with st: st, a: inner of x, b: inner of y
+        finish with run interned_of with st: now, kind: "list", inner: got of now
+    if xk is "table" and yk is "table":
+        set now to run join with st: st, a: inner of x, b: inner of y
+        finish with run interned_of with st: now, kind: "table", inner: got of now
+    set ab to run fits with st: st, a: a, b: b, seen: an empty list
+    if ab:
+        finish with st with got: b
+    set ba to run fits with st: st, a: b, b: a, seen: an empty list
+    if ba:
+        finish with st with got: a
+    if xk is "structural" and yk is "structural":
+        set same to run same_texts with a: names of x, b: names of y
+        if same:
+            set now to st
+            set out to an empty list
+            set nth to 0
+            for each n in names of x:
+                set nth to nth + 1
+                set now to run join with st: now, a: item nth of ids of x, b: item nth of ids of y
+                add named_type { name: n, ty: got of now } to out
+            finish with run structural_type with st: now, fields: out
+    if (xk is "structural" or xk is "record") and (yk is "structural" or yk is "record"):
+        set r to run common_record with st: st, a: a, b: b
+        if r is not -1:
+            finish with st with got: r
+    finish with st with got: dyn of st
+
+# The declared record type values of both `a` and `b` widen to: of those,
+# the one that declares the most fields, then the one met first; -1 for
+# none (`Types::common_record`).
+flow common_record st as state and a as integer and b as integer, gives integer:
+    set best to -1
+    set best_n to 0
+    for each r in records of st:
+        set wa to run widens with st: st, a: a, b: r, seen: an empty list
+        if wa:
+            set wb to run widens with st: st, a: b, b: r, seen: an empty list
+            if wb:
+                set n to count of (st.fields[r as text] otherwise an empty list)
+                if best is -1 or n is more than best_n or (n is best_n and r is less than best):
+                    set best to r
+                    set best_n to n
+    finish with best
+
+# Whether `t` is `dyn` or holds it (`Types::holds_dyn`).
+flow holds_dyn st as state and t as integer, gives yes/no:
+    set x to item (t + 1) of types of st
+    set k to kind of x
+    if k is "dyn":
+        finish with yes
+    if k is one of "list", "table", "optional":
+        finish with run holds_dyn with st: st, t: inner of x
+    if k is "structural":
+        for each i in ids of x:
+            set inside to run holds_dyn with st: st, t: i
+            if inside:
+                finish with yes
+    finish with no
+
+# `t` with each structural record type in it replaced by the declared type
+# whose fields are exactly its own, where there is one (`Types::declared`).
+flow declared st as state and t as integer, gives state:
+    set x to item (t + 1) of types of st
+    set k to kind of x
+    if k is "structural":
+        set r to run same_record with st: st, s: t
+        if r is -1:
+            finish with st with got: t
+        finish with st with got: r
+    if k is one of "list", "table", "optional":
+        set now to run declared with st: st, t: inner of x
+        if got of now is inner of x:
+            finish with now with got: t
+        finish with run interned_of with st: now, kind: k, inner: got of now
+    finish with st with got: t
+
+# The declared record type whose fields are exactly those of the
+# structural type `s`, each of whose values fits the field's type; -1 when
+# there is none, or more than one (`Types::same_record`).
+flow same_record st as state and s as integer, gives integer:
+    set have to names of item (s + 1) of types of st
+    set found to -1
+    for each r in records of st:
+        set fs to st.fields[r as text] otherwise an empty list
+        set ok to count of fs is count of have
+        if ok:
+            for each f in fs:
+                if ok and not (name of f is one of have):
+                    set ok to no
+        if ok:
+            set ok to run fits with st: st, a: s, b: r, seen: an empty list
+        if ok:
+            if found is not -1:
+                finish with -1
+            set found to r
+    finish with found
+
+# `T, optional`; `dyn` stays `dyn` (`Types::optional`).
+flow optional st as state and t as integer, gives state:
+    set k to run kind_at with st: st, t: t
+    if k is one of "dyn", "optional", "missing":
+        finish with st with got: t
+    finish with run interned_of with st: st, kind: "optional", inner: t
+
+
+# ----- a flow -----
+
+# The types of flow `decl` (module `m`), from what the checker wrote down
+# of it (`Replay::flow`), then its variables (`Types::finish_flow`).
+flow flow_of st as state and m as integer and decl as checker.declaration and typed as checker.typed_flow, gives state:
+    when decl is "flow":
+        set now to st with flow_name: name of decl, exprs: table of integer, asks: table of integer, untyped: table of list of named_type, exact: table of integer, starts: table of integer, ask_lines: table of integer, xi: 0, si: 0
+        set now to run number_block with st: now, body: body of decl
+        set log to log of typed
+        set texts to type_texts of typed
+        if count of log mod 3 is not 0:
+            stop with "the log of flow `" + name of decl + "` is cut short"
+        set input_names to an empty list
+        set input_types to an empty list
+        set gives to -1
+        # Kept apart from `now` while they grow, so that each is changed in
+        # place.
+        set exprs to table of integer
+        set asks to table of integer
+        set exact to exact of now
+        set starts to starts of now
+        set untyped to untyped of now
+        set ask_lines to ask_lines of now
+        set now to now with exact: table of integer, starts: table of integer, untyped: table of list of named_type, ask_lines: table of integer
+        set k to 1
+        repeat while k is at most count of log:
+            set code to item k of log
+            set start_at to item (k + 1) of log
+            set end_at to item (k + 2) of log
+            set k to k + 3
+            set how to code mod 32
+            set kind to code mod 1024 div 32
+            set t to code div 1024
+            if t is less than 1 or t is more than count of texts:
+                stop with "a flow's log names a type it does not have"
+            set text to item t of texts
+            if how is 0 or how is 1:
+                set found to exact[(kind as text) + " " + (start_at as text) + " " + (end_at as text)]
+                if kind is 17:
+                    set found to starts[start_at as text]
+                if found is missing:
+                    stop with "flow `" + name of decl + "`: no value starts at " + (start_at div 16777216 as text) + ":" + (start_at mod 16777216 as text) + " and ends at " + (end_at div 16777216 as text) + ":" + (end_at mod 16777216 as text)
+                set at to found otherwise 0
+                set fields_at to untyped[at as text]
+                if how is 0 and text is "unknown" and fields_at is not missing:
+                    set now to run structural_at with st: now, exprs: exprs, fields: fields_at otherwise an empty list
+                else:
+                    set now to run ty_of with st: now, text: text
+                set exprs[at as text] to got of now
+            else if how is 2:
+                set found to ask_lines[start_at div 16777216 as text]
+                if found is missing:
+                    stop with "flow `" + name of decl + "`: no `ask` on line " + (start_at div 16777216 as text)
+                set now to run ty_of with st: now, text: text
+                set asks[(found otherwise 0) as text] to got of now
+            else if how is 3:
+                set nth to count of input_names + 1
+                if nth is more than count of inputs of decl:
+                    stop with "a flow's log has more inputs than the flow"
+                add name of item nth of inputs of decl to input_names
+                set now to run ty_of with st: now, text: text
+                add got of now to input_types
+            else if how is 4:
+                set now to run ty_of with st: now, text: text
+                set gives to got of now
+            else:
+                stop with "a flow's log says " + (how as text) + ", which is no way of typing"
+        if count of input_names is not count of inputs of decl:
+            stop with "flow `" + name of decl + "`: its inputs were not all typed"
+        if gives is -1:
+            stop with "flow `" + name of decl + "`: what it gives was not typed"
+        set now to now with exprs: exprs, asks: asks
+        set now to run finish_flow with st: now, body: body of decl, input_names: input_names
+        finish with now with given: table of list of integer, inputs: table of yes/no, got: gives, in_names: input_names, in_types: input_types
+    otherwise:
+        finish with st
+
+# The structural type of a record written out without a type and without
+# one from context (`Replay::structural`), whose fields are `fields` (each
+# with the number of its value), of the types of its fields' values as
+# typed so far (`exprs`).
+flow structural_at st as state and exprs as table of integer and fields as list of named_type, gives state:
+    set out to an empty list
+    for each f in fields:
+        add named_type { name: name of f, ty: exprs[ty of f as text] otherwise dyn of st } to out
+    finish with run structural_type with st: st, fields: out sorted by name
+
+
+# ----- numbering the values and lines of a flow -----
+
+# How many values `e` is, itself included.
+flow expr_size e as values.expr, gives integer:
+    set n to 1
+    when e is field:
+        set k to run expr_size with e: value of e
+        set n to n + k
+    when e is unary:
+        set k to run expr_size with e: value of e
+        set n to n + k
+    when e is index:
+        set k to run expr_size with e: value of e
+        set j to run expr_size with e: index of e
+        set n to n + k + j
+    when e is "has":
+        set k to run expr_size with e: value of e
+        set j to run expr_size with e: key of e
+        set n to n + k + j
+    when e is binary:
+        set k to run expr_size with e: left of e
+        set j to run expr_size with e: right of e
+        set n to n + k + j
+    when e is call:
+        set k to run expr_size with e: function of e
+        set n to n + k
+        for each a in arguments of e:
+            set k to run expr_size with e: a
+            set n to n + k
+    when e is "run":
+        for each a in arguments of e:
+            set k to run expr_size with e: value of a
+            set n to n + k
+    when e is one_of:
+        set k to run expr_size with e: value of e
+        set n to n + k
+        for each a in items of e:
+            set k to run expr_size with e: a
+            set n to n + k
+    when e is "list":
+        for each a in items of e:
+            set k to run expr_size with e: a
+            set n to n + k
+    when e is "record":
+        for each f in fields of e:
+            set k to run expr_size with e: value of f
+            set n to n + k
+    when e is update:
+        set k to run expr_size with e: value of e
+        set n to n + k
+        for each f in fields of e:
+            set k to run expr_size with e: value of f
+            set n to n + k
+    otherwise:
+        set skipped to yes
+    finish with n
+
+# How many values and lines `body` has, nested ones included.
+flow block_size body as list of statements.statement, gives counted:
+    set c to counted { exprs: 0, stmts: 0 }
+    for each s in body:
+        set k to run stmt_size with s: s
+        set c to counted { exprs: exprs of c + exprs of k, stmts: stmts of c + stmts of k }
+    finish with c
+
+flow stmt_size s as statements.statement, gives counted:
+    set values to run stmt_values with s: s
+    set n to 0
+    for each v in values:
+        set k to run expr_size with e: v
+        set n to n + k
+    set lines to 1
+    set bodies to run stmt_bodies with s: s
+    for each b in bodies:
+        set inner to run block_size with body: b
+        set n to n + exprs of inner
+        set lines to lines + stmts of inner
+    finish with counted { exprs: n, stmts: lines }
+
+# The values of a line that are not in a block inside it, in order. The
+# values of a `when` line's branches come between its blocks: a `when`
+# line gives none here (`stmt_size` counts them).
+flow stmt_values s as statements.statement, gives list of values.expr:
+    when s is "ask":
+        finish with about of s otherwise an empty list
+    when s is "set":
+        finish with [value of s]
+    when s is "add":
+        finish with [value of s]
+    when s is set_entry:
+        finish with key of s, value of s
+    when s is remove:
+        finish with [key of s]
+    when s is "if":
+        finish with [condition of s]
+    when s is "when":
+        set out to [subject of s]
+        for each arm in arms of s:
+            set out to out + values of arm
+        finish with out
+    when s is for_each:
+        finish with [in of s]
+    when s is for_range:
+        finish with from of s, to of s
+    when s is repeat_while:
+        finish with [condition of s]
+    when s is "finish":
+        set v to value of s
+        if v is missing:
+            finish with an empty list
+        finish with [v]
+    when s is "stop":
+        finish with [message of s]
+    when s is hand_over:
+        set out to an empty list
+        for each a in arguments of s:
+            add value of a to out
+        finish with out
+    when s is expression:
+        finish with [value of s]
+    otherwise:
+        finish with an empty list
+
+# The blocks inside a line, in order.
+flow stmt_bodies s as statements.statement, gives list of list of statements.statement:
+    when s is "if":
+        finish with body of s, else_body of s otherwise an empty list
+    when s is "when":
+        set out to an empty list
+        for each arm in arms of s:
+            add body of arm to out
+        add otherwise_body of s otherwise an empty list to out
+        finish with out
+    when s is for_each:
+        finish with [body of s]
+    when s is for_range:
+        finish with [body of s]
+    when s is repeat_while:
+        finish with [body of s]
+    when s is "together":
+        finish with [branches of s]
+    otherwise:
+        finish with an empty list
+
+# The walk past `body`, unwalked (lines after one that ends the flow).
+flow skip_block st as state and body as list of statements.statement, gives state:
+    set c to run block_size with body: body
+    finish with st with xi: xi of st + exprs of c, si: si of st + stmts of c
+
+# The walk past value `e`, unwalked.
+flow skip_expr st as state and e as values.expr, gives state:
+    set n to run expr_size with e: e
+    finish with st with xi: xi of st + n
+
+# Every value of `body` numbered, each found by where it is.
+flow number_block st as state and body as list of statements.statement, gives state:
+    set now to st
+    for each s in body:
+        set now to run number_stmt with st: now, s: s
+    finish with now
+
+flow number_stmt st as state and s as statements.statement, gives state:
+    set now to st with si: si of st + 1
+    when s is "ask":
+        set key to line of s as text
+        if not (ask_lines of now has key):
+            set lines to ask_lines of now
+            set now to now with ask_lines: table of integer
+            set lines[key] to si of st
+            set now to now with ask_lines: lines
+    otherwise:
+        set skipped to yes
+    when s is "when":
+        set now to run number_expr with st: now, e: subject of s
+        for each arm in arms of s:
+            for each v in values of arm:
+                set now to run number_expr with st: now, e: v
+            set now to run number_block with st: now, body: body of arm
+        set now to run number_block with st: now, body: otherwise_body of s otherwise an empty list
+        finish with now
+    otherwise:
+        set skipped to yes
+    set values to run stmt_values with s: s
+    for each v in values:
+        set now to run number_expr with st: now, e: v
+    set bodies to run stmt_bodies with s: s
+    for each b in bodies:
+        set now to run number_block with st: now, body: b
+    finish with now
+
+flow number_expr st as state and e as values.expr, gives state:
+    set at to xi of st
+    set kind to run values.kind_code with value: e
+    set start_at to line of e * 16777216 + col of e
+    set key to (kind as text) + " " + (start_at as text) + " " + ((end_line of e * 16777216 + end_col of e) as text)
+    set now to st with xi: at + 1
+    if not (exact of now has key):
+        set exact to exact of now
+        set now to now with exact: table of integer
+        set exact[key] to at
+        set now to now with exact: exact
+    when e is "record":
+        set place to start_at as text
+        if not (starts of now has place):
+            set starts to starts of now
+            set now to now with starts: table of integer
+            set starts[place] to at
+            set now to now with starts: starts
+        if type of e is missing:
+            # Where the value of each field is, for `structural_at`.
+            set fields to an empty list
+            for each f in fields of e:
+                add named_type { name: name of f, ty: xi of now } to fields
+                set now to run number_expr with st: now, e: value of f
+            set untyped to untyped of now
+            set now to now with untyped: table of list of named_type
+            set untyped[at as text] to fields
+            finish with now with untyped: untyped
+    otherwise:
+        set skipped to yes
+    set kids to run children with e: e
+    for each k in kids:
+        set now to run number_expr with st: now, e: k
+    finish with now
+
+# The values inside `e`, in the order a walk meets them.
+flow children e as values.expr, gives list of values.expr:
+    when e is field:
+        finish with [value of e]
+    when e is unary:
+        finish with [value of e]
+    when e is index:
+        finish with value of e, index of e
+    when e is "has":
+        finish with value of e, key of e
+    when e is binary:
+        finish with left of e, right of e
+    when e is call:
+        finish with [function of e] + arguments of e
+    when e is "run":
+        set out to an empty list
+        for each a in arguments of e:
+            add value of a to out
+        finish with out
+    when e is one_of:
+        finish with [value of e] + items of e
+    when e is "list":
+        finish with items of e
+    when e is "record":
+        set out to an empty list
+        for each f in fields of e:
+            add value of f to out
+        finish with out
+    when e is update:
+        set out to [value of e]
+        for each f in fields of e:
+            add value of f to out
+        finish with out
+    otherwise:
+        finish with an empty list
+
+
+# ----- the variables of a flow (`Types::finish_flow`) -----
+
+# Where a variable may be read before it has a value, and the join of what
+# each variable is given, for the flow of `body` whose inputs are
+# `input_names`.
+flow finish_flow st as state and body as list of statements.statement and input_names as list of text, gives state:
+    set names to run made_names with body: body, out: an empty list
+    set names_at to table of integer
+    set nth to 0
+    for each n in names:
+        set names_at[n] to nth
+        set nth to nth + 1
+    set inputs to table of yes/no
+    for each n in input_names:
+        set inputs[n] to yes
+    set now to st with names: names, names_at: names_at, inputs: inputs, made_set: table of yes/no, ends: no, a_loops: an empty list, maybe_unset: table of yes/no, runs: table of list of integer, unset_targets: table of yes/no, xi: 0, si: 0
+    set now to run a_block with st: now, body: body
+    finish with run refine with st: now, body: body
+
+# The names `set`, `ask` and `add` make in `body`, after those of `out`,
+# each once.
+flow made_names body as list of statements.statement and out as list of text, gives list of text:
+    set now to out
+    for each s in body:
+        when s is "ask":
+            if not (name of s is one of now):
+                add name of s to now
+        when s is "set":
+            if not (name of s is one of now):
+                add name of s to now
+        when s is "add":
+            if not (list of s is one of now):
+                add list of s to now
+        otherwise:
+            set bodies to run stmt_bodies with s: s
+            for each b in bodies:
+                set now to run made_names with body: b, out: now
+    finish with now
+
+
+# ----- definite assignment (`Assigned`) -----
+
+# Walks `body`; `ends` says whether it always ends the flow (`finish`,
+# `stop`, `hand over to`). The lines after one that ends are not walked.
+flow a_block st as state and body as list of statements.statement, gives state:
+    set now to st with ends: no
+    set n to count of body
+    set k to 0
+    for each s in body:
+        set k to k + 1
+        if not ends of now:
+            set now to run a_stmt with st: now, s: s
+            if ends of now and k is less than n:
+                set now to run skip_block with st: now, body: items k + 1 to n of body
+    finish with now
+
+flow a_stmt st as state and s as statements.statement, gives state:
+    set here to si of st
+    set now to st with si: here + 1, ends: no
+    when s is "ask":
+        for each e in about of s otherwise an empty list:
+            set now to run a_expr with st: now, e: e
+        finish with run mark with st: now, name: name of s
+    when s is "set":
+        set now to run a_expr with st: now, e: value of s
+        finish with run mark with st: now, name: name of s
+    when s is "add":
+        set now to run a_expr with st: now, e: value of s
+        finish with run target with st: now, at: here, name: list of s
+    when s is set_entry:
+        set now to run a_expr with st: now, e: key of s
+        set now to run a_expr with st: now, e: value of s
+        finish with run target with st: now, at: here, name: s.table
+    when s is remove:
+        set now to run a_expr with st: now, e: key of s
+        finish with run target with st: now, at: here, name: s.table
+    when s is "if":
+        set now to run a_expr with st: now, e: condition of s
+        set before to made_set of now
+        set now to run a_block with st: now, body: body of s
+        set a to made_set of now
+        set ta to ends of now
+        set now to now with made_set: before
+        set tb to no
+        set b to before
+        if else_body of s is not missing:
+            set now to run a_block with st: now, body: else_body of s otherwise an empty list
+            set b to made_set of now
+            set tb to ends of now
+        finish with run meet with st: now, before: before, outs: [a, b], ends: [ta, tb]
+    when s is "when":
+        set now to run a_expr with st: now, e: subject of s
+        set before to made_set of now
+        set outs to an empty list
+        set ended to an empty list
+        for each arm in arms of s:
+            set now to now with made_set: before
+            for each v in values of arm:
+                set now to run a_expr with st: now, e: v
+            set now to run a_block with st: now, body: body of arm
+            add made_set of now to outs
+            add ends of now to ended
+            set now to now with made_set: before
+        if otherwise_body of s is not missing:
+            set now to run a_block with st: now, body: otherwise_body of s otherwise an empty list
+            add made_set of now to outs
+            add ends of now to ended
+        else:
+            # No answer matched: nothing ran.
+            add before to outs
+            add no to ended
+        finish with run meet with st: now, before: before, outs: outs, ends: ended
+    when s is for_each:
+        set now to run a_expr with st: now, e: in of s
+        finish with run looped with st: now, name: variable of s, body: body of s
+    when s is for_range:
+        set now to run a_expr with st: now, e: from of s
+        set now to run a_expr with st: now, e: to of s
+        finish with run looped with st: now, name: variable of s, body: body of s
+    when s is repeat_while:
+        set now to run a_expr with st: now, e: condition of s
+        set before to made_set of now
+        set now to run a_block with st: now, body: body of s
+        finish with now with made_set: before, ends: no
+    when s is "finish":
+        set v to value of s
+        if v is not missing:
+            set now to run a_expr with st: now, e: v
+        finish with now with ends: yes
+    when s is "stop":
+        set now to run a_expr with st: now, e: message of s
+        finish with now with ends: yes
+    when s is hand_over:
+        for each a in arguments of s:
+            set now to run a_expr with st: now, e: value of a
+        set now to run with_run with st: now, key: "s" + (here as text)
+        finish with now with ends: yes
+    when s is "together":
+        # Every branch runs; none reads what another one makes.
+        set before to made_set of now
+        set union to before
+        for each b in branches of s:
+            set now to now with made_set: before
+            set now to run a_stmt with st: now, s: b
+            for each k in keys of made_set of now:
+                set union[k] to yes
+        finish with now with made_set: union, ends: no
+    when s is expression:
+        finish with run a_expr with st: now, e: value of s
+    otherwise:
+        finish with now
+
+# A loop's body: it may run no round at all, so what it sets is not surely
+# set after it.
+flow looped st as state and name as text and body as list of statements.statement, gives state:
+    set before to made_set of st
+    set outside to a_loops of st
+    set inside to outside + [name]
+    set now to st with a_loops: inside
+    set now to run a_block with st: now, body: body
+    finish with now with made_set: before, a_loops: outside, ends: no
+
+# After branches: set where every branch that goes on set it; `ends` when
+# every branch ends.
+flow meet st as state and before as table of yes/no and outs as list of table of yes/no and ends as list of yes/no, gives state:
+    set both to table of yes/no
+    set going to 0
+    set nth to 0
+    for each o in outs:
+        set nth to nth + 1
+        if not item nth of ends:
+            set going to going + 1
+            if going is 1:
+                set both to o
+            else:
+                set kept to table of yes/no
+                for each k in keys of both:
+                    if o has k:
+                        set kept[k] to yes
+                set both to kept
+    if going is 0:
+        finish with st with made_set: before, ends: yes
+    finish with st with made_set: both, ends: no
+
+# The `add`, `set t[k] to` or `remove` line `at`, noted when its list or
+# table `name` may have no value.
+flow target st as state and at as integer and name as text, gives state:
+    if names_at of st has name and not (made_set of st has name) and not (name is one of a_loops of st):
+        set targets to unset_targets of st
+        set now to st with unset_targets: table of yes/no
+        set targets[at as text] to yes
+        finish with now with unset_targets: targets
+    finish with st
+
+# A variable set.
+flow mark st as state and name as text, gives state:
+    if names_at of st has name and not (made_set of st has name):
+        set made to made_set of st
+        set now to st with made_set: table of yes/no
+        set made[name] to yes
+        finish with now with made_set: made
+    finish with st
+
+# The variables surely set at the `run` (or `hand over to`) `key`, noted.
+flow with_run st as state and key as text, gives state:
+    set made to an empty list
+    set nth to 0
+    for each n in names of st:
+        if made_set of st has n:
+            add nth to made
+        set nth to nth + 1
+    set runs to runs of st
+    set now to st with runs: table of list of integer
+    set runs[key] to made
+    finish with now with runs: runs
+
+flow a_expr st as state and e as values.expr, gives state:
+    set here to xi of st
+    set now to st with xi: here + 1
+    when e is name:
+        set n to name of e
+        if names_at of now has n and not (made_set of now has n) and not (n is one of a_loops of now) and not (inputs of now has n):
+            set unset to maybe_unset of now
+            set now to now with maybe_unset: table of yes/no
+            set unset[here as text] to yes
+            finish with now with maybe_unset: unset
+        finish with now
+    when e is call:
+        # A built-in is called by its name, which is not a read.
+        set callee to function of e
+        when callee is name:
+            set now to now with xi: xi of now + 1
+        otherwise:
+            set now to run a_expr with st: now, e: callee
+        for each a in arguments of e:
+            set now to run a_expr with st: now, e: a
+        finish with now
+    when e is "run":
+        for each a in arguments of e:
+            set now to run a_expr with st: now, e: value of a
+        finish with run with_run with st: now, key: "e" + (here as text)
+    otherwise:
+        set kids to run children with e: e
+        for each k in kids:
+            set now to run a_expr with st: now, e: k
+        finish with now
+
+
+# ----- the joins of the variables (`Refine`) -----
+
+# The join of what each variable is given, the holes of the checker's
+# types filled where the types around them say what they are, as a least
+# fixed point: at most 16 rounds.
+flow refine st as state and body as list of statements.statement, gives state:
+    set vars to table of integer
+    for each n in names of st:
+        set vars[n] to -1
+    set now to st with vars: vars, r_loops: an empty list, write: no, holes: no
+    set stable to no
+    set rounds to 0
+    set done to no
+    repeat while not done and rounds is less than 16:
+        set rounds to rounds + 1
+        set now to run r_round with st: now, body: body
+        set now to run joins with st: now
+        set result to joined of now
+        if not holes of now:
+            set now to now with vars: result
+            finish with run r_result with st: now
+        set same to yes
+        for each n in names of now:
+            if (result[n] otherwise -1) is not (now.vars[n] otherwise -1):
+                set same to no
+        if same:
+            set stable to yes
+            set done to yes
+        else:
+            set now to now with vars: result
+    if stable:
+        set now to now with write: yes
+        set now to run r_round with st: now, body: body
+    else:
+        # Without holes filled: what the checker says, joined.
+        set vars to table of integer
+        for each n in names of now:
+            set vars[n] to dyn of now
+        set now to now with vars: vars, write: no
+        set now to run r_round with st: now, body: body
+        set now to run joins with st: now
+        set now to now with vars: joined of now
+    finish with run r_result with st: now
+
+# The types of the variables, the ones not known `dyn`.
+flow r_result st as state, gives state:
+    set vars to table of integer
+    for each n in names of st:
+        set t to st.vars[n] otherwise -1
+        if t is -1:
+            set t to dyn of st
+        set vars[n] to t
+    finish with st with vars: vars
+
+# One round: what each variable is given, from scratch.
+flow r_round st as state and body as list of statements.statement, gives state:
+    set given to table of list of integer
+    for each n in names of st:
+        set given[n] to an empty list
+    set now to st with given: given, xi: 0, si: 0, r_loops: an empty list
+    finish with run r_block with st: now, body: body
+
+# The join of what each variable is given (`Refine::joins`), in `joined`.
+flow joins st as state, gives state:
+    set now to st
+    set out to table of integer
+    for each n in names of st:
+        set t to -1
+        set empty_list to no
+        set any to no
+        set bytes_added to no
+        for each g in st.given[n] otherwise an empty list:
+            if g is at least 0:
+                set any to yes
+                if t is -1:
+                    set t to g
+                else:
+                    set now to run join with st: now, a: t, b: g
+                    set t to got of now
+            else if g is -1:
+                set any to yes
+            else if g is -2:
+                set empty_list to yes
+            else:
+                set bytes_added to yes
+        if bytes_added:
+            set is_bytes to no
+            if t is not -1:
+                set tk to run kind_at with st: now, t: t
+                set is_bytes to tk is "bytes"
+            if not is_bytes:
+                set any to yes
+                set now to run interned_of with st: now, kind: "bytes", inner: 0
+                set now to run interned_of with st: now, kind: "list", inner: got of now
+                set bytes_list to got of now
+                if t is -1:
+                    set t to bytes_list
+                else:
+                    set now to run join with st: now, a: t, b: bytes_list
+                    set t to got of now
+        # Records only of one shape, which a declared type has exactly:
+        # values of that type.
+        if t is not -1:
+            set now to run declared with st: now, t: t
+            set t to got of now
+        if t is not -1:
+            set tk to run kind_at with st: now, t: t
+            if empty_list and tk is not "list":
+                set t to dyn of now
+        else if not any:
+            set now to run interned_of with st: now, kind: "list", inner: dyn of now
+            set t to got of now
+        set out[n] to t
+    finish with now with joined: out
+
+# `g` given to variable `name` (`Refine::give`).
+flow give st as state and name as text and g as integer, gives state:
+    if not (names_at of st has name):
+        finish with st
+    set given to given of st
+    set now to st with given: table of list of integer
+    set gs to given[name] otherwise an empty list
+    remove name from given
+    add g to gs
+    set given[name] to gs
+    finish with now with given: given
+
+flow r_block st as state and body as list of statements.statement, gives state:
+    set now to st
+    for each s in body:
+        set now to run r_stmt with st: now, s: s
+    finish with now
+
+flow r_stmt st as state and s as statements.statement, gives state:
+    set here to si of st
+    set now to st with si: here + 1
+    when s is "ask":
+        for each e in about of s otherwise an empty list:
+            set now to run r_expr with st: now, e: e
+        set t to now.asks[here as text] otherwise dyn of now
+        finish with run give with st: now, name: name of s, g: t
+    when s is "set":
+        set now to run r_expr with st: now, e: value of s
+        set g to got of now
+        set v to value of s
+        when v is "list":
+            if count of items of v is 0:
+                set g to -2
+        otherwise:
+            set skipped to yes
+        finish with run give with st: now, name: name of s, g: g
+    when s is "add":
+        set now to run r_expr with st: now, e: value of s
+        set t to got of now
+        if t is not -1:
+            set tk to run kind_at with st: now, t: t
+            if tk is "bytes":
+                finish with run give with st: now, name: list of s, g: -3
+            set now to run interned_of with st: now, kind: "list", inner: t
+            set t to got of now
+        finish with run give with st: now, name: list of s, g: t
+    when s is for_each:
+        set now to run r_expr with st: now, e: in of s
+        set item_t to -1
+        if got of now is not -1:
+            set x to item (got of now + 1) of types of now
+            if kind of x is "list":
+                set item_t to inner of x
+            else if kind of x is "bytes":
+                set now to run interned_of with st: now, kind: "integer", inner: 0
+                set item_t to got of now
+            else:
+                set item_t to dyn of now
+        finish with run r_looped with st: now, name: variable of s, t: item_t, body: body of s
+    when s is for_range:
+        set now to run r_expr with st: now, e: from of s
+        set now to run r_expr with st: now, e: to of s
+        set now to run interned_of with st: now, kind: "integer", inner: 0
+        finish with run r_looped with st: now, name: variable of s, t: got of now, body: body of s
+    when s is "when":
+        set now to run r_expr with st: now, e: subject of s
+        for each arm in arms of s:
+            for each v in values of arm:
+                set now to run r_expr with st: now, e: v
+            set now to run r_block with st: now, body: body of arm
+        finish with run r_block with st: now, body: otherwise_body of s otherwise an empty list
+    otherwise:
+        set values to run stmt_values with s: s
+        for each v in values:
+            set now to run r_expr with st: now, e: v
+        set bodies to run stmt_bodies with s: s
+        for each b in bodies:
+            set now to run r_block with st: now, body: b
+        finish with now
+
+flow r_looped st as state and name as text and t as integer and body as list of statements.statement, gives state:
+    set outside to r_loops of st
+    set inside to outside + [loop_item { name: name, ty: t }]
+    set now to st with r_loops: inside
+    set now to run r_block with st: now, body: body
+    finish with now with r_loops: outside
+
+# The type of `e` in this round, in `got`, its values worked out first
+# (`Refine::expr`).
+flow r_expr st as state and e as values.expr, gives state:
+    set here to xi of st
+    set now to st with xi: here + 1
+    set k0 to -1
+    set k1 to -1
+    set given to an empty list
+    when e is field:
+        set now to run r_expr with st: now, e: value of e
+        set k0 to got of now
+    when e is unary:
+        set now to run r_expr with st: now, e: value of e
+        set k0 to got of now
+    when e is index:
+        set now to run r_expr with st: now, e: value of e
+        set k0 to got of now
+        set now to run r_expr with st: now, e: index of e
+        set k1 to got of now
+    when e is "has":
+        set now to run r_expr with st: now, e: value of e
+        set k0 to got of now
+        set now to run r_expr with st: now, e: key of e
+        set k1 to got of now
+    when e is binary:
+        set now to run r_expr with st: now, e: left of e
+        set k0 to got of now
+        set now to run r_expr with st: now, e: right of e
+        set k1 to got of now
+    when e is call:
+        set now to run skip_expr with st: now, e: function of e
+        set k to 0
+        for each a in arguments of e:
+            set now to run r_expr with st: now, e: a
+            if k is 0:
+                set k0 to got of now
+            set k to k + 1
+    when e is "run":
+        for each a in arguments of e:
+            set now to run r_expr with st: now, e: value of a
+    when e is one_of:
+        set now to run r_expr with st: now, e: value of e
+        for each a in items of e:
+            set now to run r_expr with st: now, e: a
+    when e is "list":
+        for each a in items of e:
+            set now to run r_expr with st: now, e: a
+            add got of now to given
+    when e is update:
+        set now to run r_expr with st: now, e: value of e
+        set k0 to got of now
+        for each f in fields of e:
+            set now to run r_expr with st: now, e: value of f
+            add got of now to given
+    when e is "record":
+        for each f in fields of e:
+            set now to run r_expr with st: now, e: value of f
+            add got of now to given
+    otherwise:
+        set skipped to yes
+    finish with run r_typed with st: now, e: e, at: here, k0: k0, k1: k1, given: given
+
+# `Refine::expr` once the values inside `e` (value `at`) are worked out.
+flow r_typed st as state and e as values.expr and at as integer and k0 as integer and k1 as integer and given as list of integer, gives state:
+    set found to st.exprs[at as text]
+    # Not looked at by the checker: nothing is said of it.
+    if found is missing:
+        finish with st with got: dyn of st
+    set id to found otherwise 0
+    set x to item (id + 1) of types of st
+    when e is "record":
+        if type of e is missing and kind of x is "structural":
+            finish with run r_structural with st: st, e: e, at: at, id: id, given: given
+    otherwise:
+        set skipped to yes
+    if kind of x is not "dyn":
+        set inside to run holds_dyn with st: st, t: id
+        when e is name:
+            set n to name of e
+            set looped to no
+            for each l in r_loops of st:
+                if name of l is n:
+                    set looped to yes
+            if inside and not looped and not (maybe_unset of st has at as text) and names_at of st has n:
+                set now to st with holes: yes
+                set v to now.vars[n] otherwise -1
+                if v is not -1 and v is not id:
+                    set vk to run kind_at with st: now, t: v
+                    if vk is not "dyn":
+                        set ok to run fits with st: now, a: v, b: id, seen: an empty list
+                        if ok:
+                            finish with run written with st: now, at: at, t: v
+                finish with now with got: id
+        when e is "list":
+            if count of items of e is more than 0 and inside:
+                set now to st with holes: yes
+                set item_t to -1
+                for each t in given:
+                    if t is -1:
+                        finish with now with got: id
+                    if item_t is -1:
+                        set item_t to t
+                    else:
+                        set now to run join with st: now, a: item_t, b: t
+                        set item_t to got of now
+                if item_t is not -1:
+                    set ik to run kind_at with st: now, t: item_t
+                    if ik is not "dyn":
+                        set now to run interned_of with st: now, kind: "list", inner: item_t
+                        set lt to got of now
+                        if lt is not id:
+                            set ok to run fits with st: now, a: lt, b: id, seen: an empty list
+                            if ok:
+                                finish with run written with st: now, at: at, t: lt
+                finish with now with got: id
+        otherwise:
+            set skipped to yes
+        finish with st with got: id
+    set now to st
+    when e is name:
+        set now to st with holes: yes
+    when e is field:
+        set now to st with holes: yes
+    when e is index:
+        set now to st with holes: yes
+    when e is update:
+        set now to st with holes: yes
+    when e is binary:
+        set now to st with holes: yes
+    when e is call:
+        set now to st with holes: yes
+    otherwise:
+        set skipped to yes
+    set now to run hole with st: now, e: e, at: at, k0: k0, k1: k1, given: given
+    set t to got of now
+    if write of now and t is not -1 and t is not id:
+        set now to run with_type with st: now, at: at, t: t
+    finish with now
+
+# `t` in `got`; with `write`, the type of value `at` too.
+flow written st as state and at as integer and t as integer, gives state:
+    if write of st:
+        set now to run with_type with st: st, at: at, t: t
+        finish with now with got: t
+    finish with st with got: t
+
+# Value `at` of type `t`.
+flow with_type st as state and at as integer and t as integer, gives state:
+    set exprs to exprs of st
+    set now to st with exprs: table of integer
+    set exprs[at as text] to t
+    finish with now with exprs: exprs
+
+# A record written out without a type whose fields hold holes: its
+# structural type with the types of its values (`Refine::structural`).
+flow r_structural st as state and e as values.expr and at as integer and id as integer and given as list of integer, gives state:
+    set dyn to dyn of st
+    set have to run fields_named with st: st, t: id
+    set nth to 0
+    set last_name to ""
+    for each h in have:
+        set nth to nth + 1
+        # A name written twice: left as the checker has it.
+        if nth is more than 1 and name of h is last_name:
+            finish with st with got: id
+        set last_name to name of h
+    set written_fields to an empty list
+    when e is "record":
+        set written_fields to fields of e
+    otherwise:
+        set skipped to yes
+    set now to st
+    set cur to id
+    # `[]` written for a field (the checker's `list of dyn`): a list of no
+    # items, which fits a list of any type.
+    set list_of_dyn to now.at["list " + (dyn as text)]
+    if list_of_dyn is not missing:
+        set lod to list_of_dyn otherwise 0
+        set any to no
+        for each h in have:
+            if ty of h is lod:
+                set empty to run empty_written with written: written_fields, name: name of h
+                if empty:
+                    set any to yes
+        if any:
+            set now to run interned_of with st: now, kind: "nothing", inner: 0
+            set now to run interned_of with st: now, kind: "list", inner: got of now
+            set none to got of now
+            set out to an empty list
+            for each h in have:
+                set t to ty of h
+                if t is lod:
+                    set empty to run empty_written with written: written_fields, name: name of h
+                    if empty:
+                        set t to none
+                add named_type { name: name of h, ty: t } to out
+            set now to run structural_type with st: now, fields: out
+            set cur to got of now
+            # Known now, whatever the rounds find: written at once.
+            set now to run with_type with st: now, at: at, t: cur
+            set have to out
+    set holes to no
+    for each h in have:
+        if ty of h is dyn:
+            set holes to yes
+    if not holes:
+        finish with now with got: cur
+    set now to now with holes: yes
+    set out to have
+    set nth to 0
+    for each f in written_fields:
+        set nth to nth + 1
+        set v to item nth of given
+        set next to an empty list
+        set done to no
+        for each h in out:
+            if not done and name of h is name of f:
+                set done to yes
+                if ty of h is dyn:
+                    if v is -1:
+                        finish with now with got: -1
+                    add named_type { name: name of h, ty: v } to next
+                else:
+                    add h to next
+            else:
+                add h to next
+        set out to next
+    set now to run structural_type with st: now, fields: out
+    set t to got of now
+    if write of now and t is not cur:
+        set now to run with_type with st: now, at: at, t: t
+    finish with now with got: t
+
+# Whether the last field named `name` of a record written out is `[]`.
+flow empty_written written as list of values.field_value and name as text, gives yes/no:
+    set found to no
+    for each f in written:
+        if name of f is name:
+            set v to value of f
+            set found to no
+            when v is "list":
+                set found to count of items of v is 0
+            otherwise:
+                set found to no
+    finish with found
+
+# What the types around a `dyn` value say of it (`Refine::hole`); -1:
+# nothing yet.
+flow hole st as state and e as values.expr and at as integer and k0 as integer and k1 as integer and given as list of integer, gives state:
+    set dyn to dyn of st
+    when e is name:
+        set n to name of e
+        set found_t to -2
+        for each l in r_loops of st:
+            if name of l is n:
+                set found_t to ty of l
+        if found_t is not -2:
+            finish with st with got: found_t
+        if maybe_unset of st has at as text:
+            finish with st with got: dyn
+        if names_at of st has n:
+            finish with st with got: st.vars[n] otherwise -1
+        finish with st with got: dyn
+    when e is field:
+        if k0 is -1:
+            finish with st with got: -1
+        set b to item (k0 + 1) of types of st
+        if kind of b is "structural":
+            set nth to 0
+            for each fname in names of b:
+                set nth to nth + 1
+                if fname is name of e:
+                    finish with st with got: item nth of ids of b
+            finish with st with got: dyn
+        if kind of b is "record":
+            for each f in st.fields[k0 as text] otherwise an empty list:
+                if name of f is name of e:
+                    finish with st with got: ty of f
+            finish with st with got: dyn
+        finish with st with got: dyn
+    when e is call:
+        set callee to function of e
+        set first_or_last to no
+        when callee is name:
+            set first_or_last to name of callee is one of "first", "last"
+        otherwise:
+            set first_or_last to no
+        if count of arguments of e is 1 and first_or_last:
+            if k0 is -1:
+                finish with st with got: -1
+            set b to item (k0 + 1) of types of st
+            if kind of b is "list":
+                finish with st with got: inner of b
+            finish with st with got: dyn
+        finish with st with got: dyn
+    when e is index:
+        if k0 is -1:
+            finish with st with got: -1
+        set b to item (k0 + 1) of types of st
+        if kind of b is "list":
+            finish with st with got: inner of b
+        finish with st with got: dyn
+    when e is update:
+        if k0 is -1:
+            finish with st with got: -1
+        set b to item (k0 + 1) of types of st
+        if kind of b is "record":
+            finish with st with got: k0
+        if kind of b is not "structural":
+            finish with st with got: dyn
+        set out to run fields_named with st: st, t: k0
+        set nth to 0
+        for each f in fields of e:
+            set nth to nth + 1
+            set v to item nth of given
+            if v is -1:
+                finish with st with got: -1
+            set next to an empty list
+            set done to no
+            for each h in out:
+                if not done and name of h is name of f:
+                    set done to yes
+                    add named_type { name: name of h, ty: v } to next
+                else:
+                    add h to next
+            if not done:
+                add named_type { name: name of f, ty: v } to next
+            set out to next
+        finish with run structural_type with st: st, fields: out sorted by name
+    when e is binary:
+        if k0 is -1 or k1 is -1:
+            finish with st with got: -1
+        set left_kind to run kind_at with st: st, t: k0
+        set right_kind to run kind_at with st: st, t: k1
+        if (op of e is one of "+", "-", "*") and left_kind is "integer" and right_kind is "integer":
+            finish with run interned_of with st: st, kind: "integer", inner: 0
+        if op of e is "+" and left_kind is "text" and right_kind is "text":
+            finish with run interned_of with st: st, kind: "text", inner: 0
+        finish with st with got: dyn
+    otherwise:
+        finish with st with got: dyn
+
+
+# ----- the bytes (spec/tir-codec.md, "Flow types") -----
+
+# `out` and `n` (0 or more) after it, as LEB128.
+flow put out as bytes and n as integer, gives bytes:
+    set b to out
+    set v to n
+    repeat while v is at least 128:
+        add byte (v mod 128 + 128) to b
+        set v to v div 128
+    add byte v to b
+    finish with b
+
+# `out` and a text after it: how many bytes, then them.
+flow put_text out as bytes and t as text, gives bytes:
+    set b to t as bytes
+    set now to run put with out: out, n: count of b
+    add b to now
+    finish with now
+
+# `out` and a yes/no after it, as one byte.
+flow put_flag out as bytes and flag as yes/no, gives bytes:
+    set b to out
+    if flag:
+        add byte 1 to b
+    else:
+        add byte 0 to b
+    finish with b
+
+# The magic and the version, then the table of types as the typed program
+# starts with it (spec/tir-codec.md §4, version 6): the types, the fields
+# of the record types, the options of the choices with fields, and no
+# record type closed (closing is later in lowering).
+flow table_bytes st as state, gives bytes:
+    set out to run put_text with out: empty bytes, t: "prom flow types"
+    set out to run put with out: out, n: 1
+    set out to run put with out: out, n: 6
+    set out to run put with out: out, n: count of types of st
+    for each t in types of st:
+        set out to run type_bytes with out: out, t: t
+    set fields to fields of st
+    set ids to an empty list
+    for each k in keys of fields:
+        add k as integer otherwise 0 to ids
+    set out to run put with out: out, n: count of ids
+    for each id in ids sorted:
+        set out to run put with out: out, n: id
+        set out to run fields_bytes with out: out, fs: fields[id as text] otherwise an empty list
+    set variants to variants of st
+    set ids to an empty list
+    for each k in keys of variants:
+        add k as integer otherwise 0 to ids
+    set out to run put with out: out, n: count of ids
+    for each id in ids sorted:
+        set out to run put with out: out, n: id
+        set os to variants[id as text] otherwise an empty list
+        set out to run put with out: out, n: count of os
+        for each o in os:
+            set out to run put_text with out: out, t: name of o
+            set out to run fields_bytes with out: out, fs: fields of o
+    set out to run put with out: out, n: 0
+    finish with out
+
+flow fields_bytes out as bytes and fs as list of field_type, gives bytes:
+    set now to run put with out: out, n: count of fs
+    for each f in fs:
+        set now to run put_text with out: now, t: name of f
+        set now to run put with out: now, n: ty of f
+        set now to run put_flag with out: now, flag: optional of f
+    finish with now
+
+flow type_bytes out as bytes and t as ty, gives bytes:
+    set k to kind of t
+    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural" and "bytes"
+    set code to 0
+    set nth to 0
+    for each c in codes:
+        if c is k:
+            set code to nth
+        set nth to nth + 1
+    set now to run put with out: out, n: code
+    if k is one of "list", "table", "optional":
+        set now to run put with out: now, n: inner of t
+    if k is "record":
+        set now to run put with out: now, n: module of t
+        set now to run put with out: now, n: decl of t
+    if k is "choice":
+        set now to run put_flag with out: now, flag: module of t is not -1
+        if module of t is not -1:
+            set now to run put with out: now, n: module of t
+            set now to run put with out: now, n: decl of t
+        set now to run put with out: now, n: count of names of t
+        for each n in names of t:
+            set now to run put_text with out: now, t: n
+    if k is "structural":
+        set now to run put with out: now, n: count of names of t
+        set nth to 0
+        for each n in names of t:
+            set nth to nth + 1
+            set now to run put_text with out: now, t: n
+            set now to run put with out: now, n: item nth of ids of t
+    finish with now
+
+# The types of a flow: its module and declaration, whether W0280 was
+# reported in it, its inputs, what it gives, its variables, the type of
+# each value and `ask`, and definite assignment.
+flow flow_bytes out as bytes and st as state and m as integer and d as integer and unsound as yes/no, gives bytes:
+    set now to run put with out: out, n: m
+    set now to run put with out: now, n: d
+    set now to run put_flag with out: now, flag: unsound
+    set now to run put with out: now, n: count of in_names of st
+    set nth to 0
+    for each n in in_names of st:
+        set nth to nth + 1
+        set now to run put_text with out: now, t: n
+        set now to run put with out: now, n: item nth of in_types of st
+    set now to run put with out: now, n: got of st
+    set names to keys of vars of st
+    set now to run put with out: now, n: count of names
+    for each n in names:
+        set now to run put_text with out: now, t: n
+        set now to run put with out: now, n: st.vars[n] otherwise 0
+    set now to run put with out: now, n: count of names of st
+    for each n in names of st:
+        set now to run put_text with out: now, t: n
+    set now to run numbered with out: now, t: exprs of st, n: xi of st
+    set now to run numbered with out: now, t: asks of st, n: si of st
+    set now to run numbered_set with out: now, t: maybe_unset of st, n: xi of st
+    set now to run numbered_set with out: now, t: unset_targets of st, n: si of st
+    set runs to runs of st
+    set kept to keys of runs
+    set now to run put with out: now, n: count of kept
+    for each k in kept:
+        set now to run put_flag with out: now, flag: not (k starts with "s")
+        set now to run put with out: now, n: characters 2 to (length of k) of k as integer otherwise 0
+        set made to runs[k] otherwise an empty list
+        set now to run put with out: now, n: count of made
+        for each i in made:
+            set now to run put with out: now, n: i
+    finish with now
+
+# The numbers 0 to `n` - 1 that `t` has, each with its value, in order.
+flow numbered out as bytes and t as table of integer and n as integer, gives bytes:
+    set now to run put with out: out, n: count of t
+    for each i from 0 to n - 1:
+        set v to t[i as text]
+        if v is not missing:
+            set now to run put with out: now, n: i
+            set now to run put with out: now, n: v otherwise 0
+    finish with now
+
+# The numbers 0 to `n` - 1 that `t` has, in order.
+flow numbered_set out as bytes and t as table of yes/no and n as integer, gives bytes:
+    set now to run put with out: out, n: count of t
+    for each i from 0 to n - 1:
+        if t has i as text:
+            set now to run put with out: now, n: i
+    finish with now

@@ -65,7 +65,7 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 14] = [
+pub(crate) const PATHS: [&str; 15] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
@@ -73,6 +73,7 @@ pub(crate) const PATHS: [&str; 14] = [
     "estimate.prom",
     "fmt.prom",
     "lexer.prom",
+    "lower.prom",
     "lsp.prom",
     "offline.prom",
     "output.prom",
@@ -97,6 +98,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("estimate.prom", include_str!("../selfhost/estimate.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
+    ("lower.prom", include_str!("../selfhost/lower.prom")),
     ("lsp.prom", include_str!("../selfhost/lsp.prom")),
     ("offline.prom", include_str!("../selfhost/offline.prom")),
     ("output.prom", include_str!("../selfhost/output.prom")),
@@ -216,6 +218,9 @@ pub struct Selfhost {
     /// What `prom tokens` and `prom ast` print (`selfhost/dump.prom`):
     /// `None` in the programs of a seed made before it was written.
     pub dump: Option<usize>,
+    /// Lowering's types (`selfhost/lower.prom`, spec/typed.md §6.82):
+    /// `None` in the programs of a seed made before it was written.
+    pub lower: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -572,6 +577,7 @@ fn load_selfhost() -> Selfhost {
     let estimate = Some(at("/estimate"));
     let output = Some(at("/output"));
     let dump = Some(at("/dump"));
+    let lower = Some(at("/lower"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -595,6 +601,7 @@ fn load_selfhost() -> Selfhost {
         estimate,
         output,
         dump,
+        lower,
         names,
         problems,
     }
@@ -681,7 +688,7 @@ fn load_selfhost() -> Selfhost {
     // (`linking::PLAYGROUND_LEFT_OUT`).
     let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
     let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
-    let (output, dump) = (found("/output"), found("/dump"));
+    let (output, dump, lower) = (found("/output"), found("/dump"), found("/lower"));
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -693,6 +700,7 @@ fn load_selfhost() -> Selfhost {
         estimate,
         output,
         dump,
+        lower,
         names: Some(i.names),
         problems,
     }
@@ -2119,6 +2127,9 @@ fn prom_types(p: &Project) -> crate::types::Types {
     // No clock in WebAssembly without a host.
     #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let types = crate::prom_types::types_lowering(p, &typing);
+    #[cfg(target_arch = "wasm32")]
     let types = crate::prom_types::types(p, &typing);
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
@@ -2152,7 +2163,7 @@ fn types_again(p: &Project) -> crate::types::Types {
         .typing(true);
         s.check(p, &[], "")?;
         let typing = s.take_typing().ok_or("the prom checker gave no types")?;
-        crate::prom_types::types(p, &typing)
+        crate::prom_types::types_lowering(p, &typing)
     });
     match out {
         Ok(types) => types,
@@ -2194,7 +2205,7 @@ pub fn types_of_project(p: &Project) -> crate::types::Types {
         let mut s = Session::once().typing(true);
         s.check(p, &[], "")?;
         let typing = s.take_typing().ok_or("the prom checker gave no types")?;
-        crate::prom_types::types(p, &typing)
+        crate::prom_types::types_lowering(p, &typing)
     });
     match out {
         Ok(types) => types,
@@ -2267,6 +2278,21 @@ pub fn output_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, Strin
             true => run(),
             false => on_large_stack(run),
         }
+    }
+}
+
+/// Runs the flow `flow` of `selfhost/lower.prom` (lowering's types,
+/// spec/typed.md §6.82) once, keeping nothing: on this thread when it has
+/// a large stack, else on one of its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn lower_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .lower
+        .ok_or("the selfhost programs have no lower.prom")?;
+    let run = || Session::once().run(m, flow, inputs);
+    match on_large_stack_now() {
+        true => run(),
+        false => on_large_stack(run),
     }
 }
 
@@ -3008,6 +3034,7 @@ pub mod linking {
                 estimate: at("/estimate").ok(),
                 output: at("/output").ok(),
                 dump: at("/dump").ok(),
+                lower: at("/lower").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -3110,19 +3137,26 @@ pub mod linking {
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
-    /// answers, `--estimate` and what `prom tokens` and `prom ast` print,
-    /// which it never runs, and which none of its flows uses (its project
-    /// is checked without them when prom is built). So their declarations,
-    /// types and paths are not in its module either (spec/typed.md §6.68,
-    /// §6.69, §6.73); `Selfhost::fmt`, `Selfhost::lsp`, `Selfhost::estimate`
-    /// and `Selfhost::dump` are `None` there.
-    pub const PLAYGROUND_LEFT_OUT: &[&str] =
-        &["dump.prom", "estimate.prom", "fmt.prom", "lsp.prom"];
+    /// answers, `--estimate`, what `prom tokens` and `prom ast` print and
+    /// lowering's types (`PROM_LOWER`), which it never runs, and which none
+    /// of its flows uses (its project is checked without them when prom is
+    /// built). So their declarations, types and paths are not in its module
+    /// either (spec/typed.md §6.68, §6.69, §6.73, §6.82); `Selfhost::fmt`,
+    /// `Selfhost::lsp`, `Selfhost::estimate`, `Selfhost::dump` and
+    /// `Selfhost::lower` are `None` there.
+    pub const PLAYGROUND_LEFT_OUT: &[&str] = &[
+        "dump.prom",
+        "estimate.prom",
+        "fmt.prom",
+        "lower.prom",
+        "lsp.prom",
+    ];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
     /// lsp`'s answers, `--estimate`, what `prom check`, `prom tokens` and
-    /// `prom ast` print), not the front end: a native `prom` links the flows only they run in parts of
-    /// their own, read the first time one of their flows is needed, so that
+    /// `prom ast` print, lowering's types with `PROM_LOWER`), not the front
+    /// end: a native `prom` links the flows only they run in parts of their
+    /// own, read the first time one of their flows is needed, so that
     /// a command pays nothing at its start for a tool it does not run
     /// (spec/typed.md §6.70). `prom check` reads `output.prom`'s part each
     /// time, `run` and `test` only to show a project's errors (§6.71).
@@ -3130,6 +3164,7 @@ pub mod linking {
         "dump.prom",
         "estimate.prom",
         "fmt.prom",
+        "lower.prom",
         "lsp.prom",
         "output.prom",
     ];
@@ -3732,5 +3767,60 @@ mod tests {
         assert!(crate::prom_types::same_table(&built, &now));
         let d = crate::prom_types::differences(p, &built, &now);
         assert!(d.is_empty(), "{}", d.join("\n"));
+    }
+
+    /// Lowering's types worked out by `lower.prom` (spec/typed.md §6.82)
+    /// for the selfhost project, `lower.prom` included, are Rust's; a type
+    /// changed is found and said where it is; bytes cut short or changed
+    /// are refused, never read into a panic.
+    #[test]
+    fn lowering_s_types_from_prom_are_rusts() {
+        let typing = prebuilt_typing(prebuilt()).expect("the types built into prom");
+        let p = whole();
+        let rust = crate::prom_types::types(p, &typing).expect("types for the trees");
+        let bytes = crate::prom_types::prom_bytes(p, &typing).expect("lower.prom runs");
+        let mut prom = crate::prom_types::decode(p, &bytes).expect("lower.prom's bytes");
+        if let Err(d) = crate::prom_types::same_types(p, &rust, &prom) {
+            panic!("{d}");
+        }
+        // The first value typed `integer` typed `text` instead.
+        let int = prom.find(&crate::types::Type::Integer).expect("integer");
+        let text = prom.find(&crate::types::Type::Text).expect("text");
+        let (flow, e) = p
+            .modules
+            .iter()
+            .flat_map(|m| &m.ast.decls)
+            .filter_map(|d| match d {
+                crate::ast::Decl::Flow(f) => Some(f),
+                _ => None,
+            })
+            .find_map(|f| {
+                let mut found = None;
+                crate::runtime::tir::walk_stmts(&f.body, &mut |_| {}, &mut |e| {
+                    if found.is_none() && prom.expr(e) == Some(int) {
+                        found = Some(e);
+                    }
+                });
+                found.map(|e| (f.name.name.clone(), e))
+            })
+            .expect("a value typed integer");
+        prom.set_expr(e, text);
+        let d = crate::prom_types::same_types(p, &rust, &prom).expect_err("a difference");
+        assert!(d.contains(&format!("`{flow}`")), "{d}");
+        for cut in [0, 1, bytes.len() / 3, bytes.len() / 2, bytes.len() - 1] {
+            assert!(
+                crate::prom_types::decode(p, &bytes[..cut]).is_err(),
+                "{cut}"
+            );
+        }
+        let mut more = bytes.clone();
+        more.push(0);
+        assert!(crate::prom_types::decode(p, &more).is_err());
+        for at in (0..bytes.len()).step_by(bytes.len() / 97 + 1) {
+            let mut changed = bytes.clone();
+            changed[at] ^= 0x5a;
+            // Read or refused: never a panic.
+            let _ = crate::prom_types::decode(p, &changed);
+        }
     }
 }

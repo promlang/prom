@@ -687,3 +687,486 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
         lines.join("\n")
     )]
 }
+
+/// Where lowering takes its types from (`PROM_LOWER`, spec/typed.md
+/// §6.82): worked out in Rust from what the checker gives (`rust`, the
+/// default), by `selfhost/lower.prom` (`prom`), or both, stopping on the
+/// first difference (`compare`).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LowerMode {
+    Rust,
+    Prom,
+    Compare,
+}
+
+/// `PROM_LOWER`, read once; any other value than `rust`, `prom` and
+/// `compare` (or none) stops the process with exit code 2.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lower_mode() -> LowerMode {
+    static MODE: std::sync::OnceLock<LowerMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var_os("PROM_LOWER") {
+        None => LowerMode::Rust,
+        Some(v) => match v.to_str() {
+            Some("rust") | Some("") => LowerMode::Rust,
+            Some("prom") => LowerMode::Prom,
+            Some("compare") => LowerMode::Compare,
+            _ => {
+                eprintln!(
+                    "prom: PROM_LOWER is `{}`: it is `rust` (the default), `prom` or `compare`",
+                    v.to_string_lossy()
+                );
+                std::process::exit(2)
+            }
+        },
+    })
+}
+
+/// The [`Types`] of `p` whose prom checker gave `typing`, from where
+/// `PROM_LOWER` says ([`lower_mode`]). With `prom` and `compare`, a
+/// failure of `selfhost/lower.prom` or a difference stops the process,
+/// saying why: they are there to find one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, String> {
+    let mode = lower_mode();
+    if mode == LowerMode::Rust {
+        return types(p, typing);
+    }
+    let stop = |e: String| -> ! {
+        eprintln!(
+            "prom: PROM_LOWER={}: {e}",
+            if mode == LowerMode::Prom {
+                "prom"
+            } else {
+                "compare"
+            }
+        );
+        std::process::exit(101)
+    };
+    let stats = std::env::var_os("PROM_TYPED_STATS").is_some();
+    let started = std::time::Instant::now();
+    let from_prom = from_prom(p, typing).unwrap_or_else(|e| stop(e));
+    if stats {
+        eprintln!(
+            "typed: lowering's types worked out by lower.prom in {} us",
+            started.elapsed().as_micros()
+        );
+    }
+    if mode == LowerMode::Prom {
+        return Ok(from_prom);
+    }
+    let started = std::time::Instant::now();
+    let from_rust = types(p, typing)?;
+    if stats {
+        eprintln!(
+            "typed: lowering's types worked out in Rust in {} us",
+            started.elapsed().as_micros()
+        );
+    }
+    if let Err(d) = same_types(p, &from_rust, &from_prom) {
+        stop(format!(
+            "the types lowering takes differ between Rust (want) and lower.prom (got):\n{d}"
+        ));
+    }
+    Ok(from_rust)
+}
+
+/// The [`Types`] `selfhost/lower.prom` works out for `p` from `typing`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn from_prom(p: &Project, typing: &Value) -> Result<Types, String> {
+    decode(p, &prom_bytes(p, typing)?)
+}
+
+/// The bytes `selfhost/lower.prom` gives for `p` and `typing`
+/// (spec/tir-codec.md §9).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
+    let sources: Vec<Value> = p
+        .modules
+        .iter()
+        .map(|m| {
+            crate::selfhost::record(vec![
+                ("name", Value::text(m.rel.as_str())),
+                ("source", Value::text(p.sources.get(m.file).text())),
+            ])
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let out = crate::selfhost::lower_run(
+        "flow_types",
+        vec![
+            ("sources", Value::list(sources)),
+            ("typing", typing.clone()),
+        ],
+    )
+    .map_err(|e| format!("lower.prom failed: {e}"))?;
+    let Value::Bytes(b) = out else {
+        return Err("lower.prom gave what is not bytes".into());
+    };
+    if std::env::var_os("PROM_TYPED_STATS").is_some() {
+        eprintln!(
+            "typed: lower.prom ran in {} us and gave {} bytes",
+            started.elapsed().as_micros(),
+            b.as_slice().len()
+        );
+    }
+    Ok(b.as_slice().to_vec())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// What a walk of a flow meets, in order (`walk_stmts`): its lines and
+/// its values, each numbered by its place here.
+struct Numbered<'a> {
+    stmts: Vec<&'a Stmt>,
+    exprs: Vec<&'a Expr>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn numbered(f: &FlowDecl) -> Numbered<'_> {
+    let mut stmts = vec![];
+    let mut exprs = vec![];
+    crate::runtime::tir::walk_stmts(&f.body, &mut |s| stmts.push(s), &mut |e| exprs.push(e));
+    Numbered { stmts, exprs }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The magic of the bytes `selfhost/lower.prom` gives
+/// (spec/tir-codec.md §9).
+const FLOW_TYPES: &str = "prom flow types";
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The [`Types`] of `p` read from the bytes `selfhost/lower.prom` gives
+/// (spec/tir-codec.md §9); why not, when they are not such.
+pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
+    use crate::cache::bytes::Reader;
+    let mut r = Reader::new(bytes);
+    let cut = || "the flow types lower.prom gave are cut short or damaged".to_string();
+    if r.str() != Some(FLOW_TYPES) {
+        return Err("lower.prom gave bytes that are not flow types".into());
+    }
+    if r.uint() != Some(1) {
+        return Err("lower.prom gave flow types of another version".into());
+    }
+    // A number that is not a count (a module, a declaration, a node).
+    let num = |r: &mut Reader| r.uint().and_then(|n| usize::try_from(n).ok());
+    let (mut types, closed) = crate::runtime::tir::keep::read_types(&mut r).ok_or_else(cut)?;
+    if closed.iter().any(|c| *c) {
+        return Err("lower.prom closed a record type".into());
+    }
+    if !crate::runtime::tir::keep::types_declared(p, &types) {
+        return Err("lower.prom gave types that are not the project's declarations".into());
+    }
+    let n = types.len();
+    let id = |r: &mut Reader, made: usize| -> Result<TypeId, String> {
+        let t = r.u32().ok_or_else(cut)?;
+        match (t as usize) < made {
+            true => Ok(TypeId(t)),
+            false => Err(cut()),
+        }
+    };
+    let flows: Vec<(usize, usize, &FlowDecl)> = p
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(m, module)| {
+            module
+                .ast
+                .decls
+                .iter()
+                .enumerate()
+                .filter_map(move |(d, decl)| match decl {
+                    Decl::Flow(f) => Some((m, d, f)),
+                    _ => None,
+                })
+        })
+        .collect();
+    if r.len().ok_or_else(cut)? != flows.len() {
+        return Err("lower.prom typed another number of flows than the project has".into());
+    }
+    for (m, d, f) in flows {
+        if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
+            return Err(format!(
+                "lower.prom gave the types of another flow than `{}`",
+                f.name.name
+            ));
+        }
+        let at = numbered(f);
+        let unsound = r.bool().ok_or_else(cut)?;
+        let mut inputs = vec![];
+        for _ in 0..r.len().ok_or_else(cut)? {
+            let name = r.string().ok_or_else(cut)?;
+            inputs.push((name, id(&mut r, n)?));
+        }
+        let gives = id(&mut r, n)?;
+        let mut vars = std::collections::BTreeMap::new();
+        for _ in 0..r.len().ok_or_else(cut)? {
+            let name = r.string().ok_or_else(cut)?;
+            vars.insert(name, id(&mut r, n)?);
+        }
+        let made = (0..r.len().ok_or_else(cut)?)
+            .map(|_| r.string().ok_or_else(cut))
+            .collect::<Result<Vec<_>, _>>()?;
+        let node = |r: &mut Reader, of: usize| -> Result<usize, String> {
+            let i = num(r).ok_or_else(cut)?;
+            match i < of {
+                true => Ok(i),
+                false => Err(format!(
+                    "lower.prom named a node flow `{}` does not have",
+                    f.name.name
+                )),
+            }
+        };
+        for _ in 0..r.len().ok_or_else(cut)? {
+            let e = at.exprs[node(&mut r, at.exprs.len())?];
+            types.set_expr(e, id(&mut r, n)?);
+        }
+        for _ in 0..r.len().ok_or_else(cut)? {
+            let Stmt::Ask(a) = at.stmts[node(&mut r, at.stmts.len())?] else {
+                return Err("lower.prom gave the answer of a line that is no `ask`".into());
+            };
+            types.set_ask(a, id(&mut r, n)?);
+        }
+        let maybe_unset = (0..r.len().ok_or_else(cut)?)
+            .map(|_| node(&mut r, at.exprs.len()).map(|i| at.exprs[i]))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unset_targets = (0..r.len().ok_or_else(cut)?)
+            .map(|_| node(&mut r, at.stmts.len()).map(|i| at.stmts[i]))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut runs = vec![];
+        for _ in 0..r.len().ok_or_else(cut)? {
+            let run = match r.bool().ok_or_else(cut)? {
+                false => match at.stmts[node(&mut r, at.stmts.len())?] {
+                    Stmt::HandOver { run, .. } => run,
+                    _ => return Err("lower.prom gave a `hand over to` that is none".into()),
+                },
+                true => match &at.exprs[node(&mut r, at.exprs.len())?].kind {
+                    ExprKind::Run(run) => run,
+                    _ => return Err("lower.prom gave a `run` that is none".into()),
+                },
+            };
+            let set = (0..r.len().ok_or_else(cut)?)
+                .map(|_| num(&mut r).ok_or_else(cut))
+                .collect::<Result<Vec<_>, _>>()?;
+            runs.push((run, set));
+        }
+        let ft = crate::types::FlowTypes::from_parts(
+            vars,
+            inputs,
+            Some(gives),
+            made,
+            runs,
+            unset_targets,
+            maybe_unset,
+        )
+        .ok_or_else(cut)?;
+        types.set_flow(f, ft);
+        if unsound {
+            types.set_unsound(f);
+        }
+    }
+    if !r.at_end() {
+        return Err(cut());
+    }
+    Ok(types)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Why `b` (from `selfhost/lower.prom`) is not `a` (from Rust), for the
+/// project `p`: the first difference, said so it can be found.
+pub(crate) fn same_types(p: &Project, a: &Types, b: &Types) -> Result<(), String> {
+    if a.len() != b.len() {
+        let first = (0..a.len().min(b.len()))
+            .find(|&i| a.get(TypeId(i as u32)) != b.get(TypeId(i as u32)))
+            .unwrap_or(a.len().min(b.len()));
+        return Err(format!(
+            "  the tables of types: {} types in Rust, {} in lower.prom; the first that differs is number {first}: {:?} and {:?}",
+            a.len(),
+            b.len(),
+            (first < a.len()).then(|| a.get(TypeId(first as u32))),
+            (first < b.len()).then(|| b.get(TypeId(first as u32))),
+        ));
+    }
+    for i in 0..a.len() {
+        let t = TypeId(i as u32);
+        if a.get(t) != b.get(t) {
+            return Err(format!(
+                "  type number {i}: {:?} in Rust, {:?} in lower.prom",
+                a.get(t),
+                b.get(t)
+            ));
+        }
+    }
+    if a.all_fields() != b.all_fields() {
+        let (x, y) = (a.all_fields(), b.all_fields());
+        let at = x
+            .iter()
+            .zip(&y)
+            .position(|(f, g)| f != g)
+            .unwrap_or(x.len().min(y.len()));
+        return Err(format!(
+            "  the fields of the record types: in Rust {:?}, in lower.prom {:?}",
+            x.get(at),
+            y.get(at)
+        ));
+    }
+    if a.all_variants() != b.all_variants() {
+        let (x, y) = (a.all_variants(), b.all_variants());
+        let at = x
+            .iter()
+            .zip(&y)
+            .position(|(f, g)| f != g)
+            .unwrap_or(x.len().min(y.len()));
+        return Err(format!(
+            "  the options of the choices with fields: in Rust {:?}, in lower.prom {:?}",
+            x.get(at),
+            y.get(at)
+        ));
+    }
+    let show = |t: &Types, id: Option<TypeId>| match id {
+        Some(id) => t.show(id, p),
+        None => "none".to_string(),
+    };
+    for module in &p.modules {
+        let source = p.sources.get(module.file);
+        let place = |at: u32| {
+            let (l, c) = source.line_col(at as usize);
+            format!("{}:{l}:{c}", module.rel)
+        };
+        for d in &module.ast.decls {
+            let Decl::Flow(f) = d else { continue };
+            let at = numbered(f);
+            for (i, e) in at.exprs.iter().enumerate() {
+                if a.expr(e) != b.expr(e) {
+                    let text = &source.text()[e.span.start as usize..e.span.end as usize];
+                    let text: String = text.chars().take(40).collect();
+                    return Err(format!(
+                        "  flow `{}`, value number {i} at {} `{}`: {} in Rust, {} in lower.prom",
+                        f.name.name,
+                        place(e.span.start),
+                        text.replace('\n', " "),
+                        show(a, a.expr(e)),
+                        show(b, b.expr(e)),
+                    ));
+                }
+            }
+            for s in &at.stmts {
+                if let Stmt::Ask(q) = s
+                    && a.ask(q) != b.ask(q)
+                {
+                    return Err(format!(
+                        "  flow `{}`, the answer of `ask {}` at {}: {} in Rust, {} in lower.prom",
+                        f.name.name,
+                        q.name.name,
+                        place(q.name.span.start),
+                        show(a, a.ask(q)),
+                        show(b, b.ask(q)),
+                    ));
+                }
+            }
+            if a.is_unsound(f) != b.is_unsound(f) {
+                return Err(format!(
+                    "  flow `{}`: W0280 {} in Rust, {} in lower.prom",
+                    f.name.name,
+                    a.is_unsound(f),
+                    b.is_unsound(f)
+                ));
+            }
+            let (x, y) = (a.flow(f), b.flow(f));
+            if x == y {
+                continue;
+            }
+            let (Some(x), Some(y)) = (x, y) else {
+                return Err(format!(
+                    "  flow `{}`: its variables are worked out in {} only",
+                    f.name.name,
+                    if x.is_some() { "Rust" } else { "lower.prom" }
+                ));
+            };
+            let name = &f.name.name;
+            let shown = |t: &Types, v: &[(String, TypeId)]| -> String {
+                v.iter()
+                    .map(|(n, id)| format!("{n}: {}", t.show(*id, p)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if x.inputs != y.inputs {
+                return Err(format!(
+                    "  flow `{name}`: its inputs are {} in Rust, {} in lower.prom",
+                    shown(a, &x.inputs),
+                    shown(b, &y.inputs)
+                ));
+            }
+            if x.gives != y.gives {
+                return Err(format!(
+                    "  flow `{name}`: it gives {} in Rust, {} in lower.prom",
+                    show(a, x.gives),
+                    show(b, y.gives)
+                ));
+            }
+            if x.vars != y.vars {
+                let (vx, vy): (Vec<_>, Vec<_>) = (
+                    x.vars.iter().map(|(n, t)| (n.clone(), *t)).collect(),
+                    y.vars.iter().map(|(n, t)| (n.clone(), *t)).collect(),
+                );
+                let at = vx.iter().zip(&vy).position(|(u, v)| u != v).unwrap_or(0);
+                return Err(format!(
+                    "  flow `{name}`: its variables differ, first at {}: {} in Rust, {} in lower.prom",
+                    at,
+                    vx.get(at)
+                        .map_or("none".into(), |(n, t)| format!("{n}: {}", a.show(*t, p))),
+                    vy.get(at)
+                        .map_or("none".into(), |(n, t)| format!("{n}: {}", b.show(*t, p))),
+                ));
+            }
+            if x.made_names() != y.made_names() {
+                return Err(format!(
+                    "  flow `{name}`: its variables are numbered {:?} in Rust, {:?} in lower.prom",
+                    x.made_names(),
+                    y.made_names()
+                ));
+            }
+            for (i, e) in at.exprs.iter().enumerate() {
+                if x.maybe_unset(e) != y.maybe_unset(e) {
+                    return Err(format!(
+                        "  flow `{name}`, value number {i} at {}: may find its variable without a value: {} in Rust, {} in lower.prom",
+                        place(e.span.start),
+                        x.maybe_unset(e),
+                        y.maybe_unset(e)
+                    ));
+                }
+                if let ExprKind::Run(run) = &e.kind
+                    && x.set_at(run) != y.set_at(run)
+                {
+                    return Err(format!(
+                        "  flow `{name}`, the `run` at {}: the variables surely set there are {:?} in Rust, {:?} in lower.prom",
+                        place(e.span.start),
+                        x.set_at(run),
+                        y.set_at(run)
+                    ));
+                }
+            }
+            for (i, s) in at.stmts.iter().enumerate() {
+                if x.target_maybe_unset(s) != y.target_maybe_unset(s) {
+                    return Err(format!(
+                        "  flow `{name}`, line number {i}: its list or table may have no value: {} in Rust, {} in lower.prom",
+                        x.target_maybe_unset(s),
+                        y.target_maybe_unset(s)
+                    ));
+                }
+                if let Stmt::HandOver { run, .. } = s
+                    && x.set_at(run) != y.set_at(run)
+                {
+                    return Err(format!(
+                        "  flow `{name}`, `hand over to` (line number {i}): the variables surely set there are {:?} in Rust, {:?} in lower.prom",
+                        x.set_at(run),
+                        y.set_at(run)
+                    ));
+                }
+            }
+            return Err(format!(
+                "  flow `{name}`: its types differ (how is not shown)"
+            ));
+        }
+    }
+    Ok(())
+}

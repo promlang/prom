@@ -597,6 +597,63 @@ fn lowering_takes_the_prom_checkers_types() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lowering's types worked out by `selfhost/lower.prom` (`PROM_LOWER`,
+/// spec/typed.md §6.82): with `prom` and `compare`, on both engines, `run`,
+/// `test` and `build` of the examples print what they print by default,
+/// `compare` finds no difference, and lower.prom did run; a value that is
+/// not a mode is refused.
+#[test]
+fn lowering_s_types_worked_out_in_prom_are_rusts() {
+    for (name, file) in [("shop", "shop.prom"), ("support", "support.prom")] {
+        let dir = example(name);
+        let cases: Vec<Vec<&str>> =
+            vec![vec!["test", "--offline"], vec!["build", file, "-o", "made"]];
+        for engine in ["native", "vm"] {
+            for case in &cases {
+                let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+                let (want, want_out, want_err) = prom_env(&dir, case, &[("PROM_ENGINE", engine)]);
+                for mode in ["prom", "compare"] {
+                    let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+                    let env = [
+                        ("PROM_ENGINE", engine),
+                        ("PROM_LOWER", mode),
+                        ("PROM_TYPED_STATS", "1"),
+                    ];
+                    let (got, got_out, got_err) = prom_env(&dir, case, &env);
+                    let what = format!("{case:?} in {name} on {engine}, PROM_LOWER={mode}");
+                    assert!(
+                        got_err.contains("worked out by lower.prom"),
+                        "{what}: {got_err}"
+                    );
+                    assert_eq!(want_out, got_out, "stdout of {what}");
+                    let kept: String = got_err
+                        .lines()
+                        .filter(|l| !l.starts_with("typed"))
+                        .map(|l| format!("{l}\n"))
+                        .collect();
+                    let want_kept: String = want_err
+                        .lines()
+                        .filter(|l| !l.starts_with("typed"))
+                        .map(|l| format!("{l}\n"))
+                        .collect();
+                    assert_eq!(want_kept, kept, "stderr of {what}");
+                    assert_eq!(want.status.code(), got.status.code(), "{what}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let dir = example("shop");
+    let (out, _, err) = prom_env(
+        &dir,
+        &["test", "--offline", "--no-cache"],
+        &[("PROM_LOWER", "python")],
+    );
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("PROM_LOWER is `python`"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every file under `dir`, at any depth.
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
