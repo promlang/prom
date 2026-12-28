@@ -14073,6 +14073,146 @@ checking a kept program against the declarations
 (`prom run`, `prom test`, `prom replay`, `prom serve`, `prom build`). They
 move to lowered declarations (`Decls`) instead of the `File` tree.
 
+### 6.78. Run time reads declarations, not the syntax tree (PROM-164)
+
+The fourth step of PROM-156 (removing the Rust syntax tree,
+`src/ast.rs`): once a project is lowered, nothing outside lowering reads
+the tree. (§6.77 is PROM-163's.)
+
+**What read the tree after lowering.** §6.76 listed them: finding a flow
+and its inputs to run (`Runtime::flow`, `Runtime::run` taking the flow's
+`FlowDecl`, which the typed engine found again among the module's
+declarations by its address), the `use` lines and the record and choice
+declarations a type names (`Runtime::module`, `Runtime::type_decl`) and
+the shapes made of them (`Runtime::schema`, `typed::schema_of`, the
+shapes of the inputs a run is given and of a run's dynamic program),
+deciding how each flow runs (`tvm::modes_of`: two inputs of one name),
+checking a kept program against the declarations
+(`keep::types_declared`, `keep::flows_of_project`), the tests (`prom
+test`, `testing::plan`: the flow, the inputs and the pretended answers,
+the questions each flow asks, the expected steps, stop and result), and
+the commands that pick a flow or a test (`prom run`, `prom test
+--estimate`, `prom replay` and `--to-test`, `prom serve`, `prom build`,
+the browser playground's list of flows and tests).
+
+**The declarations (`src/decls.rs`).** Each module has a `ModuleDecls`:
+one `Decl` for each declaration of its file, in the same order, so a
+declaration is still known by its module and its place (`decl`), as the
+checker's types and the TIR know it:
+
+- `Flow(FlowSig)`: its place, its name, its inputs (each a name and the
+  type written, or the type of its name when none is), what it gives
+  (and whether optional), and the names of the questions it asks, in the
+  order they are written;
+- `Record(RecordShape)` and `Choice(ChoiceShape)`: the name, the fields
+  (name, type, optional, description) and the options (label,
+  description, fields);
+- `Use(UseLink)`: the module's path and the name it is known by;
+  `Knowledge(KnowledgeLink)`: the name and the file;
+- `Test(TestCase)`: the name, the flow, the inputs, the `pretend` lines
+  (the question as dotted parts, the values) and what it expects (the
+  steps as dotted parts, the stop, the result), each value a `Lit`, the
+  value as written (a number, a text, `yes`/`no`, `missing`, a bare
+  name, `-x`, a list, a record with the type written, a dotted name, or
+  anything else, which a test cannot use: it fails with today's message
+  when the test runs).
+
+A type is a `TypeName`, the `TypeRef` without the places it was written
+at (`Named` dotted parts, `YesNo`, `List`, `OneOf`, `Table`). Lowering
+makes a module's declarations from its tree (`tir::lower_decls`) the
+first time something reads them (`Module::decls`), and keeps them with
+the tree: a tree replaced (the front end's, read back after a check)
+has its declarations made again. The shapes of the record types and
+choices the project keeps (`Shapes`) are found by module and place
+instead of by the address of the declaration, and are forgotten with the
+checker's types when the trees are replaced (`Shapes::clear_types`).
+
+**Who reads them.** `Runtime::flow` and `Runtime::flows` give `FlowSig`s;
+`Runtime::run` takes one and runs its place (`typed_run_at`), with no
+search; `module`, `type_decl`, `variant_kind`, `schema`,
+`shared_schema`, `input_schema`, `document_path` and `typed::schema_of`
+read them, so the shapes of answers, of inputs and of a kept or linked
+program are made from them; `tvm::modes_of`, `input_shapes`,
+`typed_record`, `keep::types_declared` and `keep::flows_of_project` too;
+`testing` runs the tests from `TestCase`s (`literal_in` reads a `Lit`;
+`resolve_step` finds a question in the flows' `asks`); and `prom run`,
+`prom test --estimate`, `prom replay` and `--to-test`, `prom serve`,
+`prom build`'s choice of flow, the selfhost programs' `decl_of` and
+`roots_in`, and the playground's list of flows and tests. Two helpers
+only lowering calls moved into it: whether quoted text is an answer
+(`L::quoted_answer`, read from the checker's types, found by the tree)
+and `PROM_TYPES_DUMP` (`Runtime::types_dump`). The operators (`BinOp`,
+`UnOp`), which the TIR keeps, moved out of the tree (`src/ops.rs`).
+
+**What still reads the tree** (none of it after lowering, but one):
+
+- lowering itself (`tir::lower`, `lower_decls`, `Bridge::new`, whether a
+  flow's types may not hold, `is_unsound`), with the checker's types,
+  which are found by the tree's addresses (`types.rs`,
+  `prom_types.rs`): until lowering is written in prom (step 7);
+- the executables `prom build` makes carry each module's tree
+  (`ast_codec`) and lower their flows from it when they start: the one
+  use after lowering, until they carry the lowered program (the lowered
+  TIR's codec, step 6);
+- the selfhost programs linked into prom carry each file's declarations
+  as a tree without the flows' bodies (`linking::declarations`): decoded
+  only to lower the module's `ModuleDecls`, until those go into the
+  image with the lowered TIR (step 6); the project with every tree, for
+  a flow that leaves the typed engines, until step 7;
+- the front end's tooling that pairs the checker's types with places in
+  the source: `prom fmt`'s lists (`fmt::list_places`), until the
+  checker's types come with lowering in prom (step 7);
+- the tree's codec and reader (`ast_codec`, `ast_read`), the parse
+  cache, `prom ast`'s tests: deleted with the tree (step 9).
+
+**Same output.** Main (067c360) and this change, compared byte for byte
+(times, dates and ports masked) on every `.prom` file of the repository
+and of the tags v0.9.0, v0.12.0 and v0.15.0, on `native` and `vm`, each
+also with `PROM_EVERY_FLOW_DYN=1`: the commands of §6.76 (`check`, `test
+--offline` of each file and folder, `test` with a provider that answers
+what the tests do not pretend, `test --estimate`, and for every test a
+`run` of its flow with its inputs and its pretended answers, the trace
+file it saves, `prom trace` and `prom replay` of it, and `run
+--estimate`), and besides: `prom replay --to-test` of every trace, `run`
+of each file without a flow or inputs, with a flow that is not there and
+with a text, and `prom serve` of each file with tests (the list of
+flows, a call of each test's flow with its inputs, a flow that is not
+there, a call without inputs): 26,820 commands over 598 files in 139
+folders and 1,115 tests, 2,672 traces among them; none differs (in a
+second run, one trace of a slow run printed `1.1 s` where the masks
+expect milliseconds, and was otherwise the same). `prom build` of nine programs
+(the six examples with one flow and three bench programs), each prom with the
+runtime library of its own source, and the executables run with each
+test's inputs and pretended answers, on their machine code and with
+`PROM_ENGINE=vm`, the trace each saves, and `--help`: the same, but for
+what `prom build` prints of the executable's size, rounded to 0.1 MB,
+which moves for three of them (11.1 → 11.2 MB): the runtime library
+grew by the code below.
+
+**Speed and size.** Main (067c360) and this change alternated at random,
+20 runs each after 3 not counted (p10 of wall time, ms), `native` /
+`vm`: `--version` 3.97 → 3.70 / 3.93 → 3.83, `check selfhost` 32.24 →
+32.17 / 32.24 → 32.31, `check examples/shop` 4.57 → 4.71 / 4.96 → 4.78,
+`test examples --offline` 5.98 → 5.94 / 5.83 → 6.16, `test
+examples/shop/shop.prom --offline` 4.76 → 5.14 / 5.32 → 5.10, `run
+bench/programs/fib.prom` (n = 20) 5.36 → 5.50 / 5.68 → 5.59, `run
+bench/programs/records.prom` (n = 2,000) 8.32 → 8.33 / 29.62 → 29.79,
+a test of 2,000 pretended record answers with a document 36.24 → 36.76
+/ 36.40 → 36.71; measured again on `native`, 40 runs each, the last two
+tests are 5.39 → 5.72 (fastest run 4.96 → 4.93) and 37.12 → 37.10: within
+the noise. The declarations are lowered once per module, when first read,
+in microseconds for these projects. `prom` for aarch64-apple-darwin,
+stripped: 10,822,008 → 10,838,632 bytes (+16,624: lowering the
+declarations, the `Lit` values of tests, and their types);
+`libprom_rt.a` 19,261,728 → 19,303,336, an executable `prom build` makes
++30,592. The browser playground's module (`wasm-opt -Oz`, as
+`playground/build.sh` makes it): 2,273,444 → 2,278,858 bytes, gzip -9
+900,836 → 903,086, brotli -q 11 691,401 → 693,165 (+1,764).
+
+**Next** (PROM-156, step 5 is built, §6.73): step 6, the lowered TIR's
+codec, so that `prom build`'s executables and the selfhost image carry
+the lowered program and the declarations instead of trees.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
