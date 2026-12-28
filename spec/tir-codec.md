@@ -114,8 +114,8 @@ sum = h xor (h >> 32)
 
 A reader checks the magic, the version and the checksum before anything
 else, so bytes that were cut or changed anywhere are refused at once, and a
-part read later (the dynamic flows are read only when one first runs) is
-known to be whole. The body must be used to its last byte.
+part read later (the dynamic flows are read only when one first runs, §6.2)
+was damaged by chance only if the checksum missed it. The body must be used to its last byte.
 
 ## 4. The type table
 
@@ -150,8 +150,9 @@ field: str name, u32 type, bool optional
 | 11 | a choice | `opt (uint module, uint place)` where it is declared (none for `one of a, b` written in place), `list str` its options |
 | 12 | a structural record | `list (str name, u32 type)` |
 
-Refused (`Types::from_table`): a type there twice, a type that names a type
-not in the table, fields or options of a type not in the table or naming
+Refused (`Types::from_table`): a type there twice, a list, table, optional
+or structural record that names a type not before it in the table (a writer
+puts the types a type names first, as interning does), fields or options of a type not in the table or naming
 one. A table read back is checked against the project's declarations before
 it is used (`keep::types_declared`): every record type and declared choice
 is that kind of declaration at that place, and every record type has its
@@ -268,6 +269,16 @@ of these, the flows it runs found in turn as lowering finds them, then their
 constants pruned, their exactness worked out, their ownership made explicit
 and verified, as if they had just been lowered (`Runtime::tir_dynamic_from`).
 
+This part is read only then, so the checks of §6.1 cannot refuse it when
+the program starts. What reads it refuses, at that run, bytes that are not
+such flows (only bytes made to pass the checksum can be): each flow's TIR
+must be whole (§7), there once and not owned, each flow found must be
+there, each is verified before anything else reads it and again once its
+ownership is explicit, and its inputs' shapes are checked as in §6.1. The
+run then stops with the error ``the program in this executable cannot be
+read: <why>; build it again with `prom build` ``, which an executable prints
+as `error: ...` and exits with 1, as it does for any error of a run.
+
 ## 7. The TIR of a flow
 
 The fields of `tir::Tir`, in this order (every register, block, constant,
@@ -301,8 +312,9 @@ list ask           its questions (version 6)
 bool    whether its ownership is explicit (version 6)
 ```
 
-The reader uses every byte of a flow's TIR, and refuses a register's type
-that is not in the table.
+The reader uses every byte of a flow's TIR, and refuses a type that is not
+in the table: a register's, what the flow gives, its bridge's inputs and
+result, `dyn`, and each call's inputs and result.
 
 ### 7.1 Registers
 
@@ -498,7 +510,8 @@ from the lowered program and no tree (a module of the files with no
 declarations there, or declarations for a file that is not a module of the
 project, refuses it), then reads and checks the typed program (§6.1). Any
 refusal prints `<name>: the program in this executable cannot be read: <why>`
-and exits with 1. The machine code compiled ahead of time is found by each
+and exits with 1; the flows lowered with every value `dyn` are refused when
+a run first needs them (§6.2). The machine code compiled ahead of time is found by each
 flow's fingerprint, as before (typed.md §6.2.1).
 
 **The selfhost image** (`selfhost.image`, typed.md §6.50, format 7) holds,

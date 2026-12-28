@@ -14414,7 +14414,11 @@ ownership and verified, as if just lowered (`tir_dynamic_each`): the same
 program as `prom run` makes, and the same native code is found by each
 flow's fingerprint. Bytes that are not such a program print
 `<name>: the program in this executable cannot be read: <why>` and exit
-with 1.
+with 1. The flows lowered `dyn` are read lazily, so they are refused
+when a run first needs them: read, each verified before the passes after
+it read it and again once its ownership is explicit, any failure stops
+that run with ``error: the program in this executable cannot be read:
+<why>; build it again with `prom build` `` and exit code 1, never a panic.
 
 **Refusing what is not one.** Every count is checked against the bytes
 left before anything is made of it, every tag and flag against those
@@ -14431,7 +14435,17 @@ bytes when written again, and the same results and questions on every
 run, `dyn` or not; then changes the bytes at random (a bit, a run of
 bytes, cut, a byte put in or taken out), whole and each part behind a
 checksum that matches, 1,200 times over, and reads made-up bytes of
-every length up to 300: refused, never a panic.
+every length up to 300: refused, never a panic. It also writes, behind a
+checksum that matches, flows lowered `dyn` that are bytes of nothing,
+none, one not sound and one missing: the program starts, and a run with
+every value `dyn` stops with the error above; and 400 random changes of
+that part, each made into the program a run takes: the program or the
+error, never a panic. (A flow changed so may loop for ever, as a program
+written so can; it is not run.) Reading a type table refuses a list,
+table, optional or structural record that names a type not before it (a
+table that holds itself would have no layout), and a flow's TIR that names
+a type not in the table anywhere (what it gives, its bridge, `dyn`, its
+calls), as the verifier assumes.
 
 **The selfhost image (format 7)** holds each selfhost file's declarations
 as `decls::codec` bytes where it held a tree of them (§6.78): decoded the

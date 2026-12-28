@@ -1444,7 +1444,7 @@ impl Verifier<'_> {
                 ));
             }
             let size = self.layouts.get(r.ty).size as u32;
-            if r.at % 8 != 0 || r.at + size > t.frame {
+            if r.at % 8 != 0 || r.at.checked_add(size).is_none_or(|end| end > t.frame) {
                 return Err(format!(
                     "register {k} is at {} of a frame of {}",
                     r.at, t.frame
@@ -1512,7 +1512,11 @@ impl Verifier<'_> {
     }
 
     fn show(&self, t: TypeId) -> String {
-        format!("{:?}", self.types.get(t))
+        // A type not in the table (read from bytes) is named, not looked up.
+        match (t.0 as usize) < self.types.len() {
+            true => format!("{:?}", self.types.get(t)),
+            false => format!("type {} (not in the table)", t.0),
+        }
     }
 
     /// That register `r` has type `want`.
@@ -2652,18 +2656,29 @@ impl<'p> Runtime<'p, '_> {
     /// (spec/typed.md §6.74). No flow is put in place where it runs: each
     /// call checks the values given as the flow it runs starts
     /// (`DynOp::Input`).
+    ///
+    /// Why not, for a project that carries its lowered program, when what
+    /// it carries is not such flows ([`Runtime::tir_dynamic_each`]); for
+    /// one lowered here, a flow that is not sound is a bug, and panics.
     pub(crate) fn tir_dynamic_from(
         &self,
         layouts: &Layouts,
         roots: &[(usize, usize)],
-    ) -> (Vec<Tir>, Signatures) {
-        let mut tirs = self.tir_dynamic_each(layouts, roots);
+    ) -> Result<(Vec<Tir>, Signatures), String> {
+        let mut tirs = self.tir_dynamic_each(layouts, roots)?;
         for t in &mut tirs {
             own::drop_unread_consts(t);
             exact::exact(t);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.carried_dynamic().is_some() {
+            let sigs = own::own_all(&mut tirs, layouts);
+            Runtime::verify_owned(&tirs, &sigs, self.checked_types(), layouts, None)
+                .map_err(|_| "its flows lowered with every value `dyn` are not sound")?;
+            return Ok((tirs, sigs));
+        }
         let sigs = self.tir_own_all(&mut tirs, layouts);
-        (tirs, sigs)
+        Ok((tirs, sigs))
     }
 
     /// The flows `roots` and every flow they run, in turn, each lowered on
@@ -2672,15 +2687,20 @@ impl<'p> Runtime<'p, '_> {
     /// that reads the tree. A project that carries its lowered program
     /// (an executable made by `prom build`, spec/typed.md §6.79) has each
     /// flow so lowered when it was built: they are taken from there, in
-    /// the same order.
-    pub(crate) fn tir_dynamic_each(&self, layouts: &Layouts, roots: &[(usize, usize)]) -> Vec<Tir> {
+    /// the same order, each verified as lowering verifies the flows it
+    /// makes: why not, when they are not there or not sound.
+    pub(crate) fn tir_dynamic_each(
+        &self,
+        layouts: &Layouts,
+        roots: &[(usize, usize)],
+    ) -> Result<Vec<Tir>, String> {
         let mut seen: std::collections::HashSet<(usize, usize)> = roots.iter().copied().collect();
         let mut next = roots.to_vec();
         let mut tirs = vec![];
         let (p, ai) = (self.p, self.ai);
         let shared = SharedLayouts(layouts);
         #[cfg(not(target_arch = "wasm32"))]
-        let carried = self.carried_dynamic();
+        let carried = self.carried_dynamic().transpose()?;
         #[cfg(target_arch = "wasm32")]
         let carried: Option<&std::collections::HashMap<(usize, usize), Tir>> = None;
         // The flows found in turn, each lowered on its own (on threads, as
@@ -2689,10 +2709,21 @@ impl<'p> Runtime<'p, '_> {
             let mut made: Vec<Option<Tir>> = next.iter().map(|_| None).collect();
             match carried {
                 Some(c) => {
+                    let types = self.checked_types();
                     for (out, at) in made.iter_mut().zip(&next) {
-                        *out = Some(c.get(at).cloned().unwrap_or_else(|| {
-                            panic!("flow {at:?}, lowered with every value `dyn`, is carried")
-                        }));
+                        let t = c
+                            .get(at)
+                            .ok_or("a flow lowered with every value `dyn` is not there")?;
+                        // Verified before the passes after it read it.
+                        let v = Verifier {
+                            tir: t,
+                            types,
+                            layouts,
+                        };
+                        v.verify().map_err(
+                            |_| "its flows lowered with every value `dyn` are not sound",
+                        )?;
+                        *out = Some(t.clone());
                     }
                 }
                 None => par_each(&mut made, |k, out| {
@@ -2711,7 +2742,7 @@ impl<'p> Runtime<'p, '_> {
                 tirs.push(t);
             }
         }
-        tirs
+        Ok(tirs)
     }
 
     /// Each flow of the project lowered on its own ([`Runtime::tir_lowered`]).

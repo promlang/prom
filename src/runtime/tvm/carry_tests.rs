@@ -434,3 +434,101 @@ impl Ai for NoAi {
         Err(Halt::Error("no questions".into()))
     }
 }
+
+/// Runs flow `name` of `p` (its first module) with `inputs` on the typed
+/// VM with every value `dyn`: what it gives, or why it stopped.
+fn run_dyn(p: &Project, name: &str, inputs: serde_json::Value) -> Result<Value, Halt> {
+    let ai = Answers {
+        asked: Default::default(),
+    };
+    let mut rt = Runtime::new(p, &ai);
+    rt.engine = Engine::Vm;
+    let flow = rt.flow(0, name).expect("a flow");
+    let given = match Value::from_json(&inputs) {
+        Value::Record(r) => r
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect::<HashMap<_, _>>(),
+        _ => HashMap::new(),
+    };
+    super::EVERY_FLOW_DYN_HERE.with(|c| c.set(true));
+    let out = rt.run(0, flow, given);
+    super::EVERY_FLOW_DYN_HERE.with(|c| c.set(false));
+    out
+}
+
+/// The flows lowered with every value `dyn` are read only when one first
+/// runs so. Bytes there that pass the checksum but are not such flows
+/// (made so on purpose: the checksum refuses bytes damaged by chance) let
+/// the program start, and a run that needs them stops with a clean error
+/// naming the damage, never a panic.
+#[test]
+fn carried_flows_lowered_dyn_that_are_not_sound_stop_the_run_cleanly() {
+    let files = unsound();
+    let here = lowered_here(&files);
+    let good = lowered_of(&here);
+    let parts = lowered::split(&good).expect("whole");
+    let modules: Vec<(String, Vec<u8>)> = parts
+        .modules
+        .iter()
+        .map(|(f, d)| (f.to_string(), d.to_vec()))
+        .collect();
+    let typed = parts.typed.to_vec();
+    let types = crate::runtime::tir::keep::decode_types_alone(&typed)
+        .expect("a table")
+        .0
+        .len();
+    let read = lowered::read_dynamic(types, parts.dynamic).expect("whole");
+    let tirs: Vec<Tir> = read.into_iter().map(|(t, _)| t).collect();
+    // Bytes that are not flows; no flows; a flow that is not sound (a jump
+    // to a block it does not have); one that runs a flow not there.
+    let mut unsound_tirs = tirs.clone();
+    unsound_tirs[0].blocks[0].end = Term::Jmp(9_999);
+    let mut missing = tirs.clone();
+    missing.retain(|t| t.name != "risky");
+    let damaged: Vec<(&str, Vec<u8>)> = vec![
+        ("junk", vec![3, 1, 2, 250, 7]),
+        ("none", lowered::encode_dynamic(&[]).expect("bytes")),
+        (
+            "not sound",
+            lowered::encode_dynamic(&unsound_tirs).expect("bytes"),
+        ),
+        ("missing", lowered::encode_dynamic(&missing).expect("bytes")),
+    ];
+    let inputs = serde_json::json!({"items": [{"amount": 7}, {}]});
+    // The bytes as they are run, every value `dyn`.
+    let want = run_dyn(&here, "both", inputs.clone()).map(|v| v.to_json());
+    let fine = carried(&files, good.clone()).expect("carried");
+    assert_eq!(
+        want,
+        run_dyn(&fine, "both", inputs.clone()).map(|v| v.to_json())
+    );
+    for (what, dynamic) in damaged {
+        let bytes = with_checksum(&modules, &typed, &dynamic);
+        // It starts: the flows lowered `dyn` are not read yet.
+        let there = carried(&files, bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        match run_dyn(&there, "both", inputs.clone()) {
+            Err(Halt::Error(e)) => assert!(
+                e.starts_with("the program in this executable cannot be read: ")
+                    && e.ends_with("; build it again with `prom build`"),
+                "{what}: {e}"
+            ),
+            other => panic!("{what}: {:?}", other.map(|v| v.to_json())),
+        }
+    }
+    // The flows lowered `dyn` changed at random behind a checksum that
+    // matches, and made into the program a run takes (not run: a flow
+    // changed so may loop for ever, as a program can): the program, or why
+    // not, never a panic.
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let dynamic = parts.dynamic.to_vec();
+    let roots: Vec<(usize, usize)> = tirs.iter().map(|t| (t.module, t.decl)).collect();
+    for _ in 0..400 {
+        let d = broken(&dynamic, &mut rng);
+        if let Ok(there) = carried(&files, with_checksum(&modules, &typed, &d)) {
+            let rt = Runtime::new(&there, &NoAi);
+            let layouts = rt.typed_program().layouts.clone();
+            let _ = rt.tir_dynamic_from(&layouts, &roots);
+        }
+    }
+}

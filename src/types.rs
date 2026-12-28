@@ -292,9 +292,14 @@ impl Types {
         let ok = |t: &TypeId| (t.0 as usize) < n;
         let mut types = Types::default();
         for t in table {
+            // A type names only types before it, as [`Types::intern`] makes
+            // them: a table read from bytes with a type that holds itself
+            // would have no layout.
+            let made = types.len();
+            let before = |t: &TypeId| (t.0 as usize) < made;
             let named_ok = match &t {
-                Type::List(i) | Type::Table(i) | Type::Optional(i) => ok(i),
-                Type::Structural(f) => f.iter().all(|(_, t)| ok(t)),
+                Type::List(i) | Type::Table(i) | Type::Optional(i) => before(i),
+                Type::Structural(f) => f.iter().all(|(_, t)| before(t)),
                 _ => true,
             };
             if !named_ok || types.find(&t).is_some() {

@@ -800,7 +800,23 @@ pub(crate) struct KeptRead {
 pub(crate) struct Carried {
     typed: &'static [u8],
     dynamic: &'static [u8],
-    read: std::sync::OnceLock<HashMap<(usize, usize), Tir>>,
+    read: std::sync::OnceLock<Result<CarriedDyn, &'static str>>,
+}
+
+/// The flows lowered with every value `dyn` a project carries, by module
+/// and declaration ([`Runtime::carried_dynamic`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type CarriedDyn = HashMap<(usize, usize), Tir>;
+
+/// Why a project's carried program cannot run a flow with every value
+/// `dyn` (its bytes passed the checksum but are not such flows): a run
+/// time error, as an executable refuses a program it cannot read when it
+/// starts (spec/tir-codec.md §6.2).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn carried_damaged(why: &str) -> Halt {
+    Halt::Error(format!(
+        "the program in this executable cannot be read: {why}; build it again with `prom build`"
+    ))
 }
 
 /// The types lowering takes for a project that carries its lowered
@@ -1940,23 +1956,25 @@ impl<'p> Runtime<'p, '_> {
 
     /// The flows lowered with every value `dyn` that the project's lowered
     /// program carries ([`Runtime::carry_program`]), by module and
-    /// declaration, read the first time; `None` when it carries none.
+    /// declaration, read the first time; `None` when it carries none, why
+    /// not when they cannot be read (checked by the checksum, so only bytes
+    /// made to pass it).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn carried_dynamic(&self) -> Option<&'p HashMap<(usize, usize), Tir>> {
+    pub(super) fn carried_dynamic(&self) -> Option<Result<&'p CarriedDyn, &'static str>> {
         let c = self.p.shapes.carried.get()?;
-        Some(c.read.get_or_init(|| {
+        let read = c.read.get_or_init(|| {
             let types = self.checked_types();
             let read = super::tir::lowered::read_dynamic(types.len(), c.dynamic)
-                .expect("the flows lowered with every value `dyn` carried are whole");
+                .ok_or("its flows lowered with every value `dyn` are damaged")?;
             read.into_iter()
                 .map(|(mut t, shaped)| {
-                    super::tir::keep::shapes_of_project(self, types, &mut t, &shaped).expect(
-                        "the flows lowered with every value `dyn` carried are the project's",
-                    );
-                    ((t.module, t.decl), t)
+                    super::tir::keep::shapes_of_project(self, types, &mut t, &shaped)
+                        .ok_or("its flows lowered with every value `dyn` are not the project's")?;
+                    Ok(((t.module, t.decl), t))
                 })
                 .collect()
-        }))
+        });
+        Some(read.as_ref().map_err(|e| *e))
     }
 
     /// The lowered program of the project (`tir::lowered`, spec/tir-codec.md),
@@ -1982,7 +2000,7 @@ impl<'p> Runtime<'p, '_> {
             .iter()
             .map(|f| (f.tir.module, f.tir.decl))
             .collect();
-        let dynamic = lowered::encode_dynamic(&self.tir_dynamic_each(&prog.layouts, &roots))?;
+        let dynamic = lowered::encode_dynamic(&self.tir_dynamic_each(&prog.layouts, &roots).ok()?)?;
         let modules: Vec<(String, Vec<u8>)> = (0..self.p.modules.len())
             .map(|m| {
                 (
@@ -2452,7 +2470,11 @@ impl<'p> Runtime<'p, '_> {
     /// machine lowered each flow as it first ran. It shares the typed
     /// program's layouts when that is made here (the values that cross are
     /// `dyn`, or lists of them, laid out alike in both).
-    fn dynamic_program(&self, m: usize, decl: usize) -> &'p Program {
+    ///
+    /// An error when the flows the project carries lowered so cannot be
+    /// read ([`Runtime::tir_dynamic_from`]): only bytes made to pass the
+    /// executable's checksum.
+    fn dynamic_program(&self, m: usize, decl: usize) -> Result<&'p Program, Halt> {
         let typed = self.p.shapes.typed.get().filter(|_| !runs_every_flow_dyn());
         let shared = typed.is_some_and(|t| {
             t.by_decl
@@ -2471,7 +2493,7 @@ impl<'p> Runtime<'p, '_> {
             .dynamic
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let prog = made.entry(key).or_insert_with(|| {
+        if let std::collections::hash_map::Entry::Vacant(slot) = made.entry(key) {
             #[cfg(not(target_arch = "wasm32"))]
             let started = std::time::Instant::now();
             let types = self.checked_types();
@@ -2488,7 +2510,14 @@ impl<'p> Runtime<'p, '_> {
                     .collect(),
                 _ => vec![(m, decl)],
             };
-            let (tirs, _) = self.tir_dynamic_from(&layouts, &roots);
+            #[cfg(not(target_arch = "wasm32"))]
+            let (tirs, _) = self
+                .tir_dynamic_from(&layouts, &roots)
+                .map_err(|why| carried_damaged(&why))?;
+            #[cfg(target_arch = "wasm32")]
+            let (tirs, _) = self
+                .tir_dynamic_from(&layouts, &roots)
+                .map_err(Halt::Error)?;
             // A debugging aid, as for the typed program: the TIR of the
             // flows named.
             #[cfg(not(target_arch = "wasm32"))]
@@ -2522,13 +2551,13 @@ impl<'p> Runtime<'p, '_> {
             }
             #[cfg(target_arch = "wasm32")]
             let _ = n;
-            Box::new(prog)
-        });
-        let prog: *const Program = &**prog;
+            slot.insert(Box::new(prog));
+        }
+        let prog: *const Program = &**made.get(&key).expect("made above");
         // SAFETY: the program is boxed, and the box is never taken out of
         // the map nor replaced while the project is lent (only
         // `Shapes::clear_types`, which takes it whole, clears it).
-        unsafe { &*prog }
+        Ok(unsafe { &*prog })
     }
 
     /// The inputs of the flow that is declaration `decl` of module `m` in
@@ -2680,7 +2709,7 @@ impl<'p> Runtime<'p, '_> {
         decl: usize,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        let prog = self.dynamic_program(m, decl);
+        let prog = self.dynamic_program(m, decl)?;
         let fl = &prog.flows[prog.by_decl.get(m, decl).expect("a flow of the program") as usize];
         let was = self
             .tvm

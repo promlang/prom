@@ -1221,6 +1221,18 @@ fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(T
     if !r.at_end() {
         return None;
     }
+    // Every type it names is in the table: what reads a flow's TIR after
+    // the verifier (layouts, shapes, the engines) indexes the table by
+    // them.
+    let in_table = |t: &TypeId| (t.0 as usize) < types;
+    let named = [gives, bridge.gives, dyn_ty].into_iter().chain(
+        calls
+            .iter()
+            .flat_map(|c| c.inputs.iter().copied().chain([c.gives])),
+    );
+    if !named.into_iter().all(|t| in_table(&t)) {
+        return None;
+    }
     Some((
         Tir {
             module,
