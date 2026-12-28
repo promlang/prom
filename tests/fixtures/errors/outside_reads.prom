@@ -1,0 +1,11 @@
+# expect: E0420
+# A path written out that leads outside the project, in no folder the
+# project grants to read (spec/system.md §7.2): an error at its line, with
+# the grant that would allow it. `read file` is still refused only while
+# running, as it always was.
+flow outside_reads, gives text:
+    set a to read text of file "../elsewhere/notes.txt"
+    set b to read bytes of file "/etc/hosts"
+    set c to file "notes/../../x.txt" exists
+    set d to read file "../kept/old.txt"
+    finish with a

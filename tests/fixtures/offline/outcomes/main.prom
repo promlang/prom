@@ -1,0 +1,275 @@
+# Failure as a value (spec/system.md §6, spec/core.md §5.17): `try` before
+# an operation that can fail for reasons outside the program makes an
+# `outcome`, looked into with `when`, `if`, `otherwise` and `or stop`, and
+# handed on from flow to flow. Nothing outside the project is granted, so
+# reading there is refused (`tests/run.rs` tries grants, which executables
+# made by `prom build` do not carry yet). Some tests stop on purpose: `tests/engines.rs`
+# checks that every engine stops them alike, message included.
+
+flow note, gives text:
+    finish with read text of file "data/note.txt"
+
+flow size_of name as text, gives integer:
+    set b to read bytes of file "data/" + name
+    finish with count of b
+
+flow there name as text, gives yes/no:
+    finish with file "data/" + name exists
+
+flow both, gives list of yes/no:
+    finish with file "data/note.txt" exists, file "data/none.txt" exists
+
+# `when` on an outcome: each option, its field known inside.
+flow described name as text, gives text:
+    set r to try read text of file "data/" + name
+    when r is done:
+        finish with "read: " + value of r
+    when r is failed:
+        set p to problem of r
+        finish with (kind of p) as text + ": " + message of p + " (" + (path of p otherwise "") + ")"
+
+# `if r is failed` with a branch that ends the flow: `value of r` after it.
+flow first_line name as text, gives text:
+    set r to try read text of file "data/" + name
+    if r is failed:
+        finish with "none"
+    finish with value of r
+
+flow or_default name as text, gives text:
+    finish with (try read text of file "data/" + name) otherwise "default"
+
+flow or_stopped name as text, gives text:
+    set r to try read text of file "data/" + name
+    finish with r or stop
+
+# Without `try`, a failure stops the run, naming the operation.
+flow untried name as text, gives text:
+    finish with read text of file "data/" + name
+
+flow untried_bytes name as text, gives integer:
+    finish with count of (read bytes of file name)
+
+# Handed on through several flows, as they are.
+flow config_of folder as text, gives outcome of text:
+    set r to try read text of file folder + "/settings.txt"
+    if r is failed and kind of problem of r is "not found":
+        set r to try read text of file folder + "/note.txt"
+    finish with r
+
+flow config_twice folder as text, gives outcome of text:
+    set r to run config_of with folder: folder
+    finish with r
+
+flow config_text folder as text, gives text:
+    set r to run config_twice with folder: folder
+    when r is done:
+        finish with "found: " + value of r
+    otherwise:
+        finish with "missing: " + kind of problem of r as text
+
+# A failure handed on as an outcome of another type.
+flow size_or_problem name as text, gives outcome of integer:
+    set r to try read bytes of file "data/" + name
+    when r is failed:
+        finish with outcome.failed { problem: problem of r }
+    when r is done:
+        finish with outcome.done { value: count of value of r }
+
+flow sized name as text, gives integer:
+    set r to run size_or_problem with name: name
+    finish with r otherwise -1
+
+flow sized_or_stop name as text, gives integer:
+    set n to run size_or_problem with name: name
+    finish with n or stop
+
+# Outcomes kept in a list, one per file; their kinds counted.
+flow kinds names as list of text, gives list of text:
+    set out to []
+    for each n in names:
+        set r to try read text of file "data/" + n
+        when r is done:
+            add "done" to out
+        when r is failed:
+            add kind of problem of r as text to out
+    finish with out
+
+# An outcome inside an optional value: missing until a file is read.
+flow maybe name as text, gives text:
+    set kept to missing
+    if name is not "":
+        set kept to try read text of file "data/" + name
+    if kept is missing:
+        finish with "nothing read"
+    finish with kept otherwise "failed"
+
+flow maybe_default name as text, gives text:
+    set kept to missing
+    if name is not "":
+        set kept to try read text of file "data/" + name
+    set r to kept otherwise outcome.done { value: "nothing read" }
+    finish with r otherwise "failed"
+
+# Outside the project: refused, as nothing is granted.
+flow outside_tried path as text, gives text:
+    set r to try read text of file path
+    when r is done:
+        finish with value of r
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+
+flow outside_exists path as text, gives yes/no:
+    finish with file path exists
+
+flow exists_tried path as text, gives text:
+    set r to try file path exists
+    when r is done:
+        finish with value of r as text
+    otherwise:
+        finish with kind of problem of r as text
+
+# `read file`: outside the project, refused as before, nothing being granted.
+flow old_read path as text, gives text:
+    finish with read file path
+
+flow old_read_tried path as text, gives text:
+    set r to try read file path
+    finish with r otherwise "failed"
+
+# `try` is still a name where no operation follows it.
+flow named_try try as integer, gives integer:
+    finish with try + 1
+
+test "a file of the project" for note:
+    expect result: "hello\n"
+
+test "bytes of a file" for size_of:
+    name: "note.txt"
+    expect result: 6
+
+test "a file there" for there:
+    name: "note.txt"
+    expect result: yes
+
+test "a file not there" for there:
+    name: "none.txt"
+    expect result: no
+
+test "two files looked for" for both:
+    expect result: [yes, no]
+
+test "read, with when" for described:
+    name: "note.txt"
+    expect result: "read: hello\n"
+
+test "not found, with when" for described:
+    name: "none.txt"
+    expect result: "not found: no such file in the project (data/none.txt)"
+
+test "the value after if" for first_line:
+    name: "note.txt"
+    expect result: "hello\n"
+
+test "the failure before it" for first_line:
+    name: "none.txt"
+    expect result: "none"
+
+test "otherwise on a value" for or_default:
+    name: "note.txt"
+    expect result: "hello\n"
+
+test "otherwise on a failure" for or_default:
+    name: "none.txt"
+    expect result: "default"
+
+test "or stop on a value" for or_stopped:
+    name: "note.txt"
+    expect result: "hello\n"
+
+test "or stop on a failure" for or_stopped:
+    name: "none.txt"
+    expect stop: "\"data/none.txt\": no such file in the project"
+
+test "without try, a failure (fails on purpose)" for untried:
+    name: "none.txt"
+    expect result: ""
+
+test "an empty path (fails on purpose)" for untried_bytes:
+    name: ""
+    expect result: 0
+
+test "handed on twice, found second" for config_text:
+    folder: "data"
+    expect result: "found: hello\n"
+
+test "handed on twice, missing" for config_text:
+    folder: "nowhere"
+    expect result: "missing: not found"
+
+test "a failure of another type" for sized:
+    name: "none.txt"
+    expect result: -1
+
+test "a value of another type" for sized:
+    name: "note.txt"
+    expect result: 6
+
+test "or stop after handing on" for sized_or_stop:
+    name: "gone.txt"
+    expect stop: "\"data/gone.txt\": no such file in the project"
+
+test "outcomes in a list" for kinds:
+    names: ["note.txt", "none.txt", "../x"]
+    expect result: ["done", "not found", "refused"]
+
+test "an outcome not made" for maybe:
+    name: ""
+    expect result: "nothing read"
+
+test "an outcome made" for maybe:
+    name: "note.txt"
+    expect result: "hello\n"
+
+test "an outcome that failed" for maybe:
+    name: "none.txt"
+    expect result: "failed"
+
+test "no outcome, a default one" for maybe_default:
+    name: ""
+    expect result: "nothing read"
+
+test "an outcome, not the default" for maybe_default:
+    name: "none.txt"
+    expect result: "failed"
+
+test "a folder outside" for outside_tried:
+    path: "../closed.prom"
+    expect result: "refused: the path must stay inside the project (no `..`)"
+
+test "an absolute path" for outside_tried:
+    path: "/"
+    expect result: "refused: the path must be relative to the project root, not absolute"
+
+test "a file not granted is refused (fails on purpose)" for outside_exists:
+    path: "../closed.prom"
+    expect result: no
+
+test "a file there, tried" for exists_tried:
+    path: "data/note.txt"
+    expect result: "yes"
+
+test "a file not granted, tried" for exists_tried:
+    path: "/"
+    expect result: "refused"
+
+test "read file stays in the project (fails on purpose)" for old_read:
+    path: "../closed.prom"
+    expect result: ""
+
+test "read file tried" for old_read_tried:
+    path: "../closed.prom"
+    expect result: "failed"
+
+test "try as a name" for named_try:
+    try: 1
+    expect result: 2

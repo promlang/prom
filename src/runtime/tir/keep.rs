@@ -716,6 +716,11 @@ fn ty(w: &mut Writer, t: &Type) {
                 w.str(o);
             }
         }
+        Type::Outcome(i) => {
+            w.u8(14);
+            w.uint(i.0.into());
+        }
+        Type::Problem => w.u8(15),
         Type::Structural(f) => {
             w.u8(12);
             w.len(f.len());
@@ -740,6 +745,8 @@ fn read_ty(r: &mut Reader) -> Option<Type> {
         7 => Type::List(TypeId(r.u32()?)),
         8 => Type::Table(TypeId(r.u32()?)),
         9 => Type::Optional(TypeId(r.u32()?)),
+        14 => Type::Outcome(TypeId(r.u32()?)),
+        15 => Type::Problem,
         10 => Type::Record {
             module: r.number()?,
             decl: r.number()?,
@@ -1478,6 +1485,8 @@ pub(crate) fn kfn_code(f: KFn) -> (u8, u32) {
         KFn::IntBytes(k) => (49, k),
         KFn::Byte => (50, 0),
         KFn::SetIntAt(k) => (51, k),
+        KFn::System(k) => (52, k),
+        KFn::OrStop => (53, 0),
     }
 }
 
@@ -1542,6 +1551,11 @@ pub(crate) fn kfn_of(k: u8, n: u32) -> Option<KFn> {
         49 => KFn::IntBytes(crate::runtime::bytes::IntKind::of_code(n)?.code()),
         50 => KFn::Byte,
         51 => KFn::SetIntAt(crate::runtime::bytes::IntKind::of_code(n)?.code()),
+        52 => {
+            crate::runtime::system::Op::of_code(n)?;
+            KFn::System(n)
+        }
+        53 => KFn::OrStop,
         _ => return None,
     })
 }

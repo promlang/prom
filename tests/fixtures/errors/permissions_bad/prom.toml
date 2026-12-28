@@ -1,0 +1,6 @@
+[project]
+name = "fixture"
+
+[permissions]
+read = ["data"]
+listen = ["127.0.0.1"]

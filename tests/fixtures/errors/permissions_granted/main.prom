@@ -1,0 +1,9 @@
+# expect: E0420
+# A project that grants two folders to read (spec/system.md §7.2): paths in
+# them are fine, a folder next to them is not.
+flow main, gives text:
+    set a to read text of file "../shared/a.txt"
+    set b to read text of file "/opt/data/b/c.txt"
+    set c to read text of file "../shared"
+    set d to read text of file "../sharedness/x.txt"
+    finish with a + b + c + d

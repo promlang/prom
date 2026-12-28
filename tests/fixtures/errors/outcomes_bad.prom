@@ -1,0 +1,16 @@
+# expect: E0250 E0401 E0403 E0259
+# `try` goes only before an operation that can fail for reasons outside the
+# program (E0401); a line that tries one and keeps nothing hides a failure
+# (E0403); `or stop` needs an outcome, and an outcome is not its value
+# (E0250); a field of one option is read only where that option is known
+# (E0259).
+flow outcomes_bad t as text and n as integer, gives text:
+    set a to try n + 1
+    try read text of file t
+    set c to t or stop
+    set r to try read text of file t
+    set d to r + "!"
+    set e to value of r
+    set f to r otherwise 3
+    set g to read text of file n
+    finish with t

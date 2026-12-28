@@ -1510,13 +1510,10 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 self.cur = there;
                 self.narrow(s, 0)
             }
-            Type::Text | Type::Choice { .. } | Type::Dyn => s,
+            Type::Text | Type::Choice { .. } | Type::Outcome(_) | Type::Dyn => s,
             _ => self.as_dyn(s, R_UNKNOWN),
         };
-        let options = match self.tyof(s) {
-            Type::Choice { options, .. } => Some(options),
-            _ => None,
-        };
+        let options = self.types.options(self.ty(s));
         let mut seen = HashSet::new();
         let mut out = vec![];
         for (t, b) in cases {
@@ -1646,7 +1643,13 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     ne: false,
                 });
             }
-            Type::Choice { options, .. } if options.iter().any(|o| o == s) => {
+            Type::Choice { .. } | Type::Outcome(_)
+                if self
+                    .types
+                    .options(self.ty(a))
+                    .is_some_and(|o| o.iter().any(|o| o == s)) =>
+            {
+                let options = self.types.options(self.ty(a)).unwrap_or_default();
                 let option = options.iter().position(|o| o == s).unwrap_or(0) as u32;
                 self.emit(Inst::IsOption {
                     dst,
@@ -2143,7 +2146,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let k = self.text(name);
                 self.dyn_op(DynOp::Field(k), vec![d], self.b.dyn_, R_FIELD)
             }
-            (Type::Choice { .. }, Kind::Variant(v)) => {
+            (Type::Choice { .. } | Type::Outcome(_), Kind::Variant(v)) => {
                 let having: Vec<(usize, u32, usize, TypeId)> = v
                     .options
                     .iter()
@@ -2394,10 +2397,20 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         }
         let target = checked.filter(|&t| typed(t)).or(want.filter(|&t| typed(t)));
         // `node.ask { ... }`: the option of a choice with fields.
-        let named_kind = ty
-            .as_ref()
-            .filter(|q| q.parts.len() > 1)
-            .and_then(|q| self.rt.variant_kind(self.m, &name_parts(q)));
+        let named_kind = ty.as_ref().filter(|q| q.parts.len() > 1).and_then(|q| {
+            self.rt.variant_kind(self.m, &name_parts(q)).or_else(|| {
+                // `outcome.done { ... }`, `outcome.failed { ... }`
+                // (spec/system.md §6.3), where the project declares
+                // no `outcome` of its own.
+                match name_parts(q).as_slice() {
+                    [o, k] if o == "outcome" => crate::types::OUTCOME_OPTIONS
+                        .iter()
+                        .find(|x| **x == k.as_str())
+                        .copied(),
+                    _ => None,
+                }
+            })
+        });
         if let Some(t) = target
             && let Some(r) = self.typed_record(t, fields, named_kind)
         {
@@ -2615,6 +2628,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
             _ => None,
         };
+        if let Some(r) = self.system_call(fname, args) {
+            return r;
+        }
         if let Some(r) = self.bytes_call(fname, args) {
             return r;
         }
@@ -2864,6 +2880,114 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         })
     }
 
+    /// The system layer (spec/system.md §6, §8): `read text of file p`,
+    /// `read bytes of file p`, `file p exists`, `try` before one of them
+    /// (or before `read file p`), and `x or stop`; `None` for any other
+    /// name. A flow run with every value `dyn` runs them by name (`try
+    /// read text of file`), with the same kernel function.
+    fn system_call(&mut self, fname: &str, args: &'p [Expr]) -> Option<Reg> {
+        use crate::runtime::system::Op;
+        let (op, tried, path, name) = match (fname, args) {
+            ("or stop", [x]) => {
+                let a = self.expr(x);
+                return Some(self.kernel_or_dyn(fname, KFn::OrStop, vec![a]));
+            }
+            ("try", [inner]) => {
+                let ExprKind::Call(f, a) = &inner.kind else {
+                    return None;
+                };
+                let (ExprKind::Var(n), [p]) = (&f.kind, a.as_slice()) else {
+                    return None;
+                };
+                (Op::of_name(n)?, true, p, n.as_str())
+            }
+            (name, [p]) if name != "read_file" => (Op::of_name(name)?, false, p, name),
+            _ => return None,
+        };
+        let r = self.expr(path);
+        let named = if tried {
+            format!("try {name}")
+        } else {
+            name.to_string()
+        };
+        Some(self.kernel_or_dyn(&named, KFn::System(op.code(tried)), vec![r]))
+    }
+
+    /// `r otherwise d` where `r` is an outcome (spec/system.md §6.3): the
+    /// value of `r` when it is `done`, else `d`, worked out only then.
+    /// `None` when `r` is not an outcome.
+    fn outcome_or(&mut self, x: &'p Expr, a: Reg, d: &'p Expr) -> Option<Reg> {
+        let checked = self
+            .types
+            .expr(x)
+            .is_some_and(|t| matches!(self.types.get(t), Type::Outcome(_)));
+        // An optional outcome the checker knows is there (`if kept is
+        // missing: finish`, then `kept otherwise d`): the outcome itself.
+        let a = match self.tyof(a) {
+            Type::Optional(o) if checked && matches!(self.get(*o), Type::Outcome(_)) => {
+                self.narrow(a, 0)
+            }
+            _ => a,
+        };
+        let typed = match self.tyof(a) {
+            Type::Outcome(v) => Some(*v),
+            Type::Dyn => None,
+            _ => return None,
+        };
+        if typed.is_none() && !checked {
+            return None;
+        }
+        let (inner, done, field) = match typed {
+            Some(v) => {
+                let Kind::Variant(var) = &self.layouts.get(self.ty(a)).kind else {
+                    return None;
+                };
+                let field = *var.options.first()?.body.index().get("value")?;
+                let m = self.temp(self.b.bool_);
+                self.emit(Inst::IsOption {
+                    dst: m,
+                    src: a,
+                    option: 0,
+                });
+                (v, m, field)
+            }
+            None => {
+                let m = self.dyn_builtin("outcome is done", vec![a], R_UNKNOWN);
+                let m = self.adopt_dyn(m, self.b.bool_, Why::Value, R_UNKNOWN);
+                (self.b.dyn_, m, 0)
+            }
+        };
+        let dst = self.temp(inner);
+        let (yes, no, end) = (self.new_block(), self.new_block(), self.new_block());
+        self.end(Term::Br {
+            cond: done,
+            t: yes,
+            f: no,
+        });
+        self.cur = yes;
+        let v = match typed {
+            Some(_) => {
+                let v = self.temp(inner);
+                self.emit(Inst::OptionField {
+                    dst: v,
+                    src: a,
+                    option: 0,
+                    field,
+                    check: true,
+                });
+                v
+            }
+            None => self.dyn_builtin("or stop", vec![a], R_UNKNOWN),
+        };
+        self.emit(Inst::Copy { dst, src: v });
+        self.place(end);
+        self.cur = no;
+        let r = self.expr_as(d, inner, Why::Value);
+        self.emit(Inst::Copy { dst, src: r });
+        self.place(end);
+        Some(dst)
+    }
+
     /// The value written as a fixed-width integer of kind `k`: a number
     /// for `float` (an integer made one), an integer otherwise.
     fn fixed_width_value(&mut self, k: u32, n: &'p Expr) -> Reg {
@@ -2907,6 +3031,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     /// `value_or(x, d)`: `d` is worked out only when `x` is `missing`.
     fn value_or(&mut self, x: &'p Expr, d: &'p Expr) -> Reg {
         let a = self.expr_raw(x);
+        if let Some(r) = self.outcome_or(x, a, d) {
+            return r;
+        }
         let (inner, is_dyn) = match self.tyof(a) {
             Type::Optional(t) => (*t, false),
             Type::Dyn => (self.b.dyn_, true),

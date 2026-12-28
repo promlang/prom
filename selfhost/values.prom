@@ -211,6 +211,11 @@ flow assignable expected as text and actual as text, gives yes/no:
         finish with run assignable with expected: characters 9 to (length of expected) of expected, actual: characters 9 to (length of actual) of actual
     if expected starts with "table of " and actual starts with "table of ":
         finish with run assignable with expected: characters 10 to (length of expected) of expected, actual: characters 10 to (length of actual) of actual
+    if expected starts with "outcome of " and actual starts with "outcome of ":
+        # `outcome.failed { ... }` made where no type tells its value's.
+        if actual is "outcome of unknown":
+            finish with yes
+        finish with characters 12 to (length of expected) of expected is characters 12 to (length of actual) of actual
     finish with expected is actual
 
 # Whether two types are the same, comparing choices by their answers
@@ -218,6 +223,8 @@ flow assignable expected as text and actual as text, gives yes/no:
 flow same_type symbols as checker.symbols and a as text and b as text, gives yes/no:
     if a is "unknown" or b is "unknown":
         finish with yes
+    if a starts with "outcome of " and b starts with "outcome of ":
+        finish with run same_type with symbols: symbols, a: characters 12 to (length of a) of a, b: characters 12 to (length of b) of b
     set is_choice to run is_choice with ty: a
     if is_choice:
         if run is_choice with ty: b:
@@ -235,7 +242,7 @@ flow same_type symbols as checker.symbols and a as text and b as text, gives yes
 flow has_unknown ty as text, gives yes/no:
     if ty is "unknown":
         finish with yes
-    for each prefix in "list of ", "optional " and "table of ":
+    for each prefix in "list of ", "optional ", "table of " and "outcome of ":
         if ty starts with prefix:
             finish with run has_unknown with ty: characters (length of prefix + 1) to (length of ty) of ty
     finish with no
@@ -244,19 +251,29 @@ flow has_unknown ty as text, gives yes/no:
 flow is_numeric ty as text, gives yes/no:
     finish with ty is one of "integer", "number", "unknown"
 
-# A choice: declared, or the answers of an `ask`.
+# A choice: declared, the answers of an `ask`, or an outcome.
 flow is_choice ty as text, gives yes/no:
-    finish with ty starts with "choice " or ty starts with "one of "
+    finish with ty starts with "choice " or ty starts with "one of " or ty starts with "outcome of "
 
-# A choice whose options carry fields (a variant record).
+# A choice whose options carry fields (a variant record): declared, or an
+# outcome (spec/system.md §6.2).
 flow is_variant symbols as checker.symbols and ty as text, gives yes/no:
+    if ty starts with "outcome of ":
+        finish with yes
     finish with ty starts with "choice " and (variants of symbols has ty)
+
+# The type `problem kind` (spec/system.md §6.2), as the answers of a
+# choice are written: the kinds of failure.
+flow problem_kind_type, gives text:
+    finish with "one of 0:0\u{1}not found\u{1}not allowed\u{1}already exists\u{1}not a folder\u{1}is a folder\u{1}not empty\u{1}not valid\u{1}timed out\u{1}closed\u{1}interrupted\u{1}no room\u{1}too large\u{1}refused\u{1}not available\u{1}other"
 
 # The answers of a choice, in order.
 flow options_of symbols as checker.symbols and ty as text, gives list of text:
     if ty starts with "one of ":
         set parts to ty split by "\u{1}"
         finish with items 2 to (count of parts) of parts
+    if ty starts with "outcome of ":
+        finish with ["done", "failed"]
     set out to an empty list
     for each o in symbols.choices[ty] otherwise an empty list:
         add name of o to out
@@ -264,15 +281,26 @@ flow options_of symbols as checker.symbols and ty as text, gives list of text:
 
 # The fields of a record type.
 flow record_fields symbols as checker.symbols and ty as text, gives list of typed_field:
+    if ty is "system problem":
+        set kind_type to run problem_kind_type
+        finish with [typed_field { name: "kind", ty: kind_type, optional: no }, typed_field { name: "message", ty: "text", optional: no }, typed_field { name: "path", ty: "optional text", optional: yes }, typed_field { name: "code", ty: "optional integer", optional: yes }]
     finish with symbols.fields[ty] otherwise an empty list
 
 # The fields of option `option` of the choice `ty` (none for an option
 # without fields).
 flow option_fields symbols as checker.symbols and ty as text and option as text, gives list of typed_field:
+    if ty starts with "outcome of ":
+        if option is "done":
+            finish with [typed_field { name: "value", ty: characters 12 to (length of ty) of ty, optional: no }]
+        if option is "failed":
+            finish with [typed_field { name: "problem", ty: "system problem", optional: no }]
+        finish with an empty list
     finish with symbols.fields[ty + "\u{1}" + option] otherwise an empty list
 
 # Whether the choice `ty` has the option `option`.
 flow has_option symbols as checker.symbols and ty as text and option as text, gives yes/no:
+    if ty starts with "outcome of ":
+        finish with option is one of "done", "failed"
     finish with fields of symbols has (ty + "\u{1}" + option)
 
 # The type of field `name` among `fields`, or empty when there is none.
@@ -302,6 +330,11 @@ flow shown ty as text, gives text:
     if ty starts with "optional ":
         set shown to run shown with ty: characters 10 to (length of ty) of ty
         finish with shown + " (optional)"
+    if ty starts with "outcome of ":
+        set shown to run shown with ty: characters 12 to (length of ty) of ty
+        finish with "outcome of " + shown
+    if ty starts with "one of 0:0\u{1}":
+        finish with "problem kind"
     if ty starts with "record " or ty starts with "choice ":
         finish with item 3 of (ty split by " ")
     if ty starts with "one of ":
@@ -831,7 +864,7 @@ flow type_of_field scene as checker.scene and w as statements.walk and value as 
             set now to run err with scene: scene, w: now, code: "W0280", at: span, message: "this value may be missing", notes: [note]
             set bt to characters 10 to (length of bt) of bt
         set ft to "unknown"
-        if bt starts with "record ":
+        if bt starts with "record " or bt is "system problem":
             set fields to run record_fields with symbols: syms, ty: bt
             set ft to run field_type with fields: fields, name: name of value
             if ft is "":
@@ -985,6 +1018,19 @@ flow type_of_record scene as checker.scene and w as statements.walk and value as
                 set now to run no_option with scene: scene, w: now, choice: c, option: opt, at: token_span
                 set now to run type_fields with scene: scene, w: now, fields: fields of value
             finish with now with ty: c
+        set opt_2 to run outcome_option with scene: scene, value: value
+        if opt_2 is not "":
+            # `outcome.done { value: x }` with no type wanted: an outcome
+            # of the type of `x`; `outcome.failed { ... }`, of `unknown`.
+            set inner to "unknown"
+            if opt_2 is "done":
+                for each f in fields of value:
+                    if name of f is "value":
+                        set typed to run type_of with scene: scene, w: w, value: value of f
+                        set inner to ty of typed
+            set outcome to "outcome of " + inner
+            set now to run outcome_record with scene: scene, w: w, value: value, outcome: outcome, option: opt_2
+            finish with now with ty: outcome
         set r to run checker.resolve_name with symbols: syms, module: module of scene, name: written
         if kind of r is "found":
             if value of r starts with "choice ":
@@ -1022,7 +1068,7 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
             set bt to characters 10 to (length of bt) of bt
         set declared to an empty list
         set owner to ""
-        if bt starts with "record ":
+        if bt starts with "record " or bt is "system problem":
             set declared to run record_fields with symbols: syms, ty: bt
             set owner to run shown with ty: bt
         else if run is_variant with symbols: syms, ty: bt:
@@ -1167,6 +1213,31 @@ flow variant_facts_when_no scene as checker.scene and w as statements.walk and v
         finish with an empty list
     finish with an empty list
 
+# When `x is o` is no, `facts` being what it says when it is yes (one
+# fact: `x` holds `o`), and `x`, never missing, is a choice with fields of
+# two options: `x` holds the other one (`if r is failed: finish ...`, then
+# `value of r`; spec/system.md §6.3). None otherwise.
+flow other_option_fact scene as checker.scene and w as statements.walk and value as expr and facts as list of text, gives list of text:
+    if count of facts is not 1:
+        finish with an empty list
+    when value is "binary":
+        if op of value is not "==":
+            finish with an empty list
+        set path_type to run path_type with scene: scene, w: w, value: left of value
+        if path_type starts with "optional ":
+            finish with an empty list
+        set opt to run option_named with w: w, value: right of value
+        set options to run options_of with symbols: symbols of scene, ty: path_type
+        if count of options is not 2:
+            finish with an empty list
+        set path to run path_of with value: left of value
+        for each o in options:
+            if o is not opt:
+                finish with [path + "\u{1}" + path_type + "\u{1}" + o]
+    otherwise:
+        finish with an empty list
+    finish with an empty list
+
 # The left side of `is` or `is not` holds the option the right side names,
 # when it is a value of a choice with fields and the right side one of its
 # options; none otherwise.
@@ -1214,7 +1285,7 @@ flow path_type scene as checker.scene and w as statements.walk and value as expr
         if bt is "":
             finish with ""
         set bt to run strip_optional with ty: bt
-        if bt starts with "record ":
+        if bt starts with "record " or bt is "system problem":
             set record_fields to run record_fields with symbols: syms, ty: bt
             finish with run field_type with fields: record_fields, name: name of value
         if run is_variant with symbols: syms, ty: bt:
@@ -1414,18 +1485,25 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
     set target to expected
     if expected starts with "optional " and value is not "missing":
         set target to characters 10 to (length of expected) of expected
-    set choice to target starts with "choice " or target starts with "one of "
+    set choice to run is_choice with ty: target
     # The type of a name made in the flow, not optional, is known at once
     # (as type_of finds it); empty otherwise.
     set actual to ""
     when value is "record":
         if type of value is missing:
-            if target starts with "record ":
+            if target starts with "record " or target is "system problem":
                 set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
                 finish with run note with w: now, value: value, how: 1, t: target
             if run is_variant with symbols: symbols of scene, ty: target:
                 set now to run note with w: w, value: value, how: 1, t: target
                 finish with run variant_record with scene: scene, w: now, value: value, choice: target
+        if target starts with "outcome of ":
+            # `outcome.done { value: x }` where an outcome is wanted: of
+            # the type wanted (spec/system.md §6.3).
+            set opt to run outcome_option with scene: scene, value: value
+            if opt is not "":
+                set now to run note with w: w, value: value, how: 1, t: target
+                finish with run outcome_record with scene: scene, w: now, value: value, outcome: target, option: opt
     when value is "list":
         if target starts with "list of ":
             set now to w
@@ -1525,6 +1603,41 @@ flow not_expected scene as checker.scene and w as statements.walk and value as e
     set shown_2 to run shown with ty: actual
     finish with run err with scene: scene, w: w, code: "E0250", at: span, message: "expected " + shown + ", found " + shown_2, notes: notes
 
+# Whether a value is `try` before an operation (spec/system.md §6).
+flow tried value as expr, gives yes/no:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            finish with name of callee is "try"
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# The option of the built-in `outcome` a record is written with
+# (`outcome.done { ... }`, `outcome.failed { ... }`); empty for any other
+# record, and where the project declares a type `outcome` of its own.
+flow outcome_option scene as checker.scene and value as expr, gives text:
+    when value is "record":
+        set written to type of value otherwise ""
+        if written is not one of "outcome.done", "outcome.failed":
+            finish with ""
+        set r to run checker.resolve_name with symbols: symbols of scene, module: module of scene, name: "outcome"
+        if kind of r is not "missing":
+            finish with ""
+        finish with characters 9 to (length of written) of written
+    otherwise:
+        finish with ""
+
+# The fields of `outcome.<option> { ... }` (`value`), against the option
+# of the outcome type `outcome`.
+flow outcome_record scene as checker.scene and w as statements.walk and value as expr and outcome as text and option as text, gives statements.walk:
+    when value is "record":
+        set option_fields to run option_fields with symbols: symbols of scene, ty: outcome, option: option
+        finish with run check_fields with scene: scene, w: w, value: value, fields: fields of value, declared: option_fields, owner: "outcome." + option, given: no
+    otherwise:
+        finish with w
+
 # `{ kind: ask, name: "x" }` where a value of a choice with fields is
 # wanted: the option given as a field, as in JSON.
 flow variant_record scene as checker.scene and w as statements.walk and value as expr and choice as text, gives statements.walk:
@@ -1600,7 +1713,7 @@ flow check_given scene as checker.scene and w as statements.walk and value as ex
             for each f in fields of value:
                 set now to run check_given with scene: scene, w: now, value: value of f, expected: characters 10 to (length of target) of target
             finish with run note with w: now, value: value, how: 1, t: target
-        if target starts with "record ":
+        if target starts with "record " or target is "system problem":
             set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: yes
             finish with run note with w: now, value: value, how: 1, t: target
     if value is "list" and target starts with "list of ":

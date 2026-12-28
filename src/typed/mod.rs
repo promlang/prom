@@ -216,6 +216,8 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
             options: options.iter().map(|o| (o.clone(), None)).collect(),
         },
         Type::Bytes => Schema::Bytes,
+        Type::Outcome(v) => crate::runtime::system::outcome_schema(schema_of(rt, p, types, *v)?),
+        Type::Problem => crate::runtime::system::problem_schema(),
         Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) | Type::Structural(_) => {
             return None;
         }

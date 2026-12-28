@@ -512,6 +512,8 @@ flow type_json out as list of text and t as checker.type_node and pad as text an
         set kind to "table_type"
     when t is one_of_type:
         set kind to "one_of_type"
+    when t is outcome_type:
+        set kind to "outcome_type"
     otherwise:
         set kind to "named_type"
     set written to run head with out: out, kind: kind, line: line of t, col: col of t, end_line: end_line of t, end_col: end_col of t, pad: pad
@@ -520,6 +522,10 @@ flow type_json out as list of text and t as checker.type_node and pad as text an
         add "item\": " to written
         set written to run type_json with out: written, t: item of t, pad: inner, esc: esc
     when t is table_type:
+        add k to written
+        add "item\": " to written
+        set written to run type_json with out: written, t: item of t, pad: inner, esc: esc
+    when t is outcome_type:
         add k to written
         add "item\": " to written
         set written to run type_json with out: written, t: item of t, pad: inner, esc: esc

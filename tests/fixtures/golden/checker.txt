@@ -10,7 +10,7 @@ examples/shop/shop.prom	be4a1e8b2583175208fb6c0f96a29820
 examples/support/billing.prom	284fb27c9d3586a2b9b3e641d58c5951
 examples/support/bugs.prom	284fb27c9d3586a2b9b3e641d58c5951
 examples/support/support.prom	284fb27c9d3586a2b9b3e641d58c5951
-tests/fixtures/ast/every_node.prom	31ad9353f2f1c1d89e2a461d3e108f9b
+tests/fixtures/ast/every_node.prom	142a6336f5590a041a95b1a6d652a827
 tests/fixtures/diagnostics/golden/billing.prom	29c7c1cfadbced7629e53c0b6353ef88
 tests/fixtures/diagnostics/golden/main.prom	29c7c1cfadbced7629e53c0b6353ef88
 tests/fixtures/diagnostics/golden/orders/status.prom	29c7c1cfadbced7629e53c0b6353ef88
@@ -58,7 +58,11 @@ tests/fixtures/errors/old_calls.prom	536009f791e8d3cd874e23e20f27dbf3
 tests/fixtures/errors/one_of.prom	11c1d5e66a82ec20b39bce9a1197a5d1
 tests/fixtures/errors/optional_unchecked.prom	8a2f8e4256f0a9ac31bee8b602de5a5a
 tests/fixtures/errors/otherwise_alone.prom	a2d334dc009dcc12f922b6444b52a9ec
+tests/fixtures/errors/outcomes_bad.prom	3bcefc7eb4faccfb5aa7310edbb77968
 tests/fixtures/errors/outside_flow.prom	9e9b43356448fedab5ca941af050c974
+tests/fixtures/errors/outside_reads.prom	1ba2b3be8f460c3b4fa2b6c2976d6de0
+tests/fixtures/errors/permissions_bad/main.prom	0924c1651eaf32227569391d30e5f2dc
+tests/fixtures/errors/permissions_granted/main.prom	2a0b6807784f2f94999634fed3be7319
 tests/fixtures/errors/question_slugs.prom	ef5681f3ea992a273f27b1e704804903
 tests/fixtures/errors/quoted_not_an_answer.prom	c5b5b0907042547ab109e412c5946c1b
 tests/fixtures/errors/record_missing_field.prom	0056ca119b970179b157b7b0f8544df3
@@ -124,6 +128,7 @@ tests/fixtures/offline/joined.prom	21dff3961691190f83d6e91053594c94
 tests/fixtures/offline/large.prom	fcc70ff870d52c27582fb55d865f0892
 tests/fixtures/offline/linked.prom	bb936cf4710689dab5bd0bf51953a394
 tests/fixtures/offline/made.prom	a2e41ef181d16cfda91f184ccda1ff07
+tests/fixtures/offline/outcomes/main.prom	0dcbc18bd84a8bb8db9904cdd8c41b83
 tests/fixtures/offline/overflow.prom	a7245c31d41dceb7544eb6efc0a9dae1
 tests/fixtures/offline/placed.prom	52c9bf50d84866b04a54c3205801a2a2
 tests/fixtures/offline/quoted_answers.prom	db3ee85cb0294d6c3612d712e4377d11
@@ -137,25 +142,25 @@ tests/fixtures/offline/values.prom	126c9252f82dfbd719f764d1b25bb0cc
 tests/fixtures/typed/lowering.prom	a443948c6ec1d93d9e3ee15e86a4e283
 tests/fixtures/typed/own.prom	7f1334187b5c6b3de672a4a9a6cb5fa2
 tests/fixtures/typed/tir.prom	493b05444383d8927a55445a1d72d635
-selfhost/calls.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/checker.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/dump.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/estimate.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/fmt.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/lexer.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/lsp.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/offline.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/output.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/parser.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/places.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/samples/layout.prom	77828e2fe32ed7516fd0ccc66e44ec71
-selfhost/samples/names.prom	d55fe0584dc10665f6d2a35df6f33230
-selfhost/samples/numbers.prom	ce53addd4e0f47fadd8c07ae5255c4cf
-selfhost/samples/prompts.prom	7d8f84588a4e51848db5a7ce9f7eb843
-selfhost/samples/symbols.prom	b63f87782680b86d59734c4e8b2f6d60
-selfhost/samples/texts.prom	f67706bd0cf02b244ad75590dfbcc6c7
-selfhost/statements.prom	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/values.prom	c6ddf67f8221f210dcfee581e1dac53b
+selfhost/calls.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/checker.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/dump.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/estimate.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/fmt.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/lexer.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/lsp.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/offline.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/output.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/parser.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/places.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/samples/layout.prom	7e0d4f73edde02a83a914d620745f059
+selfhost/samples/names.prom	220d2c5542e145d94c5a529be6426f30
+selfhost/samples/numbers.prom	8e3a2df2f74826599ead1b3d513669d3
+selfhost/samples/prompts.prom	a07a1952360f771a170202a93609d577
+selfhost/samples/symbols.prom	ba44f9d09b01f91ddb449d17486336c4
+selfhost/samples/texts.prom	3d77094959ce350963b2e7a1c70e1583
+selfhost/statements.prom	1b1da92466a0615c119b1760652e81ff
+selfhost/values.prom	1b1da92466a0615c119b1760652e81ff
 examples/email-triage/	0aa1cfa0d68ed894adeb3ac4cddfaf3b
 examples/faq-bot/	687068b51c4e481a745fe7fee05c976a
 examples/invoice/	f84344ae692a093e34e66aa35931b2ff
@@ -165,12 +170,12 @@ examples/reply/	b0f2ab0d69306298ff29279c75f86ae6
 examples/review/	31f5a6095d44baf05534af8e54041684
 examples/shop/	be4a1e8b2583175208fb6c0f96a29820
 examples/support/	284fb27c9d3586a2b9b3e641d58c5951
-selfhost/	c6ddf67f8221f210dcfee581e1dac53b
-selfhost/samples/	c6ddf67f8221f210dcfee581e1dac53b
-tests/fixtures/ast/	31ad9353f2f1c1d89e2a461d3e108f9b
+selfhost/	1b1da92466a0615c119b1760652e81ff
+selfhost/samples/	1b1da92466a0615c119b1760652e81ff
+tests/fixtures/ast/	142a6336f5590a041a95b1a6d652a827
 tests/fixtures/diagnostics/golden/	29c7c1cfadbced7629e53c0b6353ef88
 tests/fixtures/diagnostics/golden/orders/	29c7c1cfadbced7629e53c0b6353ef88
-tests/fixtures/errors/	59ddf917950576af8afb99becd030af9
+tests/fixtures/errors/	baa77802abee200b3bd745cbf9082e36
 tests/fixtures/errors/ambiguous_module/	24ed5636f311dddbe3738177c128f2a5
 tests/fixtures/errors/ambiguous_module/a/	92bdae548ae6d288ed2065f1d3cc2658
 tests/fixtures/errors/ambiguous_module/b/	92bdae548ae6d288ed2065f1d3cc2658
@@ -182,11 +187,14 @@ tests/fixtures/errors/ambiguous_types/x/	a090b4ce177d60f440384a22240830f9
 tests/fixtures/errors/ambiguous_types/y/	a090b4ce177d60f440384a22240830f9
 tests/fixtures/errors/bad_max_repeat/	46ffbc3137112a496a2901156d4f3fc0
 tests/fixtures/errors/hand_over_missing_input/	06e27c3fb11723e452692c09792fe75e
+tests/fixtures/errors/permissions_bad/	0924c1651eaf32227569391d30e5f2dc
+tests/fixtures/errors/permissions_granted/	2a0b6807784f2f94999634fed3be7319
 tests/fixtures/errors/unchecked_arguments/	6204f5df073280172ef48e8334969459
 tests/fixtures/errors/unchecked_arguments/a/	92bdae548ae6d288ed2065f1d3cc2658
 tests/fixtures/errors/unchecked_arguments/b/	92bdae548ae6d288ed2065f1d3cc2658
 tests/fixtures/errors/use_twice/	fe777b4e3105362e170208c026615ff8
-tests/fixtures/offline/	162a96b8b797ecc4254f145dd693558a
+tests/fixtures/offline/	b075bb938c55fe9fd54031d3349af658
+tests/fixtures/offline/outcomes/	0dcbc18bd84a8bb8db9904cdd8c41b83
 tests/fixtures/typed/	2ec3f47880c9aa23085d88b9bb2ab208
 fixture project: add_block	4c3d14e8d48f3a0a31d9fc444a73c388
 fixture project: ambiguous_module	c6180891def306c619071070e956e2de
@@ -223,7 +231,11 @@ fixture project: old_calls	7100bb864cb787c309b54eac1864eca0
 fixture project: one_of	088ab6ebe15b5ace0629324d1a28826a
 fixture project: optional_unchecked	53d1a921be69cb94160d39a5b67c714b
 fixture project: otherwise_alone	00aa10513aa0f0f56dde37a1fb981d33
+fixture project: outcomes_bad	8d8ec1e5b197efb66b968db78ed98def
 fixture project: outside_flow	8df3a71894657c6c6790f86aae972503
+fixture project: outside_reads	0c9d7d29d96ad237cb060fdb006bd205
+fixture project: permissions_bad	0924c1651eaf32227569391d30e5f2dc
+fixture project: permissions_granted	2a0b6807784f2f94999634fed3be7319
 fixture project: question_slugs	1d12a3e2f14593deb40a765ce13e4432
 fixture project: quoted_not_an_answer	27e704a6dcbde90ae636dd1c1681b58e
 fixture project: record_missing_field	ffe3188e2b1cf4c283a30aaa6f8cc222

@@ -44,7 +44,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0205 | File or folder name is not lowercase ASCII (a-z, 0-9, `_`, `-`) |
 | E0206 | Name exists in several files, or several modules have the same short name; state which one (with `use ... as` for a module) |
 | E0207 | Two names become identical once diacritics are removed (`chủ_đề` and `chu_de`) |
-| E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0 |
+| E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0, and a `[permissions]` with a kind it does not take or a value of the wrong shape (`read = "data"` for `read = ["data"]`, `tasks = "yes"`; core.md §5.17) |
 | E0210 | Duplicate declaration name in one file (the first declaration is the one used), or same name as a built-in type |
 | E0211 | Type does not exist, or a flow input has no type |
 | E0212 | Duplicate field name or duplicate choice |
@@ -107,7 +107,13 @@ Messages are printed in English so they are easy to search for. Each message com
 
 | Code | Meaning |
 |---|---|
+| E0401 | `try` before something that is not an operation that can fail for reasons outside the program: a computation, a `run`, a `stop` (core.md §5.17, spec/system.md §6.4) |
+| E0403 | A line that starts with `try` and keeps nothing, so a failure would go unseen: keep the outcome (`set r to try ...`) and look at it, or write `otherwise` |
 | E0404 | An integer of fixed width above 8 bits without its order: write `unsigned 32 bit little endian` or `unsigned 32 bit big endian` (spec/system.md §5.4) |
+| E0420 | A path written out that leads outside the project and every folder `[permissions]` grants to read (core.md §5.17, spec/system.md §7.2). The note gives the line to add to `prom.toml`, or for a single file the `prom run --allow` that grants it |
+
+`or stop` on a value that is not an outcome is E0250, as any value of the
+wrong type.
 
 ## Warnings
 
@@ -142,6 +148,8 @@ Some problems can only be seen while a flow runs: a number that is 0, a list tha
 | `unsigned 64 bit ... at` on a value above the largest integer | `` `unsigned 64 bit little endian at`: the value is above the largest whole number (9223372036854775807); read it as `signed 64 bit little endian` to keep its bits `` |
 | `float ... at` on bytes that are infinite or not a number | `` `float 32 bit little endian at`: the bytes are not a number prom can hold (infinite, or not a number) `` |
 | `read file p` refused or failed | `` `read file "notes.txt"`: no such file in the project ``, also `the path is empty`, `the path must be relative to the project root, not absolute`, ``the path must stay inside the project (no `..`)``, `the path leads outside the project`, `the file is not text in UTF-8`, `can't read it: ...` |
+| `read text of file p`, `read bytes of file p` or `file p exists` refused or failed, without `try` (core.md §5.17) | `` `read text of file "notes.txt"`: no such file in the project ``, the same reasons as `read file`, and where the project grants folders outside it `the path is outside the project and the folders granted to read`, `the path leads outside the project and the folders granted to read`, `no such file` (outside the project). With `try` the same message is the `message` of the outcome's problem |
+| `x or stop` on an outcome that failed | `` "data/a.txt": no such file in the project ``: the problem's path in quotes, then its message. It is a stop, as `stop with` is: a test expects it with `expect stop` |
 | A field of a value that is missing | `` can't read the field `total`: the value is missing; check it with `is not missing` first `` |
 | A field of an option of a choice with fields, on a value of another option | `` can't read the field `name`: the value is not `question` `` |
 | `set t[k] to x` with `x` missing | ``can't keep `missing` in table `t` (key "k"); use `remove` to take a key out`` |

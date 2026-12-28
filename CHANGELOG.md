@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Failure as a value and permissions (PROM-168, M12 S4; spec/core.md
+  §5.17, spec/system.md §6 and §7, spec/typed.md §6.81). `read text of file
+  p`, `read bytes of file p` and `file p exists` read files; `try` before
+  one of them (or before `read file p`) gives an `outcome of X` instead of
+  stopping the run: `done` with its `value`, or `failed` with a `system
+  problem` (`kind`, `message`, `path`, `code`), looked into with `when`,
+  `if`, `r otherwise d` and `r or stop`, handed on by flows that `give
+  outcome of X`, and made with `outcome.done { value: ... }` and
+  `outcome.failed { problem: ... }`. E0401 (`try` before something that
+  cannot fail for outside reasons), E0403 (a line that tries and keeps
+  nothing). `[permissions]` in prom.toml grants folders outside the project
+  to read (`read = ["../shared", "~/data"]`; `write`, `environment`, `run`,
+  `network`, `tasks` and `unsafe` are checked and grant nothing yet); a
+  path written out that no grant covers is E0420; a path worked out while
+  running is refused then (kind `refused`). A single file is granted more
+  for one run with `prom run --allow read=...`, named in the trace.
+  `prom check` shows flows that read files as `system reads files`. After
+  `if x is o` whose branch ends the flow, and in `otherwise:`, a choice
+  with fields knows its one other option. Existing programs check and run
+  as before: no word is a keyword, `read file` keeps its messages, and a
+  path of it written out is still refused only while running.
 - `bytes` (PROM-163, M12 S3; spec/core.md §5.16, spec/system.md §5,
   spec/typed.md §6.77), a built-in type for what files and protocols
   carry: `empty bytes`, `t as bytes` (the UTF-8 of a text, sharing its

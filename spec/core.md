@@ -654,6 +654,7 @@ flow utf8_size t as text, gives integer:
 
 - `path` starts at the project root (§2.1), like `knowledge`. It must stay inside the project: an absolute path, a `..`, or a link that leads outside stops the run with an error. So does a file that does not exist or is not UTF-8 text.
 - The AI never sees the file unless you pass the text to a question in `about`.
+- A project whose `prom.toml` grants folders outside it (§5.17) may read there too. Unlike the operations of §5.17, `read file` with a path written out outside the project and its grants is not an error before running (E0420): it is refused while running, as it always was, so a program accepted before is accepted now. `read text of file`, `read bytes of file` and `file p exists` (§5.17) also read files, and can be tried with `try`; so can `read file`.
 
 **Flows that run themselves**
 
@@ -990,6 +991,125 @@ flow size_of h as bytes, gives integer, optional:
 - A project may still declare a type named `bytes`; it then means that
   type in that project.
 
+### 5.17. Failure as a value: `outcome`, `try`, permissions (advanced)
+
+Some operations can fail for reasons outside the program: a file is not
+there, or the program may not read it. Written plainly, such a failure
+stops the run with an error, as `read file` always did. Written after
+`try`, the operation gives an **outcome** instead, a value the flow looks
+into and decides on (spec/system.md §6).
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `read text of file p` | text | the content of the file `p`, which must be UTF-8 text |
+| `read bytes of file p` | bytes | the content of the file `p`, any bytes (§5.16) |
+| `file p exists` | yes/no | whether `p` is a file. A file that is not there is `no`; a path the project may not read stops the run |
+| `try <operation>` | outcome of X | the operation's value, or what went wrong, as a value: `try read text of file p` is an `outcome of text` |
+| `x or stop` | X | the value of the outcome `x`, or the run stops with its problem's message: `"data/a.txt": no such file in the project` |
+| `x otherwise d` | X | the value of the outcome `x`, or `d` when it failed (§5.15) |
+
+`p` starts at the project root, as `read file` does; a path outside the
+project (a `..`, an absolute path, `~` for the home folder) is read only
+where `prom.toml` grants it (below). `try` goes before `read file p` too.
+
+An outcome is a built-in choice with fields (§5.13):
+
+```
+outcome of X is one of:
+    done has:
+        value: X
+    failed has:
+        problem: system problem
+
+system problem has:
+    kind: problem kind
+    message: text                 "what the system said, in English"
+    path: text, optional          "the file involved"
+    code: integer, optional       "the system's own error number"
+
+problem kind is one of:
+    "not found", "not allowed", "already exists", "not a folder",
+    "is a folder", "not empty", "not valid", "timed out", "closed",
+    "interrupted", "no room", "too large", refused, "not available", other
+```
+
+`refused` is prom's own refusal: the path is outside the project and what
+it is granted. `"not allowed"` is the system's. In S4 a file not there is
+`"not found"`, text that is not UTF-8 is `"not valid"`, and an empty path
+is `"not valid"` too.
+
+```prom
+flow config_of folder as text, gives outcome of text:
+    set r to try read text of file folder + "/settings.txt"
+    if r is failed and kind of problem of r is "not found":
+        set r to try read text of file folder + "/defaults.txt"
+    finish with r
+
+flow config, gives text:
+    set r to run config_of with folder: "config"
+    when r is done:
+        finish with value of r
+    when r is failed:
+        finish with "no config: " + message of problem of r
+```
+
+- Everything that works on a choice with fields works on an outcome:
+  `when r is done:` / `when r is failed:`, `if r is failed`, and its fields
+  read where the option is known. After `if r is failed:` with a branch
+  that ends the flow, `value of r` is known; so is `problem of r` in the
+  `otherwise:` of a `when` that handled `done`. This holds for every
+  choice with fields of two options, and in `otherwise:` for the one
+  option left.
+- `finish with r` hands an outcome on as it is. To hand on the failure of
+  an outcome of another type, make a new one: `finish with outcome.failed
+  { problem: problem of r }`, and `outcome.done { value: n }` for a value;
+  the type comes from where it goes.
+- `x or stop` stops the run as `stop with` does, so a test expects it with
+  `expect stop: "..."` (§8). Without `try`, a failure is the run's error:
+  `` `read text of file "a.txt"`: no such file in the project ``.
+- `try` goes only before an operation that can fail for reasons outside
+  the program (E0401): not before a computation, a `run` or a `stop`. A
+  line that starts with `try` and keeps nothing is an error (E0403): keep
+  the outcome and look at it, or write `otherwise`. `or stop` needs an
+  outcome (E0250).
+- `try` is special only right before such an operation, and `outcome`,
+  `problem` and `kind` are names everywhere else. A project that declares
+  a type named `outcome` keeps it, and then writes the built-in options as
+  `outcome of X` types only.
+
+**Permissions.** A program may read the files of its own project, and
+nothing else, unless its `prom.toml` grants more:
+
+```toml
+[permissions]
+read = ["../shared", "~/.config/invoices", "/srv/data"]
+```
+
+- `read` lists folders the program may also read: relative ones start at
+  the project root, `~` is the home folder, `"*"` is every folder. Paths
+  are compared after links are followed, so a link out of a granted folder
+  is refused.
+- The checker finds which flows read files, as it finds which flows ask
+  the AI: a path written out that leads outside the project and every
+  granted folder is an error at its line (E0420), with the line to add.
+  A path worked out while running is checked then: outside the grants, the
+  operation fails with kind `refused`, or stops the run without `try`.
+- `[permissions]` also takes `write`, `environment`, `run`, `network`,
+  `tasks` and `unsafe` (spec/system.md §7.2), for operations that come in
+  later versions: they are checked now (E0209 for anything else) and grant
+  nothing yet.
+- A single file without `prom.toml` is granted more for one run with
+  `prom run <file> --allow read=../shared` (several kinds: `--allow
+  read=a,read=b`); the trace of the run names it. `--allow` is refused in
+  a project with `prom.toml` (exit code 2): grant it there. No permission
+  ever comes from an environment variable.
+- `prom check` shows a flow that reads files, or runs one that does, as
+  `system reads files` (`ai reads files` when it also asks the AI), as it
+  shows `ai` for a flow that asks the AI (§6.3).
+- An executable made by `prom build` and the playground read only their
+  own copies of the project's `.md` and `.txt` files, as `read file` does
+  there, and nothing outside the project.
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.
@@ -1011,7 +1131,7 @@ Prom guarantees the path, not the exact words the AI returns. Answers are only g
 So a run is reproduced exactly by giving it the same inputs and the same answers. `prom replay` does this from a saved trace, without calling the AI, and reports the first question where a changed program asks something else ([trace.md](trace.md)).
 
 ### 6.3. AI flows and deterministic flows
-A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that uses `read file` also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is.
+A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that reads files (`read file`, `read text of file`, ... §5.17), or calls one that does, also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is: `ai`, `fixed`, or `system` followed by what it does outside (`system reads files`).
 
 ---
 

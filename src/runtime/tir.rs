@@ -424,6 +424,13 @@ pub enum KFn {
     /// value is handed over (`Inst::Kernel` followed by its drop) and
     /// held once.
     SetIntAt(u32),
+    /// An operation of the system layer on a path (spec/system.md §8;
+    /// `system::Op::code`: the operation, and whether `try` is before it,
+    /// which makes it give an outcome).
+    System(u32),
+    /// `x or stop` (spec/system.md §6.3), on an outcome: its value, or the
+    /// run stops with its problem's message.
+    OrStop,
 }
 
 /// The operations on `dyn` values: today's runtime operations, with their
@@ -1115,6 +1122,32 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 None
             }
         }
+        KFn::OrStop => match args {
+            [t] => match ty(*t) {
+                Type::Outcome(v) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        },
+        // The system layer (spec/system.md §6, §8): the value, or with
+        // `try` the outcome of it, interned when the program has one.
+        KFn::System(code) => {
+            use crate::runtime::system::Op;
+            let (op, tried) = Op::of_code(code)?;
+            if n != 1 || !is(0, text) {
+                return None;
+            }
+            let value = match op {
+                Op::ReadFile | Op::ReadText => text,
+                Op::ReadBytes => find(Type::Bytes)?,
+                Op::Exists => find(Type::YesNo)?,
+            };
+            if tried {
+                find(Type::Outcome(value))
+            } else {
+                Some(value)
+            }
+        }
         // `bytes` (spec/system.md §5): a type of its own, interned when
         // the program has a value of it.
         _ => {
@@ -1706,11 +1739,9 @@ impl Verifier<'_> {
             }
             Inst::IsOption { dst, src, option } => {
                 self.yes_no(dst)?;
-                match self.get(src)? {
-                    Type::Choice { options, .. } => {
-                        self.need((option as usize) < options.len(), "no such option")
-                    }
-                    other => Err(format!("an option of {other:?}")),
+                match self.types.options(self.reg(src)?) {
+                    Some(options) => self.need((option as usize) < options.len(), "no such option"),
+                    None => Err(format!("an option of {:?}", self.get(src)?)),
                 }
             }
             Inst::Len { dst, src } => {
@@ -1972,11 +2003,12 @@ impl Verifier<'_> {
                 };
                 self.block(s.default)?;
                 let ty = self.get(src)?;
+                let options = self.types.options(self.reg(src)?);
                 for (c, b) in s.cases.iter() {
                     self.block(*b)?;
                     let ok = match (c, ty) {
-                        (Case::Option(o), Type::Choice { options, .. }) => {
-                            (*o as usize) < options.len()
+                        (Case::Option(o), Type::Choice { .. } | Type::Outcome(_)) => {
+                            options.is_some_and(|options| (*o as usize) < options.len())
                         }
                         (Case::Text(_), Type::Text | Type::Choice { .. } | Type::Dyn) => true,
                         _ => false,
@@ -2101,12 +2133,12 @@ impl Tir {
     }
 
     fn option_name(&self, types: &Types, r: Reg, o: u32) -> String {
-        match types.get(self.ty(r)) {
-            Type::Choice { options, .. } => options
+        match types.options(self.ty(r)) {
+            Some(options) => options
                 .get(o as usize)
                 .cloned()
                 .unwrap_or_else(|| format!("#{o}")),
-            _ => format!("#{o}"),
+            None => format!("#{o}"),
         }
     }
 

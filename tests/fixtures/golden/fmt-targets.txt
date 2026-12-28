@@ -1,8 +1,8 @@
 bench	6c62272e07bb014262b821756295c58d
 editors	3fd6dd8df954c04568a88fd9361f11c8
 examples	6c62272e07bb014262b821756295c58d
-selfhost	6c62272e07bb014262b821756295c58d
-tests/fixtures	35fde6d57bded133cc449afdcbc36142
+selfhost	ecfc358b289986486709ea7f1a2ebac5
+tests/fixtures	eb32ddad720fb17818c65f85ab994408
 old	8f63c83cbb899a1f7c111b790de035d6
 bench/programs/choices.prom	6c62272e07bb014262b821756295c58d
 bench/programs/collatz.prom	6c62272e07bb014262b821756295c58d
@@ -47,7 +47,7 @@ selfhost/samples/prompts.prom	3c5d7413db4545ef966a596c506c4d90
 selfhost/samples/symbols.prom	2169f8059fdfde703b78a53da641742a
 selfhost/samples/texts.prom	45329d50c5cdcc5d61d8ddf682ac3fe3
 selfhost/statements.prom	6c62272e07bb014262b821756295c58d
-selfhost/values.prom	6c62272e07bb014262b821756295c58d
+selfhost/values.prom	ecfc358b289986486709ea7f1a2ebac5
 old/old_0.prom	51155c64818c96fc7370806d4761b839
 old/old_1.prom	cbf25a004e326b31e9c7eb793984efde
 old/old_2.prom	54a8b3f97c804aec61babcc59ae55a53

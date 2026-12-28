@@ -512,6 +512,7 @@ impl<'a> Reader<'a> {
             "yes_no_type" => TypeRef::YesNo(span),
             "list_type" => TypeRef::List(Box::new(self.ty(field(t, "item")?)?), span),
             "table_type" => TypeRef::Table(Box::new(self.ty(field(t, "item")?)?), span),
+            "outcome_type" => TypeRef::Outcome(Box::new(self.ty(field(t, "item")?)?), span),
             "one_of_type" => {
                 // `one of a, "b c", d`
                 let first = self.at(s)? + 2;

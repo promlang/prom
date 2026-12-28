@@ -138,6 +138,9 @@ pub enum TypeRef {
     OneOf(Vec<Ident>, Span),
     /// `table of X`: a lookup table from text keys to values of type X.
     Table(Box<TypeRef>, Span),
+    /// `outcome of X` (spec/system.md §6.2): `done` with a value of type X,
+    /// or `failed` with a `system problem`.
+    Outcome(Box<TypeRef>, Span),
 }
 
 impl TypeRef {
@@ -147,7 +150,8 @@ impl TypeRef {
             TypeRef::YesNo(s)
             | TypeRef::List(_, s)
             | TypeRef::OneOf(_, s)
-            | TypeRef::Table(_, s) => *s,
+            | TypeRef::Table(_, s)
+            | TypeRef::Outcome(_, s) => *s,
         }
     }
 }

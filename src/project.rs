@@ -31,6 +31,9 @@ pub struct Config {
     /// How many times one `repeat while` loop may run before the run stops
     /// (`[run] max_repeat`).
     pub max_repeat: u64,
+    /// What the program may do outside its project (`[permissions]`,
+    /// spec/system.md §7), or what `prom run --allow` grants a single file.
+    pub permissions: crate::permissions::Permissions,
 }
 
 /// The default for `[run] max_repeat`.
@@ -52,6 +55,7 @@ impl Default for Config {
             models,
             exclude: vec![],
             max_repeat: MAX_REPEAT,
+            permissions: Default::default(),
         }
     }
 }
@@ -364,6 +368,17 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 /// ([`files_under`]), in the walk that finds its modules; `told` is told
 /// the target and the root once found, then the text of each module once
 /// it is read, in order.
+/// Whether `target` (a file or folder) is in a project with `prom.toml`,
+/// found as loading finds it.
+pub fn has_config(target: &Path) -> bool {
+    let target = canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let start = match target.is_dir() {
+        true => target.as_path(),
+        false => target.parent().unwrap_or(Path::new(".")),
+    };
+    start.ancestors().any(|d| d.join(CONFIG_FILE).is_file())
+}
+
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
@@ -394,7 +409,14 @@ fn load_parts(
             let cfg = parse_config(fid, sources.get(fid).text(), &mut diags);
             (dir, cfg, true)
         }
-        None => (start_dir.clone(), Config::default(), false),
+        // A single file: the defaults, and what `prom run --allow` granted.
+        None => {
+            let cfg = Config {
+                permissions: crate::permissions::allowed(),
+                ..Config::default()
+            };
+            (start_dir.clone(), cfg, false)
+        }
     };
     if let Some(told) = told {
         told.root(&target, &root);
@@ -684,6 +706,12 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
                         .into(),
                 ),
             },
+        }
+    }
+    if let Some(p) = table.get("permissions") {
+        match crate::permissions::parse(p) {
+            Ok(p) => cfg.permissions = p,
+            Err(e) => err(diags, e),
         }
     }
     if let Some(scan) = table.get("scan").and_then(|v| v.as_table())

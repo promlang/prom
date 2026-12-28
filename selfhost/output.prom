@@ -149,11 +149,16 @@ flow summary_of report as checker.report and errors as integer and warnings as i
             set kind to "fixed "
             if uses_ai of f:
                 set kind to "ai    "
+            else if count of system of f is more than 0:
+                # A system flow (spec/system.md §7.2, §18 Q8).
+                set kind to "system"
             set name to name of f
             set size to length of name
             if size is less than 12:
                 set name to name + characters 1 to 12 - size of spaces
             set line to "  flow " + name + " " + kind
+            if count of system of f is more than 0:
+                set line to line + " " + (system of f joined with ", ")
             if count of steps of f is more than 0:
                 set line to line + " asks: " + (steps of f joined with ", ")
             if tests of f is more than 0:

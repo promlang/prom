@@ -432,6 +432,12 @@ impl<'p> Replay<'p, '_> {
                     Type::Table(self.ty(inner)?)
                 } else if let Some(inner) = text.strip_prefix("optional ") {
                     Type::Optional(self.ty(inner)?)
+                } else if let Some(inner) = text.strip_prefix("outcome of ") {
+                    // spec/system.md §6.2: with its options.
+                    let inner = self.ty(inner)?;
+                    return Ok(self.types.outcome(inner));
+                } else if text == "system problem" {
+                    return Ok(self.types.problem());
                 } else if text.starts_with("record ") {
                     return self.record(text);
                 } else if text.starts_with("choice ") {

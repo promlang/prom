@@ -999,3 +999,183 @@ fn prom_build_explains_what_it_needs() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("cannot run:"), "{err}");
 }
+
+/// Permissions (spec/system.md §7, typed.md §6.81): a project that grants a
+/// folder outside it to read (`[permissions]` in prom.toml) reads there,
+/// with `read text of file`, `read bytes of file`, `file p exists` and
+/// `read file`, and is refused anywhere else; a single file is granted more only by `prom run --allow`, which
+/// a project with prom.toml refuses; a path written out that no grant
+/// covers is an error before running (E0420). Every engine gives the same
+/// output, messages and exit code, byte for byte, and the trace names what
+/// was granted.
+#[test]
+fn permissions_hold_on_every_engine() {
+    let dir = scratch("permissions");
+    let outside = dir.join("outside");
+    let project = dir.join("project");
+    let lone = dir.join("lone");
+    for d in [&outside, &project, &lone] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(outside.join("shared.txt"), "shared\n").unwrap();
+    std::fs::write(outside.join("raw.dat"), [0xff_u8, 0xfe, 0x01]).unwrap();
+    std::fs::write(dir.join("closed.txt"), "closed\n").unwrap();
+    std::fs::write(
+        project.join("prom.toml"),
+        "[project]\nname = \"granted\"\n\n[permissions]\nread = [\"../outside\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("main.prom"),
+        r#"flow granted, gives text:
+    finish with read text of file "../outside/shared.txt"
+
+flow raw, gives list of text:
+    set t to try read text of file "../outside/raw.dat"
+    set b to try read bytes of file "../outside/raw.dat"
+    set out to []
+    when t is failed:
+        add kind of problem of t as text + ": " + message of problem of t to out
+    otherwise:
+        add "text" to out
+    add (b otherwise empty bytes) as hex to out
+    finish with out
+
+flow there name as text, gives yes/no:
+    finish with file "../outside/" + name exists
+
+flow elsewhere name as text, gives text:
+    set r to try read text of file "../" + name
+    when r is failed:
+        finish with kind of problem of r as text + ": " + message of problem of r
+    otherwise:
+        finish with value of r
+
+flow untried name as text, gives text:
+    finish with read text of file "../" + name
+
+flow kept_in name as text, gives text:
+    finish with read file ("../outside/" + name)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        lone.join("lone.prom"),
+        "flow shared, gives text:\n    finish with read text of file \"../outside/shared.txt\"\n",
+    )
+    .unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let file = project.join("main.prom");
+    let lone_file = lone.join("lone.prom");
+    let runs: Vec<(&Path, Vec<&str>)> = vec![
+        (&file, vec!["--flow", "granted"]),
+        (&file, vec!["--flow", "raw"]),
+        (&file, vec!["--flow", "there", "shared.txt"]),
+        (&file, vec!["--flow", "there", "none.txt"]),
+        (&file, vec!["--flow", "elsewhere", "closed.txt"]),
+        (&file, vec!["--flow", "elsewhere", "outside/none.txt"]),
+        (&file, vec!["--flow", "elsewhere", "outside/shared.txt"]),
+        (&file, vec!["--flow", "untried", "closed.txt"]),
+        (&file, vec!["--flow", "kept_in", "shared.txt"]),
+        (&file, vec!["--allow", "read=..", "--flow", "granted"]),
+        (&lone_file, vec![]),
+        (&lone_file, vec!["--allow", "read=../outside"]),
+        (&lone_file, vec!["--allow", "read=../elsewhere"]),
+        (&lone_file, vec!["--allow", "listen=1"]),
+    ];
+    let run = |engine: &str, target: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(target.parent().unwrap())
+            .arg("run")
+            .arg(target)
+            .args(args)
+            .arg("--no-trace")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        ran(cmd.output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let mut got = vec![];
+    for (target, args) in &runs {
+        let want = run("vm", target, args);
+        for engine in &engines[1..] {
+            assert_eq!(
+                run(engine, target, args),
+                want,
+                "{engine}, {} {args:?}",
+                target.display()
+            );
+        }
+        got.push(want);
+    }
+    let out = |i: usize| (got[i].code, got[i].stdout.trim_end().to_string());
+    let err = |i: usize| got[i].stderr.clone();
+    assert_eq!(out(0), (Some(0), "shared".to_string()));
+    assert_eq!(
+        out(1).1,
+        "[\n  \"not valid: the file is not text in UTF-8\",\n  \"fffe01\"\n]"
+    );
+    assert_eq!(out(2), (Some(0), "true".to_string()));
+    assert_eq!(out(3), (Some(0), "false".to_string()));
+    assert_eq!(
+        out(4).1,
+        "refused: the path is outside the project and the folders granted to read"
+    );
+    assert_eq!(out(5).1, "not found: no such file");
+    assert_eq!(out(6).1, "shared");
+    assert_eq!(out(7).0, Some(1));
+    assert!(
+        err(7).contains(
+            "`read text of file \"../closed.txt\"`: the path is outside the project and the folders granted to read"
+        ),
+        "{}",
+        err(7)
+    );
+    assert_eq!(out(8), (Some(0), "shared".to_string()));
+    assert_eq!(out(9).0, Some(2));
+    assert!(
+        err(9).contains("--allow is for a single file"),
+        "{}",
+        err(9)
+    );
+    assert_eq!(out(10).0, Some(1));
+    assert!(err(10).contains("E0420"), "{}", err(10));
+    assert!(
+        err(10).contains("prom run --allow read=../outside"),
+        "{}",
+        err(10)
+    );
+    assert_eq!(out(11), (Some(0), "shared".to_string()));
+    assert_eq!(out(12).0, Some(1));
+    assert!(err(12).contains("E0420"), "{}", err(12));
+    assert_eq!(out(13).0, Some(2));
+    assert!(
+        err(13).contains("`listen` is not a permission"),
+        "{}",
+        err(13)
+    );
+
+    // The trace of a run names what it was granted.
+    let mut cmd = isolated(&prom_exe(), &providers);
+    cmd.current_dir(&lone)
+        .arg("run")
+        .arg(&lone_file)
+        .args(["--allow", "read=../outside"]);
+    let r = ran(cmd.output().unwrap());
+    assert_eq!(r.code, Some(0), "{r:?}");
+    let traces = files_in(&lone.join(".prom-traces"));
+    let trace: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&traces[0]).unwrap()).unwrap();
+    assert_eq!(
+        trace["permissions"],
+        serde_json::json!({"read": ["../outside"]})
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

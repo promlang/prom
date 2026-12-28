@@ -1165,6 +1165,25 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
                 set ok to run is_option with code: peek_2
         set e to run last_end with at: at of s
         finish with run read_type with n: { kind: "one_of_type", line: line of start, col: col of start, end_line: line of e, end_col: col of e, options: options }, after: s
+    if k is "name":
+        set w to run text_at with at: at of after
+        if w is "outcome" and k2 is "of":
+            # `outcome of X` (spec/system.md §6.2).
+            set item_2 to run type_of with after: { at: at of after + 2, errors: errors of after }, one_of: no
+            if not ok of item_2:
+                finish with item_2
+            finish with run read_type with n: { kind: "outcome_type", line: line of start, col: col of start, end_line: end_line of node of item_2, end_col: end_col of node of item_2, item: item 1 of (types of item_2 otherwise an empty list) }, after: next of item_2
+        set two to no
+        if w is "system":
+            set two to run word_is with at: at of after + 1, word: "problem"
+        else if w is "problem":
+            set two to run word_is with at: at of after + 1, word: "kind"
+        if two:
+            # The built-in types `system problem` and `problem kind`: one
+            # name of two words.
+            set e_2 to run end_of with at: at of after + 1
+            set second to run text_at with at: at of after + 1
+            finish with run read_type with n: { kind: "named_type", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, name: w + " " + second }, after: { at: at of after + 2, errors: errors of after }
     set name to run qual_name
     if not ok of name:
         finish with run failed with after: next of name
@@ -2195,11 +2214,19 @@ flow or_after cur as cursor and first as value_read and in_list as yes/no, gives
         finish with left
     set peek to run peek with at: at of next of left
     repeat while peek is "or":
-        set right to run and_expression with after: { at: at of next of left + 1, errors: errors of next of left }, whole: ""
-        if not ok of right:
-            finish with right
-        # A binary node starts where its left side starts.
-        set left to run value_of with n: { kind: "binary", line: line of value of left, col: col of value of left, end_line: end_line of value of right, end_col: end_col of value of right, op: "or", left: value of left, right: value of right }, after: next of right
+        set or_at to at of next of left
+        set stops to run peek with at: or_at + 1
+        if stops is "stop":
+            # `x or stop` (spec/system.md §6.3): `stop` is not a value, so
+            # this is never a yes/no `or`.
+            set e to run end_of with at: or_at + 1
+            set left to run builtin_call with name: "or stop", word: or_at, from: { line: line of value of left, col: col of value of left }, to: e, arguments: [value of left], after: { at: or_at + 2, errors: errors of next of left }
+        else:
+            set right to run and_expression with after: { at: or_at + 1, errors: errors of next of left }, whole: ""
+            if not ok of right:
+                finish with right
+            # A binary node starts where its left side starts.
+            set left to run value_of with n: { kind: "binary", line: line of value of left, col: col of value of left, end_line: end_line of value of right, end_col: end_col of value of right, op: "or", left: value of left, right: value of right }, after: next of right
         set peek to run peek with at: at of next of left
     finish with left
 
@@ -2716,6 +2743,29 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
             set starts to run value_starts with at: at + 2
             if starts:
                 set name to "read_file"
+        else if k_2 is "name":
+            # `read text of file p`, `read bytes of file p` (spec/system.md
+            # §8.2).
+            set what to run text_at with at: at + 1
+            set k_3 to run peek with at: at + 2
+            set file_2 to run word_is with at: at + 3, word: "file"
+            if what is one of "text", "bytes" and k_3 is "of" and file_2:
+                set starts_2 to run value_starts with at: at + 4
+                if starts_2:
+                    finish with run read_phrase with what: what
+    if name is "" and w is "file" and k_2 is not "of":
+        # `file p exists` (spec/system.md §8.3); without `exists` after the
+        # value, `file` is a name.
+        set starts_3 to run value_starts with at: at + 1
+        if starts_3:
+            set found_2 to run exists_phrase
+            if ok of found_2:
+                finish with found_2
+    if name is "" and w is "try" and k_2 is not "of":
+        # `try` before an operation (spec/system.md §6): an outcome.
+        set starts_4 to run value_starts with at: at + 1
+        if starts_4:
+            finish with run try_phrase
     if name is "":
         # `lines of invoice`: a field written in words, `invoice.lines`.
         if k_2 is "of" and fields and w is not "table":
@@ -2728,6 +2778,43 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         finish with value
     set start to run place_of with at: at
     finish with run builtin_call with word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+
+# `read text of file p` and `read bytes of file p` (spec/system.md §8.2),
+# at `at of after`: the built-in named by the words, on the path, a value
+# at the level of `+` (`read text of file folder + "/notes.md"`).
+flow read_phrase cur as cursor and after as spot and fields as yes/no and what as text, gives value_read:
+    set at to at of after
+    set path to run additive with after: { at: at + 4, errors: errors of after }, whole: "", in_list: no
+    if not ok of path:
+        finish with path
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "read " + what + " of file", word: at, from: start, to: { line: end_line of value of path, col: end_col of value of path }, arguments: [value of path], after: next of path
+
+# `file p exists` (spec/system.md §8.3), at `at of after`: the built-in
+# `file exists` on the path, a value at the level of `+`; not ok (and
+# nothing said) when `exists` does not follow it.
+flow exists_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set path to run additive with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
+    if not ok of path:
+        finish with path with ok: no, next: after
+    set word_at to at of next of path
+    set exists to run word_is with at: word_at, word: "exists"
+    if not exists:
+        finish with path with ok: no, next: after
+    set start to run place_of with at: at
+    set e to run end_of with at: word_at
+    finish with run builtin_call with name: "file exists", word: at, from: start, to: e, arguments: [value of path], after: { at: word_at + 1, errors: errors of next of path }
+
+# `try` and the operation after it (spec/system.md §6), at `at of after`:
+# the built-in `try` on that operation, read as one phrase.
+flow try_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set operation to run of_phrase with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
+    if not ok of operation:
+        finish with operation
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "try", word: at, from: start, to: { line: end_line of value of operation, col: end_col of value of operation }, arguments: [value of operation], after: next of operation
 
 # `position of p in t` and `position of p in t from i` (spec/system.md
 # §3), at `at of after`: not ok (and nothing said) when `in` does not

@@ -86,6 +86,23 @@ fn bytes() -> Vec<(String, String)> {
     )]
 }
 
+/// The offline tests of outcomes (spec/typed.md §6.81): `outcome of X`,
+/// `system problem`, the system's kernel functions and `or stop`, with the
+/// project's file they read.
+fn outcomes() -> Vec<(String, String)> {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/offline/outcomes");
+    ["main.prom", "prom.toml", "data/note.txt"]
+        .iter()
+        .map(|f| {
+            (
+                f.to_string(),
+                std::fs::read_to_string(dir.join(f)).expect("text"),
+            )
+        })
+        .collect()
+}
+
 fn unsound() -> Vec<(String, String)> {
     vec![("main.prom".into(), UNSOUND.to_string())]
 }
@@ -240,7 +257,7 @@ fn run(p: &Project, m: usize, name: &str, inputs: serde_json::Value, dynamic: bo
 
 #[test]
 fn a_carried_program_is_the_program_made() {
-    for files in [support(), engine_tests(), unsound(), bytes()] {
+    for files in [support(), engine_tests(), unsound(), bytes(), outcomes()] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
         let there = carried(&files, bytes.clone()).expect("carried");
@@ -273,6 +290,59 @@ fn a_carried_program_runs_as_the_program_made() {
             "cut",
             serde_json::json!({"l": [1, 2, 3, 250, 7], "a": 2, "z": 4}),
         ),
+        (outcomes(), "note", serde_json::json!({})),
+        (
+            outcomes(),
+            "described",
+            serde_json::json!({"name": "note.txt"}),
+        ),
+        (
+            outcomes(),
+            "described",
+            serde_json::json!({"name": "none.txt"}),
+        ),
+        (
+            outcomes(),
+            "first_line",
+            serde_json::json!({"name": "none.txt"}),
+        ),
+        (
+            outcomes(),
+            "or_stopped",
+            serde_json::json!({"name": "none.txt"}),
+        ),
+        (
+            outcomes(),
+            "untried",
+            serde_json::json!({"name": "none.txt"}),
+        ),
+        (
+            outcomes(),
+            "config_text",
+            serde_json::json!({"folder": "data"}),
+        ),
+        (outcomes(), "sized", serde_json::json!({"name": "none.txt"})),
+        (
+            outcomes(),
+            "sized_or_stop",
+            serde_json::json!({"name": "note.txt"}),
+        ),
+        (
+            outcomes(),
+            "kinds",
+            serde_json::json!({"names": ["note.txt", "none.txt", "../x"]}),
+        ),
+        (outcomes(), "maybe_default", serde_json::json!({"name": ""})),
+        (
+            outcomes(),
+            "exists_tried",
+            serde_json::json!({"path": "/etc/hosts"}),
+        ),
+        (
+            outcomes(),
+            "old_read_tried",
+            serde_json::json!({"path": "../x"}),
+        ),
         (
             unsound(),
             "tone",
@@ -296,6 +366,10 @@ fn a_carried_program_runs_as_the_program_made() {
             let want = run(&here, m, name, inputs.clone(), dynamic);
             let got = run(&there, m, name, inputs.clone(), dynamic);
             assert_eq!(want, got, "{name}, every value dyn: {dynamic}");
+            if name == "note" {
+                // The project's file is read from the copies carried.
+                assert!(got.starts_with("Ok(String(\"hello\\n\"))"), "{got}");
+            }
         }
     }
 }
@@ -354,7 +428,7 @@ fn with_checksum(modules: &[(String, Vec<u8>)], typed: &[u8], dynamic: &[u8]) ->
 
 #[test]
 fn bytes_that_are_not_a_lowered_program_are_refused() {
-    for files in [support(), unsound(), engine_tests(), bytes()] {
+    for files in [support(), unsound(), engine_tests(), bytes(), outcomes()] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);
         let parts = lowered::split(&good).expect("whole");

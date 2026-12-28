@@ -29,6 +29,7 @@ pub(crate) mod handoff;
 pub mod lsp;
 pub mod ops;
 pub mod output;
+pub mod permissions;
 pub mod project;
 pub(crate) mod prom_types;
 pub mod provider;

@@ -36,7 +36,9 @@ primitives), `src/cache/value_codec.rs` (values, §7.6).
   first in the type table (§4): `6` (`keep::FORMAT`). Version 6 added each
   flow's questions and whether its ownership is explicit (§7.10, §7.11),
   and is the first to name `bytes` (type 13, kernel functions 36 to 51,
-  values of kind 10: typed.md §6.77);
+  values of kind 10: typed.md §6.77), and of outcomes and system problems
+  (types 14 and 15, kernel functions 52 and 53, `typename` 5: typed.md
+  §6.81);
   versions 1 to 5 were only ever read by the build of prom that wrote them.
 - A reader takes one version of each and refuses any other. Changing any
   layout below changes the version.
@@ -152,9 +154,11 @@ field: str name, u32 type, bool optional
 | 11 | a choice | `opt (uint module, uint place)` where it is declared (none for `one of a, b` written in place), `list str` its options |
 | 12 | a structural record | `list (str name, u32 type)` |
 | 13 | bytes (typed.md §6.77) | |
+| 14 | outcome of (typed.md §6.81) | `u32` the type of its value |
+| 15 | system problem (typed.md §6.81) | |
 
-Refused (`Types::from_table`): a type there twice, a list, table, optional
-or structural record that names a type not before it in the table (a writer
+Refused (`Types::from_table`): a type there twice, a list, table, optional,
+outcome or structural record that names a type not before it in the table (a writer
 puts the types a type names first, as interning does), fields or options of a type not in the table or naming
 one. A table read back is checked against the project's declarations before
 it is used (`keep::types_declared`): every record type and declared choice
@@ -201,7 +205,7 @@ expect:   u8 1, list (list str) (each step, as dotted parts)
 `typename`, a type as written (`decls::TypeName`), by its first byte:
 `0` a name, `list str` its dotted parts; `1` yes/no; `2` `list of`, then a
 `typename`; `3` `one of`, `list str` the answers; `4` `table of`, then a
-`typename`.
+`typename`; `5` `outcome of`, then a `typename`.
 
 `lit`, a value written in a test (`decls::Lit`), by its first byte:
 
@@ -403,7 +407,9 @@ codes, 33 position, 34 unsigned text, 35 hex; on bytes (typed.md §6.77):
 36 bytes of a text, 37 bytes of a list, 38 text of bytes, 39 hex of bytes,
 40 digest, 41 byte at, 42 part of bytes, 43 join bytes, 44 starts with,
 45 ends with, 46 contains, 47 position, 48 an integer at (kind n), 49 an
-integer as bytes (kind n), 50 add a byte, 51 set an integer at (kind n).
+integer as bytes (kind n), 50 add a byte, 51 set an integer at (kind n);
+outside the program (typed.md §6.81): 52 an operation of the system (n
+below), 53 `or stop`.
 The same numbers name the kernel functions to the machine code
 (`keep::kfn_code`).
 
@@ -411,6 +417,11 @@ A kind of integer of fixed width (`runtime::bytes::IntKind::code`) is
 n = width in bytes (1, 2, 4 or 8) + 16 if signed + 32 if a float + 64 if
 big endian + 128 if its order is written. Refused: n of 256 or more, another
 width, a float of 1 or 2 bytes or not signed, big endian without its order.
+
+An operation of the system (`runtime::system::Op::code`) is n = 2 × the
+operation + 1 if it is tried (`try`, giving an outcome): operation 0 `read
+file`, 1 `read text of file`, 2 `read bytes of file`, 3 `file p exists`.
+Refused: n of 8 or more.
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a
 `binop` (`u8`: 0 or, 1 and, 2 `=`, 3 `≠`, 4 `<`, 5 `≤`, 6 `>`, 7 `≥`, 8 `+`,
@@ -530,6 +541,15 @@ refusal prints `<name>: the program in this executable cannot be read: <why>`
 and exits with 1; the flows lowered with every value `dyn` are refused when
 a run first needs them (§6.2). The machine code compiled ahead of time is found by each
 flow's fingerprint, as before (typed.md §6.2.1).
+
+What the project may read outside it (`[permissions]`, spec/system.md §7)
+travels in its `prom.toml`, among the files, and nothing else needs it: an
+executable reads only the copies of the project's files it holds, and
+refuses any other path, granted or not, as `read file` always has (typed.md
+§6.81). The checker's facts about options (narrowing) and what each flow
+does outside the program (`system reads files`) are not lowered: the TIR
+holds their result, the checks (`IsOption`, `OptionField`) and the kernel
+functions above.
 
 **The selfhost image** (`selfhost.image`, typed.md §6.50, format 7) holds,
 for each selfhost file, its declarations (§5) where it held a tree of them:

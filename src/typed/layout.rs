@@ -438,7 +438,7 @@ struct Builder<'t> {
 /// The fields of a record type: name, type, optional.
 fn fields_of(types: &Types, t: TypeId) -> Cow<'_, [FieldType]> {
     match types.get(t) {
-        Type::Record { .. } => Cow::Borrowed(types.fields(t).unwrap_or_default()),
+        Type::Record { .. } | Type::Problem => Cow::Borrowed(types.fields(t).unwrap_or_default()),
         Type::Structural(f) => Cow::Owned(
             f.iter()
                 .map(|(n, t)| (n.clone(), *t, matches!(types.get(*t), Type::Optional(_))))
@@ -449,12 +449,15 @@ fn fields_of(types: &Types, t: TypeId) -> Cow<'_, [FieldType]> {
 }
 
 fn is_record(types: &Types, t: TypeId) -> bool {
-    matches!(types.get(t), Type::Record { .. } | Type::Structural(_))
+    matches!(
+        types.get(t),
+        Type::Record { .. } | Type::Problem | Type::Structural(_)
+    )
 }
 
 /// Whether `t` is a choice with fields.
 fn is_variant(types: &Types, t: TypeId) -> bool {
-    matches!(types.get(t), Type::Choice { .. }) && types.variant(t).is_some()
+    matches!(types.get(t), Type::Choice { .. } | Type::Outcome(_)) && types.variant(t).is_some()
 }
 
 /// Whether a value of `t` never holds anything counted: an integer, a
@@ -472,7 +475,7 @@ impl Builder<'_> {
     /// record, or the record of `t, optional`.
     fn in_place_record(&self, t: TypeId) -> Option<TypeId> {
         match self.types.get(t) {
-            Type::Record { .. } | Type::Structural(_) => Some(t),
+            Type::Record { .. } | Type::Problem | Type::Structural(_) => Some(t),
             Type::Optional(i) => self.in_place_record(*i),
             _ => None,
         }
@@ -565,11 +568,13 @@ impl Builder<'_> {
             Type::Missing | Type::Nothing => (0, 1),
             Type::Dyn => (std::mem::size_of::<crate::value::Value>(), 8),
             Type::List(_) | Type::Table(_) => (8, 8),
-            Type::Choice { .. } if is_variant(self.types, t) && self.variant_in_place(t) => {
+            Type::Choice { .. } | Type::Outcome(_)
+                if is_variant(self.types, t) && self.variant_in_place(t) =>
+            {
                 (self.variant_size(t), 8)
             }
-            Type::Choice { .. } => (8, 8),
-            Type::Record { .. } | Type::Structural(_) => {
+            Type::Choice { .. } | Type::Outcome(_) => (8, 8),
+            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
                 if self.boxed(t) {
                     (8, 8)
                 } else {
@@ -635,19 +640,21 @@ impl Builder<'_> {
     fn niche(&mut self, t: TypeId) -> Niche {
         match self.types.get(t) {
             Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) => Niche::Same,
-            Type::Choice { .. } if is_variant(self.types, t) && self.variant_in_place(t) => {
+            Type::Choice { .. } | Type::Outcome(_)
+                if is_variant(self.types, t) && self.variant_in_place(t) =>
+            {
                 // Kept in place: a flag byte after it, as a record in
                 // place has (its `extra` word is not looked at when it is
                 // `missing`).
                 let (size, _) = self.size(t);
                 Niche::Flag { flag: size, at: 0 }
             }
-            Type::List(_) | Type::Table(_) | Type::Choice { .. } => Niche::Null,
+            Type::List(_) | Type::Table(_) | Type::Choice { .. } | Type::Outcome(_) => Niche::Null,
             Type::Text | Type::Bytes => Niche::Text,
             Type::YesNo => Niche::Byte(YES_NO_MISSING),
             Type::Number => Niche::Byte(NUMBER_MISSING),
             Type::Integer => Niche::Flag { flag: 0, at: 8 },
-            Type::Record { .. } | Type::Structural(_) => {
+            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
                 if self.boxed(t) {
                     Niche::Null
                 } else {
@@ -665,7 +672,7 @@ impl Builder<'_> {
             Type::Text | Type::Bytes => out.push(Ptr::Text(at)),
             Type::Dyn => out.push(Ptr::Dyn(at)),
             Type::List(_) | Type::Table(_) => out.push(Ptr::Block(at, t)),
-            Type::Choice { .. } if is_variant(self.types, t) => {
+            Type::Choice { .. } | Type::Outcome(_) if is_variant(self.types, t) => {
                 if self.variant_in_place(t) {
                     out.push(Ptr::Choice(at));
                     out.push(Ptr::Extra(at + VARIANT_EXTRA));
@@ -674,7 +681,9 @@ impl Builder<'_> {
                 }
             }
             Type::Choice { .. } => out.push(Ptr::Choice(at)),
-            Type::Record { .. } | Type::Structural(_) => {
+            // An outcome always has its options.
+            Type::Outcome(_) => out.push(Ptr::Block(at, t)),
+            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
                 if self.boxed(t) {
                     out.push(Ptr::Block(at, t));
                 } else {
@@ -895,14 +904,17 @@ impl Builder<'_> {
                 inner: i,
                 niche: self.niche(i),
             },
-            Type::Record { .. } | Type::Structural(_) => {
+            Type::Record { .. } | Type::Problem | Type::Structural(_) => {
                 let boxed = self.boxed(t);
                 Kind::Record {
                     body: self.body(t, 0),
                     boxed,
                 }
             }
-            Type::Choice { .. } if is_variant(self.types, t) => Kind::Variant(self.variant(t)),
+            Type::Choice { .. } | Type::Outcome(_) if is_variant(self.types, t) => {
+                Kind::Variant(self.variant(t))
+            }
+            Type::Outcome(_) => Kind::Variant(self.variant(t)),
             Type::Choice { ref options, .. } => Kind::Choice {
                 options: options.iter().map(|o| Text::from(o.as_str())).collect(),
             },

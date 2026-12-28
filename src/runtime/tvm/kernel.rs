@@ -370,8 +370,26 @@ impl<'p> Runtime<'p, '_> {
                     std::ptr::write(out as *mut Text, Text::from(t));
                 }
                 KFn::ReadFile => {
-                    let s = read_project_file(self.p, fl.text(fr, a[0]).as_str())?;
-                    std::ptr::write(out as *mut Text, Text::from(s));
+                    use crate::runtime::system::{Op, call};
+                    let Value::Text(s) =
+                        call(self.p, Op::ReadFile, false, fl.text(fr, a[0]).as_str())?
+                    else {
+                        unreachable!("the text of a file")
+                    };
+                    std::ptr::write(out as *mut Text, s);
+                }
+                // The system layer (spec/system.md §6, §8): the value, or
+                // with `try` its outcome, made in the register's layout.
+                KFn::System(code) => {
+                    use crate::runtime::system::{Op, call};
+                    let (op, tried) = Op::of_code(code).expect("a system operation");
+                    let v = call(self.p, op, tried, fl.text(fr, a[0]).as_str())?;
+                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
+                }
+                KFn::OrStop => {
+                    let v = l.to_dyn_in(fl.ty(a[0]), fl.at(fr, a[0]), Some(&mut self.tvm.cx));
+                    let x = crate::runtime::system::or_stop(&v)?;
+                    self.t_adopt_made(prog, fl, fr, dst, &x)?;
                 }
                 KFn::Characters => {
                     let chars = fl.text(fr, a[0]).characters();

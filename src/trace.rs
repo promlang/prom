@@ -168,6 +168,11 @@ pub fn to_json(run: &Run) -> Json {
     if let Some(r) = run.replay_of {
         out["replay_of"] = json!(r);
     }
+    // What the run was granted beyond the defaults (spec/system.md §7.2):
+    // `[permissions]` of prom.toml, or `prom run --allow`.
+    if !p.config.permissions.is_empty() {
+        out["permissions"] = p.config.permissions.to_json();
+    }
     out
 }
 

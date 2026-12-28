@@ -14621,6 +14621,167 @@ targets) fills about 135 MB and is swept while the tests run; a sweep
 removing some files' entries is now harmless, but those entries could be
 smaller (one entry per set of texts rather than per target).
 
+### 6.81. Failure as a value and permissions, as built (M12 S4, PROM-168)
+
+The fourth step of the system layer (spec/system.md §17): outcomes,
+`try`, `or stop` (§6 there) and permissions (§7), with the first
+operations that use them, `read text of file`, `read bytes of file` and
+`file p exists`. The language side is in core.md §5.17; where the design
+left a choice, system.md's *As built (S4)* says what was chosen.
+
+**Carried.** The lowered program's bytes (§6.79, spec/tir-codec.md) name
+all of it, at version 6, which no release has read: types 14 (`outcome
+of`, then its value's type) and 15 (`system problem`), kernel functions 52
+(an operation of the system, n = 2 × the operation + 1 if tried; any other
+n refused) and 53 (`or stop`), and `outcome of X` as written in a
+declaration (`typename` 5, `decls/codec.rs`). Nothing else is new there:
+narrowing and `system reads files` are the checker's and are not lowered,
+and a project's grants travel in its `prom.toml`, which an executable
+carries among its files but needs no more than before (it reads only the
+copies it holds). `tvm/carry_tests.rs` writes, reads back, runs (on the
+typed VM and with every value `dyn`) and damages the program of
+`tests/fixtures/offline/outcomes/`, as it does those of §6.79.
+
+**Names.** As in S1 to S3 (§6.75, §6.77), the parser names each operation
+by its words: `"read text of file"`, `"read bytes of file"`, `"file
+exists"` (`file <value> exists`, the path read at the `+`/`-` level, the
+parser going back when no `exists` follows, so `file` stays a name),
+`"try"` (a call of one value, the operation's call, read where `of`
+phrases are read, only when a value follows `try` on the line) and `"or
+stop"` (`or` followed by `stop`, which no yes/no `or` can be). `outcome of
+X` is a type node, `outcome_type`, kept in the cache's tree codec (tag 5)
+and in `decls::TypeName::Outcome`; `system problem` and `problem kind`
+are two-word named types.
+
+**The checker** (`calls.prom`, `values.prom`, `statements.prom`). The
+types are texts as before: `outcome of X`, `system problem`, and the
+problem kind written as the inline choice of its fifteen answers. An
+outcome is a choice with fields everywhere the checker asks
+(`is_choice`, `is_variant`, `options_of`, `option_fields`): `done` with
+`value: X`, `failed` with `problem: system problem`; `system problem` is
+a record (`is_record`, `record_fields`). `outcome.done { value: v }` and
+`outcome.failed { problem: p }` are typed by where they go, or by their
+value when nothing is wanted; `outcome of unknown` (a failure made with
+no value) is assignable to every outcome. `try` checks that its value is
+an operation (E0401), and a line that is only a `try` is E0403; `x or
+stop` takes an outcome (E0250) and gives its value type; `r otherwise d`
+on an outcome checks `d` against the value type. Each operation adds
+`reads files` to what its flow uses (`walk.system`); `report_of` closes
+that set over the flows each flow runs, as it does for `uses_ai`, and
+`output.prom` prints a flow that does not ask the AI and uses the system
+as `system` followed by what it uses. `outside_read` gives E0420 for a
+path written as one text that leads outside the project (a `..`, an
+absolute path, or `~` when something is granted) and outside every folder
+granted, the grants being given to the checker in the project record
+(`permissions`: the folders made whole by Rust, `Permissions::reads`,
+the root and the home folder). The narrowing that §6.3 there relies on is
+new for every choice with fields: `variant_facts_when_no` gives the other
+option for `x is o` when the choice has two and `x` is never missing, and
+`check_when` gives `otherwise:` the one option no arm handled.
+
+**Types and layouts.** `Type::Outcome(value)` and `Type::Problem`
+(`types.rs`), interned on demand (`Types::outcome`, `Types::problem`),
+each with its variant or record shape registered as declared ones are:
+an outcome is a choice with fields whose options are `done` and `failed`
+(`OUTCOME_OPTIONS`), so the layouts (`typed/layout.rs`: `Kind::Variant`,
+`Kind::Record`), `IsOption`, `OptionField`, `switch` on an option, `x is
+o` and the lowering of `when` work on it unchanged, given
+`Types::options` for the option names where they read
+`Type::Choice { options }` before. The kept formats gained the type codes
+14 (outcome) and 15 (problem) (`tir/keep.rs`), and the schemas of values
+given from outside (`system::outcome_schema`, `problem_schema`).
+
+**Kernel functions.** Two new `KFn`s, codes 52 and 53 in `tir/keep.rs`:
+`System(code)`, where the code is the operation and whether `try` is
+before it (`Op::code`: `op * 2 + tried`), and `OrStop`. Each is one
+function of `runtime/system.rs` (`call`, `or_stop`), called by
+`t_kernel_on` (`kernel.rs`), by native code through `kernel_apart`, and,
+for flows run with every value `dyn` (§6.74), by `system::dyn_call` from
+`dyn_builtin` with the same values (`"try read text of file"` for an
+operation after `try`); so every engine reads the same file the same way,
+and gives the same outcome, problem and message by construction. A tried
+operation makes its outcome as a `Value` and writes it into the
+register's layout (`t_adopt_made`): outcomes are made once per operation
+on a file, never in a loop the kernel could keep in registers. `r
+otherwise d` on an outcome is lowered inline: `IsOption` on `done`, then
+`OptionField` of its `value` or `d`, worked out only when it failed; an
+optional outcome the checker knows is there is narrowed first. `read
+file p` is `ReadFile` as before, now through `system::call`, so it reads
+granted folders and words its errors as it did.
+
+**Paths and permissions** (`runtime/system.rs` `place`,
+`permissions.rs`). A path is refused when empty (`"not valid"`). A path
+of plain parts (no `..`, not absolute, no `~` where something is granted)
+is the project's, from its root: read from the copies of a project in
+memory (an executable made by `prom build`, the playground), or followed
+on disk with its links and refused when it leads outside the project and
+every grant. Any other path is refused with the same messages `read file`
+always gave when nothing is granted, and in memory; otherwise it is made
+whole (`~`, the root, `.` and `..` taken away), checked against the
+grants, followed, and checked again, so a link out of a granted folder is
+refused. The grants are those of `[permissions]` (`project::Config`,
+E0209 for an unknown kind or a value of the wrong shape), or, for a
+single file, of `prom run --allow` (a value set once per process before
+the project is loaded, read where a project without `prom.toml` gets its
+configuration). The trace of a run has a `permissions` object when
+anything was granted. Every comparison of paths, the checker's and the
+run's, is of `permissions::slashed` forms (`/`, the parts joined by `/`;
+on Windows the drive first, no `\\?\`, lower case): the checker gets the
+root, the home folder, the grants, the drive a path from `/` is on and
+whether to fold case so written (`checker.permissions`), and the run
+compares with `permissions::within`, each granted folder as written and
+with its links followed (Windows' short names and macOS's `/tmp` link
+are both found).
+
+**Equivalence.** Main (8daa5c7) against this step on it, each built
+from its own sources, over the repository and the tags v0.9.0, v0.12.0
+and v0.15.0 (139 folders, 600 files, 1210 test cases; every command on
+`vm` and `native`, each with and without every value `dyn`; 27,640
+commands with 3,052 traces, their `prom trace` and `prom replay`): 24
+differ. Sixteen are the one intended change: `prom check tests/fixtures/
+errors/builtin_args.prom` (in each of the four corpora, on each engine and
+way) shows the flow `tidy`, which reads a file, as `system reads files`
+where it showed `fixed`. The other eight are the time a trace took (`took
+1.1 s` against `took N ms`, some one way, some the other) in offline runs
+on `native` with every value `dyn` while the machine's load was 100 to
+150; the harness hides only times under a second. Executables: each of
+the 22 flows tested in `tests/fixtures/offline/outcomes/`, made into an
+executable by `prom build`, gives what `prom run` gives for each of its
+tests, on the compiled code and on `vm`, with and without every value
+`dyn` (136 runs, none differing).
+
+**Speed and size.** Release builds of main (229416d) and this step on it (measured before the rebase onto 8daa5c7),
+Apple M1 Max, a load of 6 to 8, 30 runs of each alternated, ms, best /
+median (`check selfhost` 60 runs):
+
+| command | engine | main | this step |
+|---|---|---|---|
+| `--version` | native | 3.84 / 3.90 | 4.02 / 4.10 |
+| `check selfhost` | native | 32.48 / 33.18 | 33.43 / 33.79 |
+| `check examples/shop` | native | 4.64 / 4.84 | 4.48 / 4.70 |
+| `test examples --offline` | native | 5.75 / 5.85 | 5.82 / 5.90 |
+| `run fib.prom` (n 20) | native | 5.17 / 5.46 | 5.34 / 5.50 |
+| `run records.prom` (n 2000) | native | 8.21 / 8.48 | 8.15 / 8.33 |
+| `test asks.prom --offline` | native | 35.57 / 36.27 | 35.77 / 36.06 |
+| `--version` | vm | 3.88 / 3.92 | 3.68 / 3.72 |
+| `check selfhost` | vm | 32.71 / 33.26 | 33.20 / 33.76 |
+| `check examples/shop` | vm | 4.36 / 4.42 | 4.41 / 4.83 |
+| `test examples --offline` | vm | 5.61 / 5.75 | 5.88 / 5.94 |
+| `run fib.prom` (n 20) | vm | 5.26 / 5.41 | 5.33 / 5.43 |
+| `run records.prom` (n 2000) | vm | 28.96 / 29.25 | 29.22 / 29.44 |
+| `test asks.prom --offline` | vm | 35.48 / 36.18 | 35.50 / 35.96 |
+
+Every output is the same. Running is unchanged within the noise; checking
+pays about 0.1 ms to start (a larger checker image) and about 1 to 2 % on
+the selfhost sources (the same input on both: the new phrases are tried
+where a value or a type starts, and a field's type asks one more
+question); inlining the record test and trying `system problem` only
+after `system` took back about half of it. Sizes: the stripped `prom`
+binary 11,003,936 to 11,169,136 bytes (+165,200, +1.5 %);
+`libprom_rt.a` 19,502,112 to 19,692,624; the playground, after `wasm-opt
+-Oz`, 2,347,347 to 2,412,075 bytes (gzip 930,286 to 956,142, brotli
+714,136 to 731,096: +16,960, +2.4 %).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

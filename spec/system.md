@@ -1,8 +1,8 @@
 # Prom: the system layer (design)
 
 Status: **design** (PROM-158, M12 T1); steps S1 and S2 (§3, §4) are built
-(PROM-159, [typed.md](typed.md) §6.75), and S3 (§5, PROM-163, typed.md
-§6.77); the rest is not. It is the contract
+(PROM-159, [typed.md](typed.md) §6.75), S3 (§5, PROM-163, typed.md
+§6.77), and S4 (§6, §7, PROM-168, typed.md §6.81); the rest is not. It is the contract
 for M12 (PROM-126): a low-level layer
 in prom good enough to write prom's own runtime, so that the last Rust
 (about 83,000 lines today, most of it the runtime and its two engines) can
@@ -580,6 +580,87 @@ Permissions guard against mistakes and against a program doing more than its
 author meant. They are not a sandbox against hostile native code: `unsafe`
 code (§14) can do anything, which is why the modules that may hold it are
 listed by the root project.
+
+*As built (S4)*, where the design left a choice, was silent, or said two
+things (typed.md §6.81 has the rest):
+
+- **Names.** The parser names the operations by their words: `"read text
+  of file"`, `"read bytes of file"`, `"file exists"` (the path read at the
+  `+`/`-` level, so `file a + "/b" exists` works), `"try"` (a call of the
+  operation's call) and `"or stop"`. `outcome of X` is a type node of its
+  own (`outcome_type`); `system problem` and `problem kind` are two-word
+  named types. The plain `outcome` (for operations that give nothing)
+  waits for the first such operation (S5).
+- **Relative paths start at the project root**, as `read file`'s do, not
+  at the current folder (§8.1): S4 has no `current folder` yet (§9.3,
+  S5). S5 decides whether they move.
+- **`file p exists`** never fails for a file that is not there (`no`), but
+  a path outside the project and its grants stops the run (`refused`), so
+  `try file p exists` is allowed and gives an `outcome of yes/no`.
+- **`read file` gains granted folders** (§17), but keeps its meaning
+  otherwise (§8.1 and §17 said two things): a path of it written out that
+  leads outside is not E0420, it is refused while running as it always
+  was, so every program accepted before is accepted now. `try read file p`
+  works.
+- **`x or stop` is a stop**, as `stop with` is (a test expects it with
+  `expect stop`), with the message `"<path>": <message>` (only `<message>`
+  when the problem has no path). Without `try`, a failure is the run's
+  error, worded as `read file`'s: `` `read text of file "a.txt"`: no such
+  file in the project ``.
+- **Narrowing.** "After `if r is failed:` ... `value of r` is known" (§6.3)
+  needed the checker to know the other option: after `if x is o` whose
+  branch ends the flow, and in the `else`, `x` holds the other option when
+  it is a choice with fields of two options; in `otherwise:` of a `when`,
+  `x` holds the one option no `when` handled. For every choice with
+  fields, not only outcomes.
+- **Problem kinds** used so far: `"not found"` (also for a granted folder
+  with no such file), `refused` (outside the project and its grants, or
+  `..` and absolute paths without grants), `"not valid"` (an empty path,
+  text that is not UTF-8), and the system's own errors mapped by
+  `std::io::ErrorKind` (`"not allowed"`, `"is a folder"`, ..., `other`)
+  with `code` the system's error number.
+- **E0420** is reported for a path written out as one text: a `..`, an
+  absolute path or `~`, in no granted folder (compared after `.` and `..`
+  are taken away, not after links: the run checks links). It names no
+  chain of flows: the line is the one that reads. A path worked out while
+  running is refused then. The note gives the line for `prom.toml`, or
+  for a single file the `prom run --allow` that grants it.
+- **Paths on every system.** A program writes paths with `/`, and the
+  messages show them as written (E0420's note too), so `prom check` and a
+  run say the same on Linux, macOS and Windows. Paths are compared, by the
+  checker and while running alike, as `/` and their parts joined by `/`
+  with `.` and `..` taken away (`permissions::slashed`): on Windows the
+  drive or share is the first part (`C:\Users\x` is `/c:/users/x`), the
+  `\\?\` that following links puts before a path is dropped, the whole is
+  compared in lower case (Windows names that differ only by case the same
+  file), and a path written from `/` (`"/opt/data"`, in the program or in
+  `prom.toml`) is on the drive of the project's folder. The home folder is
+  `HOME`, or on Windows `USERPROFILE` where `HOME` is not set. A path with
+  a drive written in the program (`"C:/data"`) is whole only on Windows:
+  the checker does not report it, and the run refuses it unless granted.
+- **`--allow`** relative folders start at the file's folder, the project
+  root of a single file, as in `prom.toml`. It takes `read`, `write`,
+  `environment`, `run`, `network` and `tasks` (`unsafe` only in
+  `prom.toml`), several separated by commas or `--allow` given again, and
+  is refused (exit code 2) for a project with `prom.toml`. The trace has a
+  `permissions` object when anything was granted.
+- **`~`** in a path of the program means the home folder only where
+  something is granted; without grants it is a folder of the project named
+  `~`, as it always was for `read file`, and the checker says nothing.
+- **`prom check`'s summary** shows `system reads files` for a flow that
+  reads, or runs a flow that reads, and does not ask the AI, where it
+  showed `fixed`; one that asks the AI stays `ai`, followed by `reads
+  files`. The JSON of `prom check --json` does not carry it yet.
+- **E0421** waits for an operation the playground cannot do: reading files
+  works there, on the project's own copies, as `read file` does.
+- **Executables and the playground** read only their own copies of the
+  project's `.md` and `.txt` files, as `read file` does there, and nothing
+  outside the project: an executable does not carry the grants yet, since
+  it has no folder to start relative grants from.
+- **Only `read` is used.** `write`, `environment`, `run`, `network`,
+  `tasks` and `unsafe` are read and checked (E0209 for an unknown kind or
+  a value of the wrong shape) and grant nothing until their operations
+  come.
 
 ---
 
@@ -1537,7 +1618,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S1** (built, PROM-159) | Character codes and positions (§3): `character code of`, `character codes of` (fused in `for each`), `position of ... in ...` | `utf8_size` in `selfhost/lsp.prom` becomes one comparison; UTF-16 positions in prom move `src/lsp/pos.rs` (118 lines) into `lsp.prom`; the lowering in prom (PROM-156 step 7) reads names by code |
 | **S2** (built, PROM-159) | Integers as bits (§4) | FNV-1a, `hash128` and the 4-lane checksum in prom (`cache/bytes.rs` `fnv`, `sum`; `cache/mod.rs` `hash128`), compared with Rust on every cache entry of the test corpus |
 | **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
-| **S4** | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
+| **S4** (built, PROM-168) | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
 | **S5** | Files and folders (§8.1 to §8.4); `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** | The user store (§15) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
 | **S6** | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |

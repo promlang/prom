@@ -1932,6 +1932,28 @@ fn project_record(
         ("files", Value::list(files.unwrap_or_else(|| all_files(p)))),
         ("models", Value::list(models)),
         ("typing", Value::Bool(typing)),
+        ("permissions", permissions_record(p)),
+    ])
+}
+
+/// What the project may do outside itself, for the checker
+/// (`checker.permissions`, spec/system.md §7.2): `missing` when it is
+/// granted nothing beyond the defaults.
+fn permissions_record(p: &Project) -> Value {
+    let grants = &p.config.permissions;
+    if grants.is_empty() {
+        return Value::Missing;
+    }
+    let reads = grants.reads(&p.root).into_iter().map(Value::text).collect();
+    let home = crate::permissions::home()
+        .map(|h| crate::permissions::slashed(&h))
+        .unwrap_or_default();
+    record(vec![
+        ("reads", Value::list(reads)),
+        ("root", Value::text(crate::permissions::slashed(&p.root))),
+        ("home", Value::text(home)),
+        ("drive", Value::text(crate::permissions::drive(&p.root))),
+        ("fold", Value::Bool(cfg!(windows))),
     ])
 }
 

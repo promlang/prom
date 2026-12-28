@@ -1,0 +1,225 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 10,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 30,
+      "name": "main",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 18,
+        "end_line": 4,
+        "end_col": 22,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 49,
+          "name": "a",
+          "value": {
+            "kind": "call",
+            "line": 5,
+            "col": 14,
+            "end_line": 5,
+            "end_col": 49,
+            "function": {
+              "kind": "name",
+              "line": 5,
+              "col": 14,
+              "end_line": 5,
+              "end_col": 18,
+              "name": "read text of file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 5,
+                "col": 32,
+                "end_line": 5,
+                "end_col": 49,
+                "value": "../shared/a.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 51,
+          "name": "b",
+          "value": {
+            "kind": "call",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 51,
+            "function": {
+              "kind": "name",
+              "line": 6,
+              "col": 14,
+              "end_line": 6,
+              "end_col": 18,
+              "name": "read text of file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 6,
+                "col": 32,
+                "end_line": 6,
+                "end_col": 51,
+                "value": "/opt/data/b/c.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 43,
+          "name": "c",
+          "value": {
+            "kind": "call",
+            "line": 7,
+            "col": 14,
+            "end_line": 7,
+            "end_col": 43,
+            "function": {
+              "kind": "name",
+              "line": 7,
+              "col": 14,
+              "end_line": 7,
+              "end_col": 18,
+              "name": "read text of file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 32,
+                "end_line": 7,
+                "end_col": 43,
+                "value": "../shared"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 53,
+          "name": "d",
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 14,
+            "end_line": 8,
+            "end_col": 53,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 14,
+              "end_line": 8,
+              "end_col": 18,
+              "name": "read text of file"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 8,
+                "col": 32,
+                "end_line": 8,
+                "end_col": 53,
+                "value": "../sharedness/x.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 30,
+          "value": {
+            "kind": "binary",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 30,
+            "op": "+",
+            "left": {
+              "kind": "binary",
+              "line": 9,
+              "col": 17,
+              "end_line": 9,
+              "end_col": 26,
+              "op": "+",
+              "left": {
+                "kind": "binary",
+                "line": 9,
+                "col": 17,
+                "end_line": 9,
+                "end_col": 22,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 9,
+                  "col": 17,
+                  "end_line": 9,
+                  "end_col": 18,
+                  "name": "a"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 9,
+                  "col": 21,
+                  "end_line": 9,
+                  "end_col": 22,
+                  "name": "b"
+                }
+              },
+              "right": {
+                "kind": "name",
+                "line": 9,
+                "col": 25,
+                "end_line": 9,
+                "end_col": 26,
+                "name": "c"
+              }
+            },
+            "right": {
+              "kind": "name",
+              "line": 9,
+              "col": 29,
+              "end_line": 9,
+              "end_col": 30,
+              "name": "d"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

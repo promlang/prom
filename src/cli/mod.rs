@@ -34,6 +34,9 @@ Usage:
   prom run <file.prom> --input <json>   Give inputs as a JSON object
            [--flow <name>]              Pick the flow when a file has several
            [--no-trace]                 Do not save the trace in .prom-traces/
+           [--allow read=data,...]      A file without prom.toml: grant it more for
+                                        this run (read, write, environment, run,
+                                        network, tasks), as [permissions] would
            [--no-cache]                 Do not use or update .prom-cache/
            [--estimate]                 Print the questions the run could ask, their
                                         tokens and a price range, without calling
@@ -607,6 +610,7 @@ pub(crate) fn run_flow(
     let mut no_trace = false;
     let mut use_cache = true;
     let mut dev = DevOptions::default();
+    let mut allow: Option<crate::permissions::Permissions> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match dev.take("run", a, &mut it) {
@@ -623,6 +627,18 @@ pub(crate) fn run_flow(
                 }
             }
             "--flow" if !is_built => flow_name = it.next().cloned(),
+            // Grants for one run of a single file (spec/system.md §7.2).
+            "--allow" if !is_built => {
+                let Some(given) = it.next() else {
+                    eprintln!("{cmd}: --allow needs what it grants, like `--allow read=data`");
+                    return ExitCode::from(2);
+                };
+                let grants = allow.get_or_insert_with(Default::default);
+                if let Err(e) = grants.allow(given) {
+                    eprintln!("{cmd}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
             "--input" => input_json = it.next().cloned(),
             _ if file.is_none() && !is_built => file = Some(a.clone()),
             _ if text.is_none() => text = Some(a.clone()),
@@ -654,6 +670,15 @@ pub(crate) fn run_flow(
                 true => Lowers::Never,
                 false => Lowers::Always,
             };
+            if let Some(grants) = allow.take() {
+                if crate::project::has_config(Path::new(&file)) {
+                    eprintln!(
+                        "{cmd}: --allow is for a single file without prom.toml; this project grants permissions under `[permissions]` in its prom.toml"
+                    );
+                    return ExitCode::from(2);
+                }
+                crate::permissions::allow_for_run(grants);
+            }
             let Some((project, _)) = load_checked_with(Path::new(&file), use_cache, false, lowers)
             else {
                 return ExitCode::FAILURE;

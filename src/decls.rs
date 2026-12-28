@@ -43,6 +43,8 @@ pub enum TypeName {
     /// The answers, a quoted label kept verbatim.
     OneOf(Vec<String>),
     Table(Box<TypeName>),
+    /// `outcome of X` (spec/system.md §6.2).
+    Outcome(Box<TypeName>),
 }
 
 /// `use /support/billing as b`: the module's path and the name it is

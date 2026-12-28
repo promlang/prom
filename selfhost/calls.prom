@@ -9,7 +9,7 @@
 
 # The built-ins, by the names the parser gives them (spec/core.md §5.8).
 flow builtins, gives list of text:
-    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex", "empty bytes", "as bytes", "digest of", "byte of", "bytes of" and "byte"
+    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex", "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte", "read text of file", "read bytes of file", "file exists", "try" and "or stop"
 
 # How a message names a built-in: by the words of its phrase (src/check.rs,
 # `builtin_shown`). The built-ins of spec/system.md are named by those
@@ -63,6 +63,8 @@ flow shown_builtin name as text, gives text:
         finish with "byte i of"
     when name is "bytes of":
         finish with "bytes a to b of"
+    when name is "file exists":
+        finish with "file p exists"
     otherwise:
         finish with name
 
@@ -178,6 +180,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
             finish with run type_of_sum with scene: scene, w: w, args: args
         if name is "sort":
             finish with run type_of_sort with scene: scene, w: w, args: args
+        if name is one of "try", "or stop", "read_file", "read text of file", "read bytes of file", "file exists":
+            finish with run type_of_system_call with scene: scene, w: w, name: name, args: args, value: value
         if fixed is not "" or name is one of "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte":
             finish with run type_of_bytes_call with scene: scene, w: w, name: name, args: args, fixed: fixed, value: value
         finish with run type_of_text_call with scene: scene, w: w, name: name, args: args
@@ -324,6 +328,150 @@ flow list_arg scene as checker.scene and w as statements.walk and name as text a
         set notes to run field_note with got: t
         set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`" + words + "` needs a list, found " + shown, notes: notes
     finish with now with ty: "unknown"
+
+# The operations of the system layer (spec/system.md §6 to §8): reading
+# files (`read file p`, `read text of file p`, `read bytes of file p`, `file
+# p exists`), `try` before one, which gives an outcome, and `x or stop`,
+# which gives the value of an outcome.
+flow type_of_system_call scene as checker.scene and w as statements.walk and name as text and args as list of values.expr and value as values.expr, gives statements.walk:
+    set a to first of args
+    if name is "try":
+        set operation to run system_operation with value: a
+        set now to run values.type_of with scene: scene, w: w, value: a
+        if operation is "":
+            set span to run values.span_of with scene: scene, value: a
+            set now to run values.err with scene: scene, w: now, code: "E0401", at: span, message: "`try` goes only before an operation that can fail for reasons outside the program", notes: ["those are `read file`, `read text of file`, `read bytes of file` and `file p exists`; a flow's `stop` and the program's own mistakes, such as an item past the end of a list, are not caught (spec/system.md §6.4)"]
+            finish with now with ty: "unknown"
+        finish with now with ty: "outcome of " + ty of now
+    if name is "or stop":
+        set now to run values.type_of with scene: scene, w: w, value: a
+        set t to ty of now
+        if t starts with "outcome of ":
+            finish with now with ty: characters 12 to (length of t) of t
+        if t is not "unknown":
+            set span to run values.span_of with scene: scene, value: a
+            set shown to run values.shown with ty: t
+            set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`or stop` needs an outcome, made with `try`, found " + shown, notes: an empty list
+        finish with now with ty: "unknown"
+    set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
+    if not ("reads files" is one of system of now):
+        set now to now with system: system of now + ["reads files"]
+    # `read file` reads granted folders too (spec/system.md §17 S4), but a
+    # path of it written out is refused while running, as it always was,
+    # not before: a program that was accepted still is.
+    if name is not "read_file":
+        set now to run outside_read with scene: scene, w: now, path: a
+    when name is "read bytes of file":
+        finish with now with ty: "bytes"
+    when name is "file exists":
+        finish with now with ty: "yes/no"
+    otherwise:
+        finish with now with ty: "text"
+
+# The operation a value is, when `try` can go before it (spec/system.md
+# §6.4): its name, or empty.
+flow system_operation value as values.expr, gives text:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is one of "read_file", "read text of file", "read bytes of file", "file exists":
+                finish with name of callee
+            finish with ""
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+
+# E0420 (spec/system.md §7.2): a path written out that is outside the
+# project, in no folder `[permissions]` grants to read. Paths worked out
+# while running are checked then.
+flow outside_read scene as checker.scene and w as statements.walk and path as values.expr, gives statements.walk:
+    when path is "text":
+        set p to value of path
+        set grants to permissions of symbols of scene
+        # `~` is the home folder only where something is granted; without,
+        # it is a folder of the project, as it always was for `read file`.
+        set home_path to grants is not missing and (p is "~" or p starts with "~/")
+        set outside to p starts with "/" or home_path or p is ".." or p starts with "../" or p contains "/../" or p ends with "/.."
+        if not outside:
+            finish with w
+        set reads to an empty list
+        set root to ""
+        set home to ""
+        set drive to ""
+        set fold to no
+        if grants is not missing:
+            set g to grants otherwise checker.permissions { reads: an empty list, root: "", home: "", drive: "", fold: no }
+            set reads to reads of g
+            set root to root of g
+            set home to home of g
+            set drive to drive of g
+            set fold to fold of g
+        # Made whole as Rust makes the grants (`permissions::slashed`).
+        set full to drive + p
+        if p is "~" or p starts with "~/":
+            set full to home + characters 2 to (length of p) of p
+        else if not p starts with "/":
+            set full to root + "/" + p
+        set full to run plain_path with path: full
+        if fold:
+            set full to full lowercased
+        for each r in reads:
+            if r is "*" or full is r or full starts with r + "/":
+                finish with w
+        set folder to ".."
+        set cut to run last_slash with t: p
+        if cut is more than 1:
+            set folder to characters 1 to cut - 1 of p
+        else if cut is 1:
+            set folder to "/"
+        if not (folder starts with "/" or folder starts with "~"):
+            set folder to run plain_relative with path: folder
+        set grant to "add `read = [\"" + folder + "\"]` under `[permissions]` in prom.toml"
+        if not (has_config of symbols of scene):
+            set grant to "run it with `prom run --allow read=" + folder + "`, or make it a project: a prom.toml with `read = [\"" + folder + "\"]` under `[permissions]`"
+        set span to run values.span_of with scene: scene, value: path
+        finish with run values.err with scene: scene, w: w, code: "E0420", at: span, message: "this reads `" + p + "`, outside the project, and the project does not grant it", notes: ["a program reads only its own project's files unless it is granted more: " + grant]
+    otherwise:
+        finish with w
+
+# Where the last `/` of `t` is, counted from 1; 0 when there is none.
+flow last_slash t as text, gives integer:
+    set at to 0
+    set i to 0
+    for each c in characters of t:
+        set i to i + 1
+        if c is "/":
+            set at to i
+    finish with at
+
+# A path with no `.` and no `..` (each takes the folder before it away),
+# and no `/` twice or at its end.
+flow plain_path path as text, gives text:
+    set kept to an empty list
+    for each part in path split by "/":
+        if part is "..":
+            if count of kept is more than 0:
+                set kept to items 1 to (count of kept - 1) of kept
+        else if part is not one of "", ".":
+            add part to kept
+    finish with "/" + kept joined with "/"
+
+# A relative path without `.`, and with each `..` that a part before it
+# cancels taken away with that part: `notes/../..` is `..`.
+flow plain_relative path as text, gives text:
+    set kept to an empty list
+    for each part in path split by "/":
+        if part is "..":
+            if count of kept is more than 0 and last of kept is not "..":
+                set kept to items 1 to (count of kept - 1) of kept
+            else:
+                add ".." to kept
+        else if part is not one of "", ".":
+            add part to kept
+    if count of kept is 0:
+        finish with "."
+    finish with kept joined with "/"
 
 # The built-ins of `bytes` (spec/system.md §5) named by words of their
 # own; `fixed` is the kind of integer of fixed width a name holds (see
@@ -494,6 +642,15 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is "value_or":
         set now to run values.type_of with scene: scene, w: w, value: a
         set t to ty of now
+        if t starts with "outcome of ":
+            # The value of an outcome, or `d` when it failed (spec/system.md
+            # §6.3).
+            set inner_2 to characters 12 to (length of t) of t
+            if inner_2 is "unknown":
+                set now to run values.type_of with scene: scene, w: now, value: item 2 of args
+                finish with now with ty: inner_2
+            set now to run values.check_expr with scene: scene, w: now, value: item 2 of args, expected: inner_2
+            finish with now with ty: inner_2
         if t starts with "optional ":
             set inner to characters 10 to (length of t) of t
             set has_unknown to run values.has_unknown with ty: inner

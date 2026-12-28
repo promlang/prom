@@ -1,0 +1,5 @@
+[project]
+name = "fixture"
+
+[permissions]
+read = ["../shared", "/opt/data"]

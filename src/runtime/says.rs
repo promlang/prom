@@ -258,11 +258,12 @@ pub fn not_a_byte_item(k: usize, n: i64) -> String {
     format!("`as bytes`: item {k} of the list is {n}, not a byte (0 to 255)")
 }
 
-/// `read file p` refused or failed, and why.
+/// A system operation (`read file p`, written out) refused or failed, and
+/// why (spec/system.md §6.1).
 #[cold]
 #[inline(never)]
-pub fn read_file(rel: &str, why: &str) -> String {
-    format!("`read file \"{rel}\"`: {why}")
+pub fn system(operation: &str, why: &str) -> String {
+    format!("`{operation}`: {why}")
 }
 
 /// `l sorted by f` where an item of `l` is not a record.

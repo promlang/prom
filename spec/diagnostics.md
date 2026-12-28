@@ -92,7 +92,7 @@ empty range (§5).
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | text | The flow's name |
-| `uses_ai` | yes/no | Whether the flow asks the AI: it has an `ask`, or it runs or hands over to a flow that does, at any depth. `prom check` prints `ai` or `fixed` |
+| `uses_ai` | yes/no | Whether the flow asks the AI: it has an `ask`, or it runs or hands over to a flow that does, at any depth. `prom check` prints `ai` or `fixed`, or `system` for a flow that does not ask the AI but reads files, followed then by `reads files` (also after `ai`; core.md §5.17). What a flow does outside is not in this document yet |
 | `steps` | list of text | The names of the flow's own questions (`ask`), in source order, nested ones included. `prom check` prints them after `asks:` |
 | `tests` | integer | The number of tests for this flow (tests are written in the flow's file). A test whose flow cannot be told (E0296) is not counted |
 | `offline_tests` | integer | How many of them pin every question they reach with `pretend`, so `prom test --offline` runs them |

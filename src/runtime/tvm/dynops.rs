@@ -239,6 +239,9 @@ impl<'p> Runtime<'p, '_> {
     /// A built-in by its name on `dyn` values, as the dynamic virtual
     /// machine runs it (`vm_builtin`, `text_builtin`).
     fn dyn_builtin(&self, name: &str, args: &[&Value]) -> Result<Value, Halt> {
+        if let Some(r) = crate::runtime::system::dyn_call(self.p, name, args) {
+            return r;
+        }
         match (name, args) {
             ("count", [x]) => match x {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
@@ -274,7 +277,12 @@ impl<'p> Runtime<'p, '_> {
             }
             ("read_file", [x]) => {
                 let path = text_ref("read_file", x)?;
-                read_project_file(self.p, path).map(Value::text)
+                crate::runtime::system::call(
+                    self.p,
+                    crate::runtime::system::Op::ReadFile,
+                    false,
+                    path,
+                )
             }
             ("first" | "last", [x]) => match x {
                 Value::List(items) => {

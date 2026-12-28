@@ -258,6 +258,10 @@ pub fn type_name(w: &mut Writer, t: &TypeName) {
             w.u8(4);
             type_name(w, i);
         }
+        TypeName::Outcome(i) => {
+            w.u8(5);
+            type_name(w, i);
+        }
     }
 }
 
@@ -273,6 +277,7 @@ pub fn read_type_name(r: &mut Reader) -> Option<TypeName> {
         2 => TypeName::List(Box::new(read_type_name(r)?)),
         3 => TypeName::OneOf(read_strs(r)?),
         4 => TypeName::Table(Box::new(read_type_name(r)?)),
+        5 => TypeName::Outcome(Box::new(read_type_name(r)?)),
         _ => return None,
     };
     r.depth -= 1;

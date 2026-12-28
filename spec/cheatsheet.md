@@ -22,6 +22,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | Module | each `.prom` file, named by its path from the project root: `/support/billing` |
 | File and folder names | ASCII only: lowercase letters, digits, `_`, `-` |
 | Import | optional, names are found automatically in the project |
+| Folders read outside the project | `prom.toml`, `[permissions]` `read = ["../shared"]`; a single file: `prom run f.prom --allow read=../shared` |
 
 ## Declarations
 
@@ -151,6 +152,10 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `count of b`, `byte i of b`, `bytes a to b of b`, `for each n in b` | how many bytes; byte `i` (from 1); a part; each byte |
 | `add b to buf`, `add byte 10 to buf`, `add unsigned 32 bit little endian n to buf` | bytes appended in place |
 | `unsigned 16 bit big endian at i of b`, `set signed 32 bit little endian at i of buf to n` | an integer of fixed width read, written over (the order is required past 8 bits) |
+| `read text of file p`, `read bytes of file p`, `file p exists` | a file's text, its bytes, whether it is there (from the project root; outside it where `[permissions]` grants) |
+| `set r to try read text of file p` | an `outcome of text`: `done` with `value`, or `failed` with `problem` (`kind`, `message`, `path`) instead of stopping the run |
+| `when r is done:` / `if r is failed:`, `r otherwise d`, `r or stop` | look into an outcome; its value or `d`; its value or stop with its problem's message |
+| `finish with outcome.failed { problem: problem of r }` | hand a failure on as an outcome of another type |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests
@@ -178,6 +183,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `prom fmt [file-or-folder] [--check]` | rewrites old calls of built-ins as phrases, moves a `run` inside a value to its own line, and writes fields, items, lists and comparisons in words |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
 | `prom run ... --no-trace` | runs without saving the trace in `.prom-traces/` |
+| `prom run <file.prom> --allow read=../shared` | grants a single file without `prom.toml` more for one run (core.md §5.17) |
 | `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |
 | `prom run ... --reuse-answers` | development only: reuses an earlier answer for exactly the same request (`.prom-cache/answers/`); `--answers-older-than 1d` ignores old ones |
 | `prom test --estimate`, `prom test --reuse-answers` | the same, for the questions of tests without `pretend` |

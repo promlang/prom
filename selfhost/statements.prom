@@ -33,6 +33,7 @@ walk has:
     depth: integer                    "how many loops the walk is in"
     steps: list of checker.step       "the questions asked so far"
     calls: list of text               "the flows run so far, as `<module> <flow>`"
+    system: list of text              "what the flow does outside the program, by the permission it needs (`reads files`, spec/system.md §7.2)"
     diagnostics: list of checker.diagnostic
     ends: yes/no                      "whether the lines walked last always finish or stop the flow"
     where: branches                   "where the walk is among the branches of the flow"
@@ -211,6 +212,7 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         depth: 0
         steps: an empty list
         calls: an empty list
+        system: an empty list
         diagnostics: an empty list
         ends: no
         where: no_branches
@@ -708,6 +710,9 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         if cond is "binary" or cond is "unary":
             set yes_facts to run values.variant_facts with scene: scene, w: now, value: cond
             set no_facts to run values.variant_facts_when_no with scene: scene, w: now, value: cond
+            if count of yes_facts is 1:
+                set other_facts to run values.other_option_fact with scene: scene, w: now, value: cond, facts: yes_facts
+                set no_facts to no_facts + other_facts
             set yes_nonnull to run values.nonnull_facts with value: cond
             set no_nonnull to run values.missing_facts with value: cond
         if count of yes_nonnull is more than 0 or count of yes_facts is more than 0:
@@ -828,6 +833,13 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         finish with run check_together with scene: scene, w: now, s: s
     when s is expression:
         set now to run values.type_of with scene: scene, w: now, value: value of s
+        set tried to run values.tried with value: value of s
+        if tried:
+            # E0403 (spec/system.md §6.4): a failure is not ignored without
+            # saying so.
+            set at to run places.value_span with book: book, value: value of s
+            set problem to run checker.problem with book: book, code: "E0403", at: at, message: "this line tries an operation and keeps nothing, so a failure would go unseen", notes: ["keep what it gives, `set r to try ...`, and look at it: `if r is failed: ...`", "or leave out `try`: then the run stops with a message when the operation fails"]
+            finish with run report_one with w: now, problem: problem
         if value of s is not "run":
             set at to run places.value_span with book: book, value: value of s
             set problem to run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"]
@@ -1081,6 +1093,7 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         set book to book of scene
         set now to run values.type_of with scene: scene, w: w, value: subject of s
         set base to ty of now
+        set subject_type to base
         if base starts with "optional ":
             set span to run values.span_of with scene: scene, value: subject of s
             set now to run values.err with scene: scene, w: now, code: "W0280", at: span, message: "this value may be missing", notes: ["add `otherwise:` or check `is not missing` first"]
@@ -1132,6 +1145,16 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         if otherwise_body of s is not missing:
             set inside_branch to run inside_branch with parent: parent, group: group, i: i
             set now to run at_branch with w: now, branch: inside_branch
+            # One option of a choice with fields left: `otherwise` holds it
+            # (`when r is done: ... otherwise: problem of r`).
+            if choice and path is not "" and not (subject_type starts with "optional "):
+                if run values.is_variant with symbols: syms, ty: base:
+                    set left to an empty list
+                    for each o in options:
+                        if o is not one of covered:
+                            add o to left
+                    if count of left is 1:
+                        set now to now with narrowed: narrowed of now + [path + "\u{1}" + base + "\u{1}" + first of left]
             set now to run check_block with scene: scene, w: now, statements: otherwise_body of s
             set now to run at_branch with w: now, branch: parent
             add not now.ends to carry_on

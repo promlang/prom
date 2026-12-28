@@ -250,6 +250,11 @@ impl Enc {
                 self.ty(t);
                 self.span(s);
             }
+            TypeRef::Outcome(t, s) => {
+                self.w.u8(5);
+                self.ty(t);
+                self.span(s);
+            }
         }
     }
 
@@ -713,6 +718,7 @@ impl Dec<'_> {
                 2 => TypeRef::List(Box::new(d.ty()?), d.span()?),
                 3 => TypeRef::OneOf(d.seq(Self::ident)?, d.span()?),
                 4 => TypeRef::Table(Box::new(d.ty()?), d.span()?),
+                5 => TypeRef::Outcome(Box::new(d.ty()?), d.span()?),
                 _ => return None,
             })
         })

@@ -1,0 +1,5 @@
+# expect: E0209
+# `[permissions]` takes only the kinds the design lists (spec/system.md
+# §7.2): an unknown one is an error in prom.toml.
+flow main, gives text:
+    finish with "fine"

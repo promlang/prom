@@ -71,6 +71,22 @@ project has:
     shown_root: text              "the project's folder as the report shows it: `.` for the folder `prom check` runs in"
     earlier: list of diagnostic   "the problems found while loading the project: a file that cannot be read, a file name that is not a module path, prom.toml"
     typing: yes/no, optional      "yes: the checker also gives the types lowering needs (`checked.typing`, spec/typed.md §6.56)"
+    permissions: permissions, optional "what `[permissions]` in prom.toml (or `prom run --allow`) grants; missing: nothing but the defaults"
+
+# What a project may do beyond the defaults (spec/system.md §7.2): the
+# folders outside the project it may read (`read` and `write` of
+# `[permissions]`), each written as a whole path, `*` for everything, with
+# the project's folder and the home folder they were worked out from.
+#
+# Each path is written the same way on every system (`permissions::slashed`
+# in Rust): `/`, then its parts joined by `/`; on Windows its drive first
+# (`/c:/users/x`) and all of it in lower case.
+permissions has:
+    reads: list of text   "the folders it may read: whole, without `.` or `..`; `*` for every folder"
+    root: text            "the project's folder, whole"
+    home: text            "the home folder (`~`), whole; empty when it is not known"
+    drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"
+    fold: yes/no          "whether paths are compared in lower case (Windows)"
 
 # A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
 # is in no file (a file that cannot be read, E0200) has no `file` and no
@@ -113,6 +129,7 @@ module_summary has:
 flow_summary has:
     name: text
     uses_ai: yes/no
+    system: list of text   "what it does outside the program, itself or through the flows it runs, at any depth (`reads files`, spec/system.md §7.2)"
     steps: list of text
     tests: integer
     offline_tests: integer
@@ -151,6 +168,8 @@ symbols has:
     choice_order: list of text           "every choice symbol, in the order of the files and the declarations"
     models: list of text                 "the names of the models"
     typing: yes/no                       "whether the types of the values of each flow are written down for lowering (`project.typing`)"
+    permissions: permissions, optional   "as `project.permissions`"
+    has_config: yes/no                   "whether the project has a prom.toml"
 
 # Where the checker is: the module being checked, its file, and the names
 # of the project. Made once per module, so the tokens in it are checked
@@ -393,6 +412,12 @@ type_node is one of:
         end_line: integer
         end_col: integer
         options: list of text
+    outcome_type has:
+        line: integer
+        col: integer
+        end_line: integer
+        end_col: integer
+        item: type_node
     named_type has:
         line: integer
         col: integer
@@ -424,6 +449,7 @@ walked has:
     calls: table of list of text                    "for each flow, the flows it runs or hands over to, in the order they are written"
     bodies: table of list of statements.statement   "for each flow, its statements"
     uses: table of list of text                     "for each module, the modules it uses (`use`, `run`, `hand over to`)"
+    system: table of list of text                   "for each flow, what it does outside the program itself (`statements.walk.system`)"
     typed: list of typed_flow                       "with `symbols.typing`, for every flow of every module, in order, the types of its values"
 
 # The types lowering needs (spec/typed.md §6.56), given by `check_sources`
@@ -494,6 +520,26 @@ flow report_of project as project and w as walked, gives report:
                         set ai[key] to yes
                         set growing to yes
 
+    # What the flows do outside the program (spec/system.md §7.2): what
+    # they do themselves, and what the flows they run do, at any depth.
+    # Only flows that do something outside are in `system`; without any,
+    # there is nothing to carry.
+    set system to system of w
+    set growing to count of keys of system is more than 0
+    repeat while growing:
+        set growing to no
+        for each key in keys of calls:
+            set mine to system[key] otherwise an empty list
+            set more to no
+            for each c in calls[key] otherwise an empty list:
+                for each s in system[c] otherwise an empty list:
+                    if not (s is one of mine):
+                        add s to mine
+                        set more to yes
+            if more:
+                set system[key] to mine
+                set growing to yes
+
     # The modules reported on, and their problems.
     set focus to run focus with project: project, uses: uses
     set summaries to an empty list
@@ -508,7 +554,7 @@ flow report_of project as project and w as walked, gives report:
                     for each s in steps[key] otherwise an empty list:
                         if not (name of s is one of names):
                             add name of s to names
-                    add { name: name of d, uses_ai: ai has key, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
+                    add { name: name of d, uses_ai: ai has key, system: system[key] otherwise an empty list, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
             add { name: module, file: file of book of scene of unit, flows: flows } to summaries
     set syntax to an empty list
     for each m in modules of project:
@@ -626,6 +672,7 @@ flow walk project as project, gives walked:
     set calls to table of list of text
     set bodies to table of list of statements.statement
     set uses to table of list of text
+    set system to table of list of text
     set typed to an empty list
     for each unit in units:
         set here to scene of unit
@@ -649,6 +696,8 @@ flow walk project as project, gives walked:
                 if not (steps has key):
                     set steps[key] to steps of w
                     set calls[key] to calls of w
+                    if count of system of w is more than 0:
+                        set system[key] to system of w
                     set bodies[key] to body of d
                     for each c in calls of w:
                         add first of (c split by " ") to used
@@ -661,6 +710,7 @@ flow walk project as project, gives walked:
         calls: calls
         bodies: bodies
         uses: uses
+        system: system
         typed: typed
 
 
@@ -837,6 +887,8 @@ flow collect project as project and books as list of places.book, gives collecti
         choice_order: choice_order
         models: models of project
         typing: typing of project otherwise no
+        permissions: permissions of project
+        has_config: has_config of project
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
@@ -1089,6 +1141,10 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
     when type is table_type:
         set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
         finish with { ty: "table of " + ty of inner, diagnostics: diagnostics of inner }
+    when type is outcome_type:
+        # `outcome of X` (spec/system.md §6.2).
+        set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
+        finish with { ty: "outcome of " + ty of inner, diagnostics: diagnostics of inner }
     when type is one_of_type:
         set found to an empty list
         if not quiet:
@@ -1115,6 +1171,11 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
     when type is named_type:
         if name of type is one of "text", "number", "integer":
             finish with { ty: name of type, diagnostics: an empty list }
+        if name of type is "system problem":
+            finish with { ty: "system problem", diagnostics: an empty list }
+        if name of type is "problem kind":
+            set kind_type to run values.problem_kind_type
+            finish with { ty: kind_type, diagnostics: an empty list }
         set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
         if kind of r is "found":
             finish with { ty: value of r, diagnostics: an empty list }

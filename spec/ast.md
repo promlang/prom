@@ -195,7 +195,7 @@ Where each kind ends, in short:
 | `hand_over` | as `run` |
 | `named_type` | the last part of the name |
 | `yes_no_type` | `no` |
-| `list_type`, `table_type`, `new_table` | the item type |
+| `list_type`, `table_type`, `outcome_type`, `new_table` | the item type |
 | `one_of_type` | the last option |
 | `integer`, `number`, `text`, `yes_no`, `missing`, `name` | the token |
 | `field` | the field's name; written `b of a`, the end of `a` |
@@ -303,8 +303,10 @@ Example: `use /support/billing as b`
 | `list_type` | `list of text` | `item`: *type* |
 | `one_of_type` | `one of billing, refund, "needs reply"` (only after `answer is`) | `options`: list of the answers, a quoted answer as the text it holds (`needs reply`) |
 | `table_type` | `table of number` | `item`: *type* (the type of the values) |
+| `outcome_type` | `outcome of text` | `item`: *type* (the type of the value when it is `done`; spec/system.md §6.2) |
 
-Built-in types (`text`, `number`, `integer`) are `named_type` like any other.
+Built-in types (`text`, `number`, `integer`, and the two-word `system problem`
+and `problem kind`) are `named_type` like any other.
 
 Example: `list of text`
 
@@ -504,6 +506,11 @@ Notes:
   `set unsigned 16 bit big endian at i of buf to n` is a `set` of `buf`
   whose value is a call of `"set unsigned 16 bit big endian at"` with `i`,
   the name `buf` and `n`.
+  Failure as a value (spec/system.md §6, §8) too: `read text of file p`
+  calls `"read text of file"`, `read bytes of file p` calls `"read bytes
+  of file"`, `file p exists` calls `"file exists"` (the path read at the
+  `+`/`-` level), `try x` calls `"try"` with the operation's call, and `x
+  or stop` calls `"or stop"` with `x`.
 - `is one of` takes values separated by commas, each at the `+`/`-` level.
   **Quirk:** inside another comma-separated list (the arguments of a call,
   `[...]`, `{...}`, the arguments of `run ... with`) the comma belongs to

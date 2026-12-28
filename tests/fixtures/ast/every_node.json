@@ -2,7 +2,7 @@
   "kind": "file",
   "line": 1,
   "col": 1,
-  "end_line": 89,
+  "end_line": 91,
   "end_col": 1,
   "declarations": [
     {
@@ -1781,6 +1781,100 @@
           ]
         }
       }
+    },
+    {
+      "kind": "flow",
+      "line": 89,
+      "col": 1,
+      "end_line": 90,
+      "end_col": 43,
+      "name": "config",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 89,
+          "col": 13,
+          "end_line": 89,
+          "end_col": 25,
+          "name": "path",
+          "type": {
+            "kind": "named_type",
+            "line": 89,
+            "col": 21,
+            "end_line": 89,
+            "end_col": 25,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "outcome_type",
+        "line": 89,
+        "col": 33,
+        "end_line": 89,
+        "end_col": 48,
+        "item": {
+          "kind": "named_type",
+          "line": 89,
+          "col": 44,
+          "end_line": 89,
+          "end_col": 48,
+          "name": "text"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 90,
+          "col": 5,
+          "end_line": 90,
+          "end_col": 43,
+          "value": {
+            "kind": "call",
+            "line": 90,
+            "col": 17,
+            "end_line": 90,
+            "end_col": 43,
+            "function": {
+              "kind": "name",
+              "line": 90,
+              "col": 17,
+              "end_line": 90,
+              "end_col": 20,
+              "name": "try"
+            },
+            "arguments": [
+              {
+                "kind": "call",
+                "line": 90,
+                "col": 21,
+                "end_line": 90,
+                "end_col": 43,
+                "function": {
+                  "kind": "name",
+                  "line": 90,
+                  "col": 21,
+                  "end_line": 90,
+                  "end_col": 25,
+                  "name": "read text of file"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 90,
+                    "col": 39,
+                    "end_line": 90,
+                    "end_col": 43,
+                    "name": "path"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

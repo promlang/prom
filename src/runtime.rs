@@ -9,7 +9,7 @@ use crate::ops::BinOp;
 use crate::project::{Model, Project, name_key};
 use crate::value::{FieldSchema, OptionSchema, Payload, Schema, Text, Value};
 use std::collections::HashMap;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -20,6 +20,7 @@ pub(crate) mod bytes;
 mod engine;
 mod native;
 pub(crate) mod says;
+pub(crate) mod system;
 mod text_fn;
 pub mod tir;
 mod tvm;
@@ -831,6 +832,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             TypeName::YesNo => Schema::Bool,
             TypeName::List(i) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
             TypeName::Table(i) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
+            TypeName::Outcome(i) => system::outcome_schema(self.schema_in(m, i, above, shared)),
             TypeName::OneOf(opts) => Schema::Choice {
                 name: None,
                 options: opts.iter().map(|o| (o.clone(), None)).collect(),
@@ -841,6 +843,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         "text" => return Schema::Text,
                         "number" => return Schema::Number,
                         "integer" => return Schema::Integer,
+                        // Built in (spec/system.md §6.2): two words, so
+                        // no project declares them.
+                        "system problem" => return system::problem_schema(),
+                        "problem kind" => return system::problem_kind_schema(),
                         _ => {}
                     }
                 }
@@ -1299,7 +1305,7 @@ fn add(a: Value, b: &Value) -> Result<Value, Halt> {
 
 // ----- built-ins for text, lists and files (spec §5.10) -----
 
-fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
+pub(crate) fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
     match v {
         Value::Text(s) => Ok(s),
         other => Err(Halt::Error(says::needs_text(name, other.kind()))),
@@ -1572,42 +1578,6 @@ fn char_test(f: TextFn, t: &str) -> bool {
         TextFn::IsNumeric => every_char(t, char::is_numeric),
         _ => every_char(t, is_combining_mark),
     }
-}
-
-/// Reads a UTF-8 file inside the project. The path is relative to the
-/// project root; absolute paths and paths that leave the root (with `..` or
-/// through a link) are refused, so a flow only ever sees its own project.
-fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
-    let root = p.root.as_path();
-    let refuse = |why: &str| Halt::Error(says::read_file(rel, why));
-    let given = Path::new(rel);
-    if rel.is_empty() {
-        return Err(refuse("the path is empty"));
-    }
-    if given.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
-        return Err(refuse(
-            "the path must be relative to the project root, not absolute",
-        ));
-    }
-    if given
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-    {
-        return Err(refuse("the path must stay inside the project (no `..`)"));
-    }
-    let full = root.join(given);
-    // A project built in memory (see `project::from_memory`) has no folder.
-    if p.in_memory {
-        return read_text(p, &full).map_err(|_| refuse("no such file in the project"));
-    }
-    let (Ok(real_root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
-        return Err(refuse("no such file in the project"));
-    };
-    if !real.starts_with(&real_root) {
-        return Err(refuse("the path leads outside the project"));
-    }
-    let bytes = std::fs::read(&real).map_err(|e| refuse(&format!("can't read it: {e}")))?;
-    String::from_utf8(bytes).map_err(|_| refuse("the file is not text in UTF-8"))
 }
 
 /// The text of a file of the project: from memory for a project built in

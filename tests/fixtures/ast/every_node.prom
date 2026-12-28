@@ -86,3 +86,5 @@ test "gives a record":
     expect result:
         text: "ok"
 
+flow config path as text, gives outcome of text:
+    finish with try read text of file path

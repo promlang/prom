@@ -528,7 +528,7 @@ flow phrase_words, gives list of text:
     finish with "count", "sum", "length", "characters", "items", "lines", "keys", "first", "last", "character", "read", "position"
 
 flow phrases, gives list of text:
-    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n, character code of c, character codes of t", "read file path", "position of p in t, position of p in t from i", "empty bytes", "byte i of b, bytes a to b of b", "digest of b"
+    finish with "count of x", "sum of field in list", "length of t", "characters of t, characters a to b of t", "items a to b of list", "lines of t", "keys of t", "first of list", "last of list", "character of n, character code of c, character codes of t", "read file path", "position of p in t, position of p in t from i", "empty bytes", "byte i of b, bytes a to b of b", "digest of b", "read text of file p, read bytes of file p"
 
 # Words offered anywhere (spec/core.md §9), reserved words left out.
 flow keywords, gives list of text:
@@ -1166,6 +1166,9 @@ flow type_text t as checker.type_node, gives text:
     when t is table_type:
         set inner to run type_text with t: item of t
         finish with "table of " + inner
+    when t is outcome_type:
+        set inner to run type_text with t: item of t
+        finish with "outcome of " + inner
     when t is one_of_type:
         set names to run names_text with names: options of t
         finish with "one of " + names
@@ -1893,6 +1896,13 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             finish with run plain with kind: "bytes"
         if called is "byte of":
             finish with run plain with kind: "integer"
+        # Files (spec/system.md §8); `try` and `or stop` by their values.
+        if called is "read text of file":
+            finish with run plain with kind: "text"
+        if called is "read bytes of file":
+            finish with run plain with kind: "bytes"
+        if called is "file exists":
+            finish with run plain with kind: "yes/no"
         if called ends with " at" and (called starts with "signed " or called starts with "unsigned " or called starts with "float " or called starts with "set "):
             if called starts with "set ":
                 finish with run plain with kind: "bytes"
@@ -2025,6 +2035,8 @@ flow walk_type wk as walk and t as checker.type_node, gives walk:
     when t is list_type:
         finish with run walk_type with wk: wk, t: item of t
     when t is table_type:
+        finish with run walk_type with wk: wk, t: item of t
+    when t is outcome_type:
         finish with run walk_type with wk: wk, t: item of t
     otherwise:
         finish with wk
