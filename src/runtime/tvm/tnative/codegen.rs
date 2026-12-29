@@ -2615,6 +2615,16 @@ impl<'g, 'b> Gen<'g, 'b> {
                     }
                     KFn::CharacterCode => self.character_code(i, dst, a[0], args),
                     KFn::ByteAt => self.byte_at(i, dst, a[0], a[1], args),
+                    KFn::Byte => self.byte(i, dst, a[0], args),
+                    // `add b to buf`: straight to the kernel's function,
+                    // `buf` handed over (appended in place when held once).
+                    KFn::BytesConcat => {
+                        let (x, y) = (self.addr_in(a[0]), self.addr_in(a[1]));
+                        let d = self.addr_out(dst);
+                        self.call_kernel(K::BytesConcat, &[d, x, y]);
+                        self.reload(dst);
+                        self.counts.kernel += 1;
+                    }
                     KFn::IntAt(k)
                         if crate::runtime::bytes::IntKind::of_code(k).is_some_and(|k| !k.float) =>
                     {
@@ -3879,6 +3889,32 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
         self.kernel_apart(i, KFn::ByteAt, dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
+    /// `byte n` (spec/system.md §5.1): the one byte kept in the value, as
+    /// `Text::bytes_inline` keeps it (its length twice, the byte, zeros);
+    /// the kernel for `n` outside 0 to 255, which it says.
+    fn byte(&mut self, i: &Inst, dst: Reg, n: Reg, args: u32) {
+        let x = self.get(n);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, x, 256);
+        self.b.ins().brif(ok, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let w0 = self.b.ins().ishl_imm_u(x, 16);
+        let w0 = self.b.ins().bor_imm_s(w0, 0x0101);
+        let zero = self.iconst(0);
+        self.fstore_at(w0, dst, 0);
+        self.fstore_at(zero, dst, 8);
+        self.fstore_at(zero, dst, TEXT_DATA_AT as i32);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::Byte, dst, args);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.counts.inline += 1;

@@ -423,9 +423,10 @@ pub(super) enum K {
     Kernel,
     TableSet,
     TableNew,
+    BytesConcat,
 }
 
-const NK: usize = 32;
+const NK: usize = 33;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -461,6 +462,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (6, true),  // Kernel (ctx, env, fr, function, dst, args)
     (6, true),  // TableSet (ctx, env, fr, table | key << 32, val | once << 32, name)
     (0, true),  // TableNew ()
+    (3, false), // BytesConcat (dst, a, b): `a` handed over
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -497,6 +499,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_kernel as *const u8,
         k_table_set as *const u8,
         k_table_new as *const u8,
+        k_bytes_concat as *const u8,
     ]
 }
 
@@ -899,6 +902,20 @@ unsafe extern "C" fn k_concat_take(dst: *mut Text, a: *const Text, b: *const Tex
     unsafe {
         let t = std::ptr::read(a).concat_taken(&*b);
         std::ptr::write(dst, t);
+    }
+}
+
+/// `a + b` of bytes into `dst` (`add b to a`, `KFn::BytesConcat`), `a`
+/// handed over: appended in place when nothing else holds its bytes.
+unsafe extern "C" fn k_bytes_concat(
+    dst: *mut crate::value::Bytes,
+    a: *const crate::value::Bytes,
+    b: *const crate::value::Bytes,
+) {
+    // SAFETY: two bytes of the frame, the first one's given; room for one.
+    unsafe {
+        let x = std::ptr::read(a).concat_taken(&*b);
+        std::ptr::write(dst, x);
     }
 }
 
