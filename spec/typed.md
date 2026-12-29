@@ -15370,12 +15370,22 @@ for each w in words:
   before it may hold a hole), and the replay's slots are a `list of
   integer` too, all changed with `set item`.
 
-**Measured.** Release builds on macOS arm64, base b94d148 (PROM-172), the
-machine quiet (load average about 5), runs alternated at random.
+**Two fixes on the way.** A third kind of index made the index of a
+table seven words instead of six, and a table's block (count, index,
+items) 88 bytes instead of 80; the two maps are now boxed, so that the
+index is three words and the block 56 bytes. And the code built for
+freeing a list (`free_block_of`) had come out slower with the new kinds
+around it: 5 million lists of integers and of texts made and dropped took
+0.32 s against 0.24 s. Working out the block's size before dropping the
+items brought it to 0.23 s, and `check` of the selfhost project back to
+the base's time.
 
-- *`lower.prom`'s share* (a build that runs `types_of` 21 times per check,
-  so the difference divided by 20 is one run): 11.8 ms before, 10.7 ms
-  after, for the selfhost project. Of the 10.7 ms:
+**Measured.** Release builds on macOS arm64, runs alternated at random.
+
+- *`lower.prom`'s share* (base b94d148, PROM-172; a build that runs
+  `types_of` 21 times per check, so the difference divided by 20 is one
+  run): 11.8 ms before, 10.7 ms after, for the selfhost project. Of the
+  10.7 ms:
 
   | Part | Share | About |
   |---|---|---|
@@ -15390,36 +15400,36 @@ machine quiet (load average about 5), runs alternated at random.
   names of variables (`a_expr`, `give`, `mark`: a name to its number in
   the scope) and the checker's type texts (`ty_of`: a type written as
   text to its number); both are text by nature.
-- *End to end* (`run lexer.prom` on a copy of `selfhost/`, empty caches,
-  ms; two runs of 21, median and the spread between the runs):
+- *End to end* (base ae003ad, PROM-171; `run lexer.prom` on a copy of
+  the base's `selfhost/`, empty caches, ms; two runs of 21 each, load
+  average about 10):
 
   | | `PROM_LOWER` unset | `rust` | `prom` |
   |---|---|---|---|
-  | base | 191.0, 191.9 | 192.7, 191.2 | 198.0, 198.4 |
-  | this change | 192.6, 192.9 | 192.4, 191.4 | 196.6, 199.1 |
+  | base | 202.9, 202.4 | 201.9, 201.2 | 209.4, 211.2 |
+  | this change | 202.7, 203.7 | 202.6, 201.4 | 208.1, 207.5 |
 
-  The gain in `lower.prom` (about 1 ms) is within the noise of a whole
-  run; `prom` stays about 3% (5 to 7 ms) slower than `rust`. `check` of
-  the same copy: 63.5 and 63.6 ms. `test --offline --no-cache` of
-  `tests/fixtures/offline`: every cell 111.7 to 114.0 ms (`prom` 113.8
-  before, 114.0 after; `rust` 111.8, 111.7). Of the examples: every cell
-  of `email-triage`, `invoice`, `shop` and `support` within 0.4 ms of the
-  others (5.5 to 7.6 ms).
+  `prom` was 4 to 5% slower than `rust` and is 3% (about 6 ms) slower.
+  `check` of the same copy: 67.8 ms before, 67.0 after.
+  `test --offline --no-cache` of `tests/fixtures/offline`: every cell
+  40.2 to 41.0 ms. Of the examples: every cell of `email-triage`,
+  `invoice`, `shop` and `support` within 0.4 ms of the others (5.7 to
+  7.5 ms).
 - *The default path* (`PROM_LOWER` unset) runs none of `lower.prom`; its
   cells are within noise of the base.
 - *The same types.* The sweep of §6.82 (every `.prom` file and folder of
-  the repository and of v0.9.0, v0.12.0 and v0.15.0; 1,308 targets,
-  3,720 commands, of which 744 lowered a project: 235 builds, 216 tests,
+  the repository and of v0.9.0, v0.12.0 and v0.15.0; 1,323 targets,
+  3,762 commands, of which 745 lowered a project: 235 builds, 217 tests,
   293 runs) with `PROM_LOWER=compare` finds no difference on either
   engine, and with `PROM_LOWER=prom` no failure on either engine.
-- *Sizes.*
+- *Sizes* (base ae003ad).
 
   | | Base | This change | Change |
   |---|---|---|---|
-  | `prom` | 12,961,344 B | 13,091,536 B | +1.0% |
-  | Seed | 3,380,115 B | 3,414,794 B | +1.0% |
-  | Playground (`wasm-opt -Oz`) | 2,403,419 B | 2,430,012 B | +1.1% |
-  | Playground, brotli | 720,141 B | 727,408 B | +1.0% |
+  | `prom` | 13,305,552 B | 13,418,576 B | +0.8% |
+  | Seed | 3,537,710 B | 3,572,343 B | +1.0% |
+  | Playground (`wasm-opt -Oz`) | 2,515,005 B | 2,542,119 B | +1.1% |
+  | Playground, brotli | 749,026 B | 757,958 B | +1.2% |
 
 **Still slower than Rust, and why.** `lower.prom` takes about 10.7 ms and
 decoding its bytes about 3.5 ms, against 8 to 9 ms for Rust's `types`.
