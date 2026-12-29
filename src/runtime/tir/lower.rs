@@ -2230,17 +2230,20 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 self.dyn_op(DynOp::Field(k), vec![d], self.b.dyn_, R_FIELD)
             }
             (Type::Choice { .. } | Type::Outcome(_), Kind::Variant(v)) => {
-                let having: Vec<(usize, u32, usize, TypeId)> = v
+                let having: Vec<(usize, u32, bool, TypeId)> = v
                     .options
                     .iter()
                     .enumerate()
                     .filter_map(|(k, o)| {
                         o.body.index().get(name).map(|&i| {
                             let f = &o.body.fields[i as usize];
-                            (k, i, f.offset, f.ty)
+                            (k, i, f.bit.is_some(), f.ty)
                         })
                     })
                     .collect();
+                // Kept in the same place by every option: a field every
+                // option has, of the same type, optional in all or in none
+                // (the layout places those first, spec/typed.md §3.7).
                 let shared = having.len() == v.options.len()
                     && having
                         .iter()

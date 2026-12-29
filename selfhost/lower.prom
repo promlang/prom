@@ -930,7 +930,7 @@ flow flow_of st as state and stamp as integer and slots as list of integer and v
         repeat while i is less than xi of w:
             set t to item (i * 5 + 3) of fvals - 1
             if t is dyn_t:
-                set t to -1
+                set t to -2
             add t to vi
             add item (i * 5 + 4) of fvals to vi
             add 0 to vi
@@ -2617,7 +2617,7 @@ flow asks_bytes out as list of integer and asks as list of ask_type, gives list 
 kept_flow has:
     m: integer
     d: integer
-    vi: list of integer        "three for each value: its type (-1: none, or `dyn`), the number after the last value in it, 1 when it reads a variable that may have no value"
+    vi: list of integer        "three for each value: its type (-1: none, -2: `dyn`), the number after the last value in it, 1 when it reads a variable that may have no value"
     var_names: list of text    "the variables of the flow (`made`), in the order of the scope"
     var_types: list of integer
     in_types: list of integer
@@ -2666,9 +2666,22 @@ lo has:
     loop_regs: list of integer
     known: list of integer     "pairs: a register holding a choice with fields, and the option known where the code runs"
     locks: list of integer     "the paths of the `hold lock` blocks around, innermost last"
+    records: list of record_made
+    togethers: list of list of integer  "for each `together`, a register and a block for each branch"
+    asks: list of ask_made
     why: text                  "why the flow is left to the Rust lowering; empty while it is not"
     si: integer                "the number of the next line"
     xi: integer                "the number of the next value"
+
+# A question (`AskInfo`, spec/tir-codec.md §7.10): its name, prompt,
+# answer, model and documents written; whether a `when` with `otherwise`
+# follows; the values asked about, by name; whether they were given.
+ask_made has:
+    head: bytes
+    fallback: yes/no
+    names: list of text
+    regs: list of integer
+    given: yes/no
 
 # What lowering a flow reads and never changes.
 lcx has:
@@ -2884,7 +2897,8 @@ flow emit l as lo and tag as integer and a as integer and b as integer and c as 
 # 1 a number `f`, 2 yes/no (`n` 1 or 0), 3 a text `s`, 4 `missing`, 5
 # `nothing`, 6 option `n` of a choice, 7 an empty list, 8 an empty table;
 # as a `dyn` value: 9 `missing`, 10 the answer `s`, 11 the text `s`, 12 an
-# empty table (keyed by integers when `n` is 1).
+# empty table (keyed by integers when `n` is 1), 13 the record `{ kind: s }`
+# (`s` an answer).
 flow konst_to l as lo and dst as integer and kind as integer and n as integer and s as text and f as number, gives lo:
     set kb to kbytes of l
     set k to kcount of l
@@ -2912,6 +2926,16 @@ flow konst_to l as lo and dst as integer and kind as integer and n as integer an
             add byte 8 to v
         else:
             add byte 0 to v
+        set v to run put_s with b: v, t: s
+        set kb to run put_u with b: kb, n: count of v
+        add v to kb
+    else if kind is 13:
+        set v to empty bytes
+        add byte 7 to v
+        add byte 1 to v
+        add byte 0 to v
+        set v to run put_s with b: v, t: "kind"
+        add byte 8 to v
         set v to run put_s with b: v, t: s
         set kb to run put_u with b: kb, n: count of v
         add v to kb
@@ -3151,7 +3175,10 @@ flow coerce l as lo and cx as lcx and r as integer and want as integer and wk as
 # The checker's type of value `at`, when it knows one other than `dyn`;
 # -1 for none (`L::checked`).
 flow checked cx as lcx and at as integer, gives integer:
-    finish with item (at * 3 + 1) of vi of fl of cx
+    set t to item (at * 3 + 1) of vi of fl of cx
+    if t is -2:
+        finish with -1
+    finish with t
 
 # The number after the last value inside value `at`: the value after it.
 flow after cx as lcx and at as integer, gives integer:
@@ -3166,9 +3193,19 @@ flow maybe_unset cx as lcx and at as integer, gives yes/no:
 
 flow l_block l as lo and cx as lcx and body as list of statements.statement, gives lo:
     set now to l
+    set k to 0
     for each s in body:
+        set k to k + 1
         if why of now is "":
-            set now to run l_stmt with l: now, cx: cx, s: s
+            when s is "ask":
+                set fb to run has_fallback with nm: name of s, body: body, k: k
+                set now to now with si: si of now + 1
+                set now to run l_ask_line with l: now, cx: cx, s: s, fallback: fb
+            when s is "together":
+                set now to now with si: si of now + 1
+                set now to run l_together with l: now, cx: cx, s: s, body: body, k: k
+            otherwise:
+                set now to run l_stmt with l: now, cx: cx, s: s
     finish with now
 
 # The variable `name` has a value from here on.
@@ -3295,11 +3332,11 @@ flow l_stmt l as lo and cx as lcx and s as statements.statement, gives lo:
         set now to run coerce with l: now, cx: cx, r: r of now, want: gives of fl of cx, wk: 0, wn: 0
         finish with run finished with l: now, cx: cx, r: r of now
     when s is "when":
-        finish with run unsupported with l: now, why: "`when`"
+        finish with run l_when with l: now, cx: cx, s: s
     when s is "together":
-        finish with run unsupported with l: now, why: "`together`"
+        finish with run unsupported with l: now, why: "`together` outside a block"
     when s is "ask":
-        finish with run unsupported with l: now, why: "`ask`"
+        finish with run unsupported with l: now, why: "`ask` outside a block"
     otherwise:
         finish with run unsupported with l: now, why: "a line of an unknown kind"
 
@@ -4377,8 +4414,8 @@ flow expr_as l as lo and cx as lcx and e as values.expr and at as integer and wa
         if k is "table" or k is "int table":
             finish with run konst with l: l, ty: want, kind: 8, n: 0, s: ""
     when e is "record":
-        set now to run unsupported with l: l, why: "a record written out"
-        finish with run temp with l: now, ty: want
+        set now to run l_record with l: l, cx: cx, e: e, at: at, want: want
+        finish with run coerce with l: now, cx: cx, r: r of now, want: want, wk: wk, wn: wn
     otherwise:
         set skipped to yes
     set now to run expr with l: l, cx: cx, e: e, at: at
@@ -4440,8 +4477,7 @@ flow expr_raw l as lo and cx as lcx and e as values.expr and at as integer, give
         if root is not missing:
             set rr to run lookup with l: l, cx: cx, name: root otherwise ""
             if rr is -1:
-                set now to run unsupported with l: l, why: "a field of what is not a value"
-                finish with run temp with l: now, ty: dyn of cx
+                finish with run not_a_value with l: l, cx: cx, e: e, at: at
         set now to run expr with l: l, cx: cx, e: value of e, at: at + 1
         finish with run field with l: now, cx: cx, b: r of now, name: name of e
     when e is index:
@@ -4524,14 +4560,59 @@ flow expr_raw l as lo and cx as lcx and e as values.expr and at as integer, give
             set v to item (v * 3 + 2) of vi of fl of cx
         finish with run dyn_op with l: now, cx: cx, op: 12, n: 0, args: regs, ty: dyn of cx, why: "a list of no known type"
     when e is "record":
-        set now to run unsupported with l: l, why: "a record written out"
-        finish with run temp with l: now, ty: dyn of cx
+        finish with run l_record with l: l, cx: cx, e: e, at: at, want: -1
     when e is update:
-        set now to run unsupported with l: l, why: "`with`"
-        finish with run temp with l: now, ty: dyn of cx
+        finish with run l_update with l: l, cx: cx, e: e, at: at
     otherwise:
         set now to run unsupported with l: l, why: "a value of an unknown kind"
         finish with run temp with l: now, ty: dyn of cx
+
+# `x.a.b` (a name and fields read of it) as written; missing when it is
+# not such a path (`Expr::as_qual`).
+flow path_text e as values.expr, gives text, optional:
+    when e is name:
+        finish with name of e
+    when e is field:
+        set base to run path_text with e: value of e
+        if base is missing:
+            finish with missing
+        finish with (base otherwise "") + "." + name of e
+    otherwise:
+        finish with missing
+
+# `a.b` (value `at`) whose first name is not a value: an option of a
+# choice with fields written without fields (`node.done`), or a failure
+# (`L::not_a_value`).
+flow not_a_value l as lo and cx as lcx and e as values.expr and at as integer, gives lo:
+    when e is field:
+        set kind to ""
+        set written to run path_text with e: e
+        if written is not missing:
+            set kind to run variant_kind with cx: cx, written: written otherwise ""
+        if kind is "":
+            finish with run fail with l: l, msg: "can't read the field `" + name of e + "` of an answer", ty: dyn of cx
+        set t to run checked with cx: cx, at: at
+        if t is not -1:
+            set lk to run layout_kind with cx: cx, t: t
+            if lk is "variant":
+                set vs to variants of st of cx
+                set k to 0
+                for each o in vs[t] otherwise an empty list:
+                    if name of o is kind:
+                        set all_optional to yes
+                        set values to an empty list
+                        for each f in fields of o:
+                            add -1 to values
+                            if not optional of f:
+                                set all_optional to no
+                        if all_optional:
+                            finish with run make_record with l: l, t: t, option: k, values: values
+                        set k to 1000000
+                    set k to k + 1
+        set now to run note with l: l, why: "a record of no known type"
+        finish with run konst with l: now, ty: dyn of cx, kind: 13, n: 0, s: kind
+    otherwise:
+        finish with l
 
 # The first name of `x.a.b` (a name and fields read of it); missing when
 # it is not such a path (`path_of`).
@@ -4733,7 +4814,7 @@ flow variant_field l as lo and cx as lcx and b as integer and t as integer and n
     if shared:
         for each x in h_o:
             if x is not first of h_o:
-                finish with run unsupported with l: l, why: "a field of a choice with fields whose place is not known"
+                set shared to no
     # The option known of `b`: the last noted.
     set known_o to -1
     set j to count of known of l - 1
@@ -5774,7 +5855,7 @@ flow value_or l as lo and cx as lcx and x as values.expr and xv as integer and d
 flow outcome_or l as lo and cx as lcx and x as values.expr and xv as integer and a as integer and d as values.expr and dv as integer, gives lo:
     set ct to item (xv * 3 + 1) of vi of fl of cx
     set checked to no
-    if ct is not -1:
+    if ct is at least 0:
         set checked to kind of item (ct + 1) of types of st of cx is "outcome"
     set now to l
     set v to a
@@ -5987,9 +6068,22 @@ flow l_run l as lo and cx as lcx and target as text and args as list of checker.
                 if last is k:
                     set input to nth
         set lit to no
+        set dyn_rec to no
         if input is not 0:
             set lit to run literal with e: value of a
-        if lit:
+            set av to value of a
+            when av is "record":
+                if type of av is missing and item input of inputs is not dyn of cx:
+                    set dyn_rec to run holds_dyn_e with cx: cx, e: av, at: v
+            otherwise:
+                set skipped to yes
+        if dyn_rec:
+            set av to value of a
+            when av is "record":
+                set now to run dyn_record with l: now, cx: cx, fields: fields of av, at: v, named: ""
+            otherwise:
+                set skipped to yes
+        else if lit:
             set now to run expr_as with l: now, cx: cx, e: value of a, at: v, want: item input of inputs, wk: 0, wn: 0
         else:
             set now to run expr with l: now, cx: cx, e: value of a, at: v
@@ -6026,6 +6120,718 @@ flow l_run l as lo and cx as lcx and target as text and args as list of checker.
     set dst to r of now
     set now to run emit with l: now, tag: 31, a: dst, b: c, c: 0, d: 0, e: 0
     finish with now with r: dst
+
+
+# ----- records written out and `with` (step 7c, spec/typed.md §6.89) -----
+
+# A record made (`RecordInfo`): the option of a choice with fields it is
+# (-1 for none) and the register each field takes (-1 for none), field
+# by field in the order of the type.
+record_made has:
+    option: integer
+    values: list of integer
+
+# The registers worked out for the fields of a record (`L::fill`); `ok` is
+# no when a field the type does not make optional is left out (then
+# nothing is lowered).
+filled has:
+    l: lo
+    ok: yes/no
+    values: list of integer
+
+# How type `t` is laid out (`Kind`): "record" for a record type, built in
+# or structural; "variant" for a choice with fields or an outcome;
+# "table" or "int table"; "" for any other.
+flow layout_kind cx as lcx and t as integer, gives text:
+    set k to kind of item (t + 1) of types of st of cx
+    if k is one of "record", "structural", "problem", "entry", "details":
+        finish with "record"
+    if k is "outcome":
+        finish with "variant"
+    if k is "choice":
+        set v to run is_variant with cx: cx, t: t
+        if v:
+            finish with "variant"
+        finish with ""
+    if k is "table" or k is "int table":
+        finish with k
+    finish with ""
+
+# Whether value `e` (numbered `at`) holds a value of no known type, at
+# any depth (`L::holds_dyn`).
+flow holds_dyn_e cx as lcx and e as values.expr and at as integer, gives yes/no:
+    when e is "record":
+        set v to at + 1
+        for each f in fields of e:
+            set h to run holds_dyn_e with cx: cx, e: value of f, at: v
+            if h:
+                finish with yes
+            set v to item (v * 3 + 2) of vi of fl of cx
+        finish with no
+    when e is "list":
+        set v to at + 1
+        for each i in items of e:
+            set h to run holds_dyn_e with cx: cx, e: i, at: v
+            if h:
+                finish with yes
+            set v to item (v * 3 + 2) of vi of fl of cx
+        finish with no
+    when e is "missing":
+        finish with no
+    otherwise:
+        set t to item (at * 3 + 1) of vi of fl of cx
+        if t is -1:
+            finish with no
+        if t is -2:
+            finish with yes
+        finish with run holds_dyn with st: st of cx, t: t
+
+# The option `node.ask` names, of a choice with fields declared in the
+# project (`Runtime::variant_kind`); "" for none.
+flow variant_kind cx as lcx and written as text, gives text:
+    set parts to written split by "."
+    if count of parts is less than 2:
+        finish with ""
+    set last_part to last of parts
+    set m to -1
+    set d to -1
+    set st to st of cx
+    if count of parts is 2:
+        set n to first of parts
+        set hit_m to -1
+        set hit_d to -1
+        set hits to 0
+        set k to 0
+        for each md in modules of st:
+            set dd to 0
+            set found to -1
+            for each decl in declarations of md:
+                if found is -1:
+                    when decl is record_type:
+                        if name of decl is n:
+                            set found to dd
+                    when decl is choice_type:
+                        if name of decl is n:
+                            set found to dd
+                    otherwise:
+                        set skipped to yes
+                set dd to dd + 1
+            if found is not -1:
+                set hits to hits + 1
+                if k is m of cx:
+                    set m to k
+                    set d to found
+                if hit_m is -1:
+                    set hit_m to k
+                    set hit_d to found
+            set k to k + 1
+        if m is -1 and hits is 1:
+            set m to hit_m
+            set d to hit_d
+    else if count of parts is 3:
+        set t to run module_named with st: st, m: m of cx, name: first of parts
+        if t is not -1:
+            set n to item 2 of parts
+            set dd to 0
+            for each decl in declarations of item (t + 1) of modules of st:
+                if d is -1:
+                    when decl is record_type:
+                        if name of decl is n:
+                            set m to t
+                            set d to dd
+                    when decl is choice_type:
+                        if name of decl is n:
+                            set m to t
+                            set d to dd
+                    otherwise:
+                        set skipped to yes
+                set dd to dd + 1
+    if d is not -1:
+        set decl to item (d + 1) of declarations of item (m + 1) of modules of st
+        when decl is choice_type:
+            set with_fields to no
+            for each o in options of decl:
+                if fields of o is not missing:
+                    set with_fields to yes
+            if with_fields:
+                for each o in options of decl:
+                    if name of o is last_part:
+                        finish with last_part
+        otherwise:
+            set skipped to yes
+    finish with ""
+
+# A record written out (`L::record`), value `at`, made for type `want`
+# (-1 for none).
+flow l_record l as lo and cx as lcx and e as values.expr and at as integer and want as integer, gives lo:
+    when e is "record":
+        set fields to fields of e
+        set c to run checked with cx: cx, at: at
+        # Given where a declared record type is wanted, which its own type
+        # widens to: made of that type at once when it has no field the
+        # type does not declare.
+        if c is not -1 and want is not -1 and c is not want:
+            if kind of item (want + 1) of types of st of cx is "record":
+                set w to run widens_t with cx: cx, a: c, b: want
+                if w:
+                    set now to run typed_record with l: l, cx: cx, t: want, fields: fields, at: at, named: ""
+                    if r of now is not -1:
+                        finish with now
+        set target to -1
+        if c is not -1:
+            set lk to run layout_kind with cx: cx, t: c
+            if lk is not "":
+                set target to c
+        if target is -1 and want is not -1:
+            set lk to run layout_kind with cx: cx, t: want
+            if lk is not "":
+                set target to want
+        set named to ""
+        set written to type of e
+        if written is not missing:
+            set named to run variant_kind with cx: cx, written: written otherwise ""
+            # `outcome.done { ... }`, `outcome.failed { ... }` where the
+            # project declares no `outcome` of its own.
+            if named is "" and written is "outcome.done":
+                set named to "done"
+            if named is "" and written is "outcome.failed":
+                set named to "failed"
+        if target is not -1:
+            set now to run typed_record with l: l, cx: cx, t: target, fields: fields, at: at, named: named
+            if r of now is not -1:
+                finish with now
+        finish with run dyn_record with l: l, cx: cx, fields: fields, at: at, named: named
+    otherwise:
+        finish with run expr with l: l, cx: cx, e: e, at: at
+
+# A record written out, of no known type: a `dyn` record of its fields in
+# written order, with `kind` last when the option is named (`L::dyn_record_of`).
+flow dyn_record l as lo and cx as lcx and fields as list of values.field_value and at as integer and named as text, gives lo:
+    set why to "a record of no known type"
+    set now to l
+    set names to an empty list
+    set values to an empty list
+    set v to at + 1
+    for each f in fields:
+        set now to run expr with l: now, cx: cx, e: value of f, at: v
+        set now to run as_dyn with l: now, cx: cx, r: r of now, why: why
+        add r of now to values
+        set now to run text_id with l: now, s: name of f
+        add r of now to names
+        set v to item (v * 3 + 2) of vi of fl of cx
+    if named is not "":
+        set now to run text_id with l: now, s: "kind"
+        add r of now to names
+        set now to run konst with l: now, ty: dyn of cx, kind: 10, n: 0, s: named
+        add r of now to values
+    set now to run new_list with l: now, regs: names
+    finish with run dyn_op with l: now, cx: cx, op: 11, n: r of now, args: values, ty: dyn of cx, why: why
+
+# A record of type `t` (a record, an option of a choice with fields, a
+# table written as a record), its fields numbered from `at + 1`; -1 in
+# `r` when its fields do not fit the type, and then nothing is lowered
+# (`L::typed_record`).
+flow typed_record l as lo and cx as lcx and t as integer and fields as list of values.field_value and at as integer and named as text, gives lo:
+    set lk to run layout_kind with cx: cx, t: t
+    if lk is "table":
+        set item_t to inner of item (t + 1) of types of st of cx
+        set now to run konst with l: l, ty: t, kind: 8, n: 0, s: ""
+        set dst to r of now
+        set v to at + 1
+        for each f in fields:
+            set now to run konst with l: now, ty: text of cx, kind: 3, n: 0, s: name of f
+            set key to r of now
+            set now to run expr_as with l: now, cx: cx, e: value of f, at: v, want: item_t, wk: 0, wn: 0
+            set now to run emit with l: now, tag: 29, a: dst, b: key, c: r of now, d: 0, e: 0
+            set v to item (v * 3 + 2) of vi of fl of cx
+        finish with now with r: dst
+    if lk is "record":
+        set fs to run fields_at with cx: cx, t: t
+        for each f in fields:
+            set i to run field_place with fs: fs, name: name of f
+            if i is -1:
+                finish with l with r: -1
+        set got to run fill with l: l, cx: cx, fs: fs, fields: fields, at: at, skip: ""
+        if not ok of got:
+            finish with l with r: -1
+        finish with run make_record with l: l of got, t: t, option: -1, values: values of got
+    if lk is "variant":
+        set kind to named
+        if kind is "":
+            set kf to -1
+            set nth to 0
+            for each f in fields:
+                if kf is -1 and name of f is "kind":
+                    set kf to nth
+                set nth to nth + 1
+            if kf is -1:
+                finish with l with r: -1
+            set w to run written_text with l: l, cx: cx, e: value of item (kf + 1) of fields
+            if w is missing:
+                finish with l with r: -1
+            set kind to w otherwise ""
+        set vs to variants of st of cx
+        set options to vs[t] otherwise an empty list
+        set k to -1
+        set nth to 0
+        for each o in options:
+            if k is -1 and name of o is kind:
+                set k to nth
+            set nth to nth + 1
+        if k is -1:
+            finish with l with r: -1
+        set fs to fields of item (k + 1) of options
+        for each f in fields:
+            if name of f is not "kind":
+                set i to run field_place with fs: fs, name: name of f
+                if i is -1:
+                    finish with l with r: -1
+        set got to run fill with l: l, cx: cx, fs: fs, fields: fields, at: at, skip: "kind"
+        if not ok of got:
+            finish with l with r: -1
+        finish with run make_record with l: l of got, t: t, option: k, values: values of got
+    finish with l with r: -1
+
+# The register of each field of `fs`, worked out from `fields` (numbered
+# from `at + 1`) in written order, a later field of a name winning; the
+# field `skip` is worked out from what is written, not lowered
+# (`L::fill`).
+flow fill l as lo and cx as lcx and fs as list of field_type and fields as list of values.field_value and at as integer and skip as text, gives filled:
+    for each f in fs:
+        if not optional of f:
+            set there to no
+            for each g in fields:
+                if name of g is name of f:
+                    set there to yes
+            if not there:
+                finish with filled { l: l, ok: no, values: an empty list }
+    set values to an empty list
+    for each f in fs:
+        add -1 to values
+    set now to l
+    set v to at + 1
+    for each g in fields:
+        if name of g is not skip:
+            set i to run field_place with fs: fs, name: name of g
+            set now to run expr_as with l: now, cx: cx, e: value of g, at: v, want: ty of item (i + 1) of fs, wk: 0, wn: 0
+            set item (i + 1) of values to r of now
+        set v to item (v * 3 + 2) of vi of fl of cx
+    finish with filled { l: now, ok: yes, values: values }
+
+flow make_record l as lo and t as integer and option as integer and values as list of integer, gives lo:
+    set recs to records of l
+    set now to l with records: an empty list
+    set k to count of recs
+    add record_made { option: option, values: values } to recs
+    set now to now with records: recs
+    set now to run temp with l: now, ty: t
+    set dst to r of now
+    set now to run emit with l: now, tag: 18, a: dst, b: k, c: 0, d: 0, e: 0
+    finish with now with r: dst
+
+# `base with f: v, ...` (value `at`, `L::update`).
+flow l_update l as lo and cx as lcx and e as values.expr and at as integer, gives lo:
+    when e is update:
+        set fields to fields of e
+        set now to run expr with l: l, cx: cx, e: value of e, at: at + 1
+        set b to r of now
+        set t to item (b * 3 + 1) of regs of now
+        set c to run checked with cx: cx, at: at
+        set fit to c is -1 or c is t
+        set fs to an empty list
+        if fit:
+            set lk to run layout_kind with cx: cx, t: t
+            set fit to lk is "record"
+        if fit:
+            set fs to run fields_at with cx: cx, t: t
+            for each f in fields:
+                set i to run field_place with fs: fs, name: name of f
+                if i is -1:
+                    set fit to no
+        set v to run after with cx: cx, at: at + 1
+        if fit:
+            set places to an empty list
+            set vals to an empty list
+            for each f in fields:
+                set i to run field_place with fs: fs, name: name of f
+                set now to run expr_as with l: now, cx: cx, e: value of f, at: v, want: ty of item (i + 1) of fs, wk: 0, wn: 0
+                add i to places
+                add r of now to vals
+                set v to item (v * 3 + 2) of vi of fl of cx
+            set cur to b
+            set nth to 0
+            for each i in places:
+                set nth to nth + 1
+                set now to run temp with l: now, ty: t
+                set dst to r of now
+                set now to run emit with l: now, tag: 22, a: dst, b: cur, c: i, d: item nth of vals, e: 0
+                set cur to dst
+            finish with now with r: cur
+        set why to "`with` making a record of another type"
+        if t is dyn of cx:
+            set why to "an operand of no known type (`dyn`)"
+        set names to an empty list
+        set vals to an empty list
+        for each f in fields:
+            set now to run expr with l: now, cx: cx, e: value of f, at: v
+            set x to r of now
+            set now to run text_id with l: now, s: name of f
+            add r of now to names
+            set now to run as_dyn with l: now, cx: cx, r: x, why: why
+            add r of now to vals
+            set v to item (v * 3 + 2) of vi of fl of cx
+        set now to run as_dyn with l: now, cx: cx, r: b, why: why
+        set cur to r of now
+        set nth to 0
+        for each n in names:
+            set nth to nth + 1
+            set now to run dyn_op with l: now, cx: cx, op: 13, n: n, args: [cur, item nth of vals], ty: dyn of cx, why: why
+            set cur to r of now
+        finish with now with r: cur
+    otherwise:
+        finish with run expr with l: l, cx: cx, e: e, at: at
+
+
+# ----- `when`, `together` and `ask` -----
+
+# Where the numbering of values and lines is: the next value and line.
+numbers has:
+    xi: integer
+    si: integer
+
+# The numbers after those of `body`, its lines not lowered.
+flow skip_block p as numbers and cx as lcx and body as list of statements.statement, gives numbers:
+    set now to p
+    for each s in body:
+        set now to run skip_stmt with p: now, cx: cx, s: s
+    finish with now
+
+flow skip_expr p as numbers and cx as lcx, gives numbers:
+    finish with p with xi: item (xi of p * 3 + 2) of vi of fl of cx
+
+flow skip_stmt p as numbers and cx as lcx and s as statements.statement, gives numbers:
+    set now to p with si: si of p + 1
+    when s is "ask":
+        for each e in about of s otherwise an empty list:
+            set now to run skip_expr with p: now, cx: cx
+        finish with now
+    when s is "set":
+        finish with run skip_expr with p: now, cx: cx
+    when s is "add":
+        finish with run skip_expr with p: now, cx: cx
+    when s is set_entry:
+        set now to run skip_expr with p: now, cx: cx
+        finish with run skip_expr with p: now, cx: cx
+    when s is remove:
+        finish with run skip_expr with p: now, cx: cx
+    when s is "if":
+        set now to run skip_expr with p: now, cx: cx
+        set now to run skip_block with p: now, cx: cx, body: body of s
+        finish with run skip_block with p: now, cx: cx, body: else_body of s otherwise an empty list
+    when s is "when":
+        set now to run skip_expr with p: now, cx: cx
+        for each arm in arms of s:
+            for each v in values of arm:
+                set now to run skip_expr with p: now, cx: cx
+            set now to run skip_block with p: now, cx: cx, body: body of arm
+        finish with run skip_block with p: now, cx: cx, body: otherwise_body of s otherwise an empty list
+    when s is for_each:
+        set now to run skip_expr with p: now, cx: cx
+        finish with run skip_block with p: now, cx: cx, body: body of s
+    when s is for_range:
+        set now to run skip_expr with p: now, cx: cx
+        set now to run skip_expr with p: now, cx: cx
+        finish with run skip_block with p: now, cx: cx, body: body of s
+    when s is repeat_while:
+        set now to run skip_expr with p: now, cx: cx
+        finish with run skip_block with p: now, cx: cx, body: body of s
+    when s is "finish":
+        if value of s is not missing:
+            finish with run skip_expr with p: now, cx: cx
+        finish with now
+    when s is "stop":
+        finish with run skip_expr with p: now, cx: cx
+    when s is hand_over:
+        for each a in arguments of s:
+            set now to run skip_expr with p: now, cx: cx
+        finish with now
+    when s is "together":
+        finish with run skip_block with p: now, cx: cx, body: branches of s
+    when s is expression:
+        finish with run skip_expr with p: now, cx: cx
+    otherwise:
+        finish with now
+
+# `when` (`L::when`): the subject is the next value; the values of each
+# arm come before the lines of the arm.
+flow l_when l as lo and cx as lcx and s as statements.statement, gives lo:
+    when s is "when":
+        set sv to xi of l
+        set now to l with xi: item (sv * 3 + 2) of vi of fl of cx
+        set now to run expr with l: now, cx: cx, e: subject of s, at: sv
+        set subj to r of now
+        # Where the values of each arm and the lines after them start.
+        set walk to numbers { xi: xi of now, si: si of now }
+        set firsts to an empty list
+        set bodies to an empty list
+        for each arm in arms of s:
+            add xi of walk to firsts
+            for each v in values of arm:
+                set walk to run skip_expr with p: walk, cx: cx
+            add xi of walk to bodies
+            set walk to run skip_block with p: walk, cx: cx, body: body of arm
+        set arm_blocks to an empty list
+        for each arm in arms of s:
+            set now to run new_block with l: now
+            add r of now to arm_blocks
+        set now to run new_block with l: now
+        set other to r of now
+        set now to run new_block with l: now
+        set end to r of now
+        set all_written to yes
+        set texts to an empty list
+        set case_blocks to an empty list
+        set nth to 0
+        for each arm in arms of s:
+            set nth to nth + 1
+            for each v in values of arm:
+                set w to run written_text with l: now, cx: cx, e: v
+                if w is missing:
+                    set all_written to no
+                else:
+                    add w otherwise "" to texts
+                    add item nth of arm_blocks to case_blocks
+        if all_written:
+            set now to run switch with l: now, cx: cx, s: subj, texts: texts, blocks: case_blocks, default: other
+        else:
+            set nth to 0
+            for each arm in arms of s:
+                set nth to nth + 1
+                set v to item nth of firsts
+                for each x in values of arm:
+                    set now to run new_block with l: now
+                    set next to r of now
+                    set now to run equals with l: now, cx: cx, e: x, at: v, s: subj, t: item nth of arm_blocks, f: next
+                    set now to now with cur: next
+                    set v to item (v * 3 + 2) of vi of fl of cx
+            set now to run end_with with l: now, tag: 0, x: other, y: 0, z: 0
+        set nth to 0
+        for each arm in arms of s:
+            set nth to nth + 1
+            set now to now with cur: item nth of arm_blocks
+            set mark to count of known of now
+            if count of values of arm is 1:
+                set now to run option_test with l: now, cx: cx, subject: subject of s, sv: sv, value: first of values of arm
+            set now to now with xi: item nth of bodies
+            set now to run l_block with l: now, cx: cx, body: body of arm
+            set now to run known_cut with l: now, n: mark
+            set now to run place with l: now, b: end
+        set now to now with xi: xi of walk
+        set now to now with cur: other
+        set ob to otherwise_body of s
+        if ob is not missing:
+            set now to run l_block with l: now, cx: cx, body: ob otherwise an empty list
+        else:
+            set st_ty to item (subj * 3 + 1) of regs of now
+            set now to run temp with l: now, ty: st_ty
+            set shown to r of now
+            set now to run emit with l: now, tag: 1, a: shown, b: subj, c: 0, d: 0, e: 0
+            set now to run end_with with l: now, tag: 7, x: shown, y: 0, z: 0
+        finish with run place with l: now, b: end
+    otherwise:
+        finish with l
+
+# Whether a `when` on the name `name` alone with an `otherwise` follows
+# line `k` of `body` (the first `when` on it after, `has_fallback`).
+flow has_fallback nm as text and body as list of statements.statement and k as integer, gives yes/no:
+    set nth to 0
+    for each s in body:
+        set nth to nth + 1
+        if nth is more than k:
+            when s is "when":
+                set subj to subject of s
+                when subj is name:
+                    if name of subj is nm:
+                        finish with otherwise_body of s is not missing
+                otherwise:
+                    set skipped to yes
+            otherwise:
+                set skipped to yes
+    finish with no
+
+# A question asked (`L::ask`), its values the next ones; `fallback` from
+# the lines after it. The answer, a `dyn` value, in `r`.
+flow l_ask l as lo and cx as lcx and s as statements.statement and fallback as yes/no, gives lo:
+    when s is "ask":
+        set now to l
+        set names to an empty list
+        set regs to an empty list
+        set given to no
+        set about to about of s
+        if about is not missing:
+            set given to yes
+            for each e in about otherwise an empty list:
+                set v to xi of now
+                set now to now with xi: item (v * 3 + 2) of vi of fl of cx
+                set nm to "value"
+                set p to run path_last with e: e
+                if p is not missing:
+                    set nm to p otherwise ""
+                set now to run expr with l: now, cx: cx, e: e, at: v
+                set now to run as_dyn with l: now, cx: cx, r: r of now, why: "`ask`: the values asked about"
+                add nm to names
+                add r of now to regs
+        else:
+            for each nm in inputs of cx:
+                set x to run lookup with l: now, cx: cx, name: nm
+                set now to run as_dyn with l: now, cx: cx, r: x, why: "`ask`: the values asked about"
+                add nm to names
+                add r of now to regs
+        set head to run put_s with b: empty bytes, t: name of s
+        set head to run put_s with b: head, t: prompt of s
+        set head to run put_type_node with b: head, t: answer of s
+        set u to using of s
+        if u is missing:
+            add byte 0 to head
+        else:
+            add byte 1 to head
+            set head to run put_s with b: head, t: u otherwise ""
+        set head to run put_u with b: head, n: count of with of s
+        for each d in with of s:
+            set head to run put_s with b: head, t: d
+        set asks to asks of now
+        set now to now with asks: an empty list
+        set k to count of asks
+        add ask_made { head: head, fallback: fallback, names: names, regs: regs, given: given } to asks
+        set now to now with asks: asks
+        set now to run temp with l: now, ty: dyn of cx
+        set dst to r of now
+        set now to run emit with l: now, tag: 32, a: dst, b: k, c: 0, d: 0, e: 0
+        finish with now with r: dst
+    otherwise:
+        finish with l
+
+# The last name of `x.a.b` (a name and fields read of it); missing for
+# another value (`Expr::as_path`).
+flow path_last e as values.expr, gives text, optional:
+    when e is name:
+        finish with name of e
+    when e is field:
+        set root to run path_root with e: value of e
+        if root is missing:
+            finish with missing
+        finish with name of e
+    otherwise:
+        finish with missing
+
+# The type written after `answer is`, as spec/tir-codec.md §5 writes a
+# `typename`.
+flow put_type_node b as bytes and t as checker.type_node, gives bytes:
+    set out to b
+    when t is named_type:
+        add byte 0 to out
+        set parts to name of t split by "."
+        set out to run put_u with b: out, n: count of parts
+        for each p in parts:
+            set out to run put_s with b: out, t: p
+        finish with out
+    when t is yes_no_type:
+        add byte 1 to out
+        finish with out
+    when t is list_type:
+        add byte 2 to out
+        finish with run put_type_node with b: out, t: item of t
+    when t is one_of_type:
+        add byte 3 to out
+        set out to run put_u with b: out, n: count of options of t
+        for each o in options of t:
+            set out to run put_s with b: out, t: o
+        finish with out
+    when t is table_type:
+        if by_integer of t:
+            add byte 6 to out
+        else:
+            add byte 4 to out
+        finish with run put_type_node with b: out, t: item of t
+    when t is outcome_type:
+        add byte 5 to out
+        finish with run put_type_node with b: out, t: item of t
+    otherwise:
+        finish with out
+
+# `ask` as a line (`Stmt::Ask`): the answer kept in its variable.
+flow l_ask_line l as lo and cx as lcx and s as statements.statement and fallback as yes/no, gives lo:
+    when s is "ask":
+        set now to run l_ask with l: l, cx: cx, s: s, fallback: fallback
+        set reply to r of now
+        set slot to run var_reg with cx: cx, name: name of s
+        set now to run adopt_dyn with l: now, cx: cx, r: reply, ty: item (slot * 3 + 1) of regs of now, wk: 1, wn: 0, why: "`ask`: the answer"
+        set now to run store with l: now, cx: cx, slot: slot, r: r of now
+        finish with run mark_set with l: now, cx: cx, name: name of s
+    otherwise:
+        finish with l
+
+# `together` (`L::together`): each branch in a block of its own, which
+# yields its value; `rest` the lines after it, for `has_fallback`.
+flow l_together l as lo and cx as lcx and s as statements.statement and body as list of statements.statement and k as integer, gives lo:
+    when s is "together":
+        set tgs to togethers of l
+        set now to l with togethers: an empty list
+        set t to count of tgs
+        add an empty list to tgs
+        set now to now with togethers: tgs
+        set now to run emit with l: now, tag: 33, a: t, b: 0, c: 0, d: 0, e: 0
+        set after_block to cur of now
+        set pairs to an empty list
+        set names to an empty list
+        for each b in branches of s:
+            set now to run new_block with l: now
+            set block to r of now
+            set now to now with cur: block
+            set handled to no
+            when b is "ask":
+                set handled to yes
+                set now to now with si: si of now + 1
+                set fb to run has_fallback with nm: name of b, body: body, k: k
+                set now to run l_ask with l: now, cx: cx, s: b, fallback: fb
+                set reply to r of now
+                set slot to run var_reg with cx: cx, name: name of b
+                set now to run adopt_dyn with l: now, cx: cx, r: reply, ty: item (slot * 3 + 1) of regs of now, wk: 1, wn: 0, why: "`ask`: the answer"
+                set now to run end_with with l: now, tag: 4, x: r of now, y: 0, z: 0
+                add slot to pairs
+                add block to pairs
+                add name of b to names
+            when b is "set":
+                set handled to yes
+                set now to now with si: si of now + 1
+                set slot to run var_reg with cx: cx, name: name of b
+                set v to xi of now
+                set now to now with xi: item (v * 3 + 2) of vi of fl of cx
+                set now to run expr_as with l: now, cx: cx, e: value of b, at: v, want: item (slot * 3 + 1) of regs of now, wk: 0, wn: 0
+                set now to run end_with with l: now, tag: 4, x: r of now, y: 0, z: 0
+                add slot to pairs
+                add block to pairs
+                add name of b to names
+            otherwise:
+                set skipped to yes
+            if not handled:
+                set p to run skip_stmt with p: numbers { xi: xi of now, si: si of now }, cx: cx, s: b
+                set now to now with xi: xi of p, si: si of p
+                set now to run text_id with l: now, s: "each line inside `together` is an `ask` or a `set`"
+                set now to run end_with with l: now, tag: 6, x: r of now, y: 0, z: 0
+                set now to run temp with l: now, ty: dyn of cx
+                add r of now to pairs
+                add block to pairs
+        set tgs to togethers of now
+        set now to now with togethers: an empty list
+        set item (t + 1) of tgs to pairs
+        set now to now with togethers: tgs
+        set now to now with cur: after_block
+        for each n in names:
+            set now to run mark_set with l: now, cx: cx, name: n
+        finish with now
+    otherwise:
+        finish with l
 
 
 # ----- the variables that need a flag of whether they have a value -----
@@ -6210,8 +7016,12 @@ flow forward blocks as list of integer and b as integer, gives integer:
 # itself, each passed to `f`... as a list: those of its operands that are
 # registers (`inst_regs`).
 flow inst_reg_places tag as integer, gives list of integer:
-    if tag is 0 or tag is 17 or tag is 23 or tag is 31 or tag is 35 or tag is 34:
+    if tag is one of 0, 17, 18, 23, 31, 32, 34, 35:
         finish with [1]
+    if tag is 33:
+        finish with an empty list
+    if tag is 22:
+        finish with 1, 2 and 4
     if tag is one of 1, 2, 3, 4, 5, 6, 9, 13, 14, 15, 16, 19, 21, 26, 30:
         finish with 1, 2
     if tag is one of 7, 8, 11:
@@ -6251,6 +7061,19 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
             add run forward with blocks: blocks, b: b to bs
         set dflt to run forward with blocks: blocks, b: default of s
         add s with blocks: bs, default: dflt to switches
+    # The `together`s, each with its block: their branches are reached
+    # where it is.
+    set code to code of l
+    set ni to count of code div 8
+    set tg_at to an empty list
+    if count of togethers of l is not 0:
+        set i to 0
+        repeat while i is less than ni:
+            set q to i * 8 + 1
+            if item (q + 1) of code is 33:
+                add item q of code to tg_at
+                add item (q + 2) of code to tg_at
+            set i to i + 1
     # The blocks reached from the start.
     set reached to an empty list
     for each b from 1 to nb:
@@ -6262,6 +7085,15 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
         set b to item qi of todo
         if not item (b + 1) of reached:
             set item (b + 1) of reached to yes
+            set z to 1
+            repeat while z is less than count of tg_at:
+                if item z of tg_at is b:
+                    set pairs to item (item (z + 1) of tg_at + 1) of togethers of l
+                    set y to 2
+                    repeat while y is at most count of pairs:
+                        add item y of pairs to todo
+                        set y to y + 2
+                set z to z + 2
             set p to b * 6 + 1
             set tag to item p of blocks
             if tag is -1:
@@ -6285,8 +7117,6 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
         else:
             add -1 to new_id
     # The instructions of each block reached, in order.
-    set code to code of l
-    set ni to count of code div 8
     set counts to an empty list
     for each b from 1 to nb:
         add 0 to counts
@@ -6324,6 +7154,7 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
     set pool to pool of l
     set lstart to lstart of l
     set calls to calls of l
+    set text_lists to an empty list
     set b to 0
     repeat while b is less than nb:
         if item (b + 1) of reached:
@@ -6344,6 +7175,21 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
                 if tag is 31:
                     for each r in args of item (item (q + 3) of code + 1) of calls:
                         set item (r + 1) of used to yes
+                else if tag is 18:
+                    for each r in values of item (item (q + 3) of code + 1) of records of l:
+                        if r is not -1:
+                            set item (r + 1) of used to yes
+                else if tag is 32:
+                    for each r in regs of item (item (q + 3) of code + 1) of asks of l:
+                        set item (r + 1) of used to yes
+                else if tag is 33:
+                    set pairs to item (item (q + 2) of code + 1) of togethers of l
+                    set y to 1
+                    repeat while y is less than count of pairs:
+                        set item (item y of pairs + 1) of used to yes
+                        set y to y + 2
+                else if tag is 35 and item (q + 4) of code is 11:
+                    add item (q + 5) of code to text_lists
                 set j to j + 1
             set p to b * 6 + 1
             set tag to item p of blocks
@@ -6417,14 +7263,34 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
     for each t in texts of l:
         set w to run put_s with b: w, t: t
     set w to run put_u with b: w, n: count of lstart
+    set k to 0
     for each at in lstart:
         set cnt to item (at + 1) of pool
         set w to run put_u with b: w, n: cnt
+        set texts_only to k is one of text_lists
         set z to 1
         repeat while z is at most cnt:
-            set w to run put_u with b: w, n: item (item (at + 1 + z) of pool + 1) of new_reg
+            set x to item (at + 1 + z) of pool
+            if not texts_only:
+                set x to run or_dead with new_reg: new_reg, r: x
+            set w to run put_u with b: w, n: x
             set z to z + 1
-    add byte 0 to w
+        set k to k + 1
+    set w to run put_u with b: w, n: count of records of l
+    for each rec in records of l:
+        if option of rec is -1:
+            add byte 0 to w
+        else:
+            add byte 1 to w
+            set w to run put_u with b: w, n: option of rec
+        set w to run put_u with b: w, n: count of values of rec
+        for each r in values of rec:
+            if r is -1:
+                add byte 0 to w
+            else:
+                add byte 1 to w
+                set x to run or_dead with new_reg: new_reg, r: r
+                set w to run put_u with b: w, n: x
     set w to run put_u with b: w, n: count of calls
     for each c in calls:
         set w to run put_u with b: w, n: module of c
@@ -6432,7 +7298,8 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
         set w to run put_s with b: w, t: fname of c
         set w to run put_u with b: w, n: count of args of c
         for each r in args of c:
-            set w to run put_u with b: w, n: item (r + 1) of new_reg
+            set x to run or_dead with new_reg: new_reg, r: r
+            set w to run put_u with b: w, n: x
         add byte 0 to w
         set w to run put_u with b: w, n: count of inputs of c
         for each t in inputs of c:
@@ -6452,8 +7319,16 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
                 set w to run put_s with b: w, t: item (item nth of nums of s + 1) of texts of s
             set w to run put_u with b: w, n: item (item nth of blocks of s + 1) of new_id
         set w to run put_u with b: w, n: item (default of s + 1) of new_id
-    # No `together`, nor what its branches read.
-    add byte 0 to w
+    # Each `together`, its branches; nothing yet of what they read.
+    set w to run put_u with b: w, n: count of togethers of l
+    for each pairs in togethers of l:
+        set w to run put_u with b: w, n: count of pairs div 2
+        set y to 1
+        repeat while y is less than count of pairs:
+            set x to run or_dead with new_reg: new_reg, r: item y of pairs
+            set w to run put_u with b: w, n: x
+            set w to run put_u with b: w, n: item (item (y + 1) of pairs + 1) of new_id
+            set y to y + 2
     add byte 0 to w
     set w to run put_u with b: w, n: max_repeat of cx
     set w to run put_s with b: w, t: name
@@ -6473,16 +7348,40 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
         set w to run put_u with b: w, n: reasons[y] otherwise 0
     set w to run put_u with b: w, n: dyn of cx
     # One unwind, empty; nothing counted of the naive ownership, no edge
-    # blocks, not renamed; no question; ownership not explicit.
+    # blocks, not renamed; the questions; ownership not explicit.
     add byte 1 to w
     add byte 0 to w
     add byte 0 to w
     add byte 0 to w
     add byte 0 to w
     set w to run put_u with b: w, n: 4294967295
-    add byte 0 to w
+    set w to run put_u with b: w, n: count of asks of l
+    for each a in asks of l:
+        add head of a to w
+        if fallback of a:
+            add byte 1 to w
+        else:
+            add byte 0 to w
+        set w to run put_u with b: w, n: count of regs of a
+        set nth to 0
+        for each r in regs of a:
+            set nth to nth + 1
+            set w to run put_s with b: w, t: item nth of names of a
+            set x to run or_dead with new_reg: new_reg, r: r
+            set w to run put_u with b: w, n: x
+        if given of a:
+            add byte 1 to w
+        else:
+            add byte 0 to w
     add byte 0 to w
     finish with lowered_flow { ok: yes, why: "", tir: w }
+
+# Register `r` renumbered: none (2^32 - 1) when no code that runs names it
+# (`map_or_dead`).
+flow or_dead new_reg as list of integer and r as integer, gives integer:
+    if r is less than 0 or r is at least count of new_reg:
+        finish with 4294967295
+    finish with item (r + 1) of new_reg
 
 # Instruction `q` (its place in `code`, from 1), written with its
 # registers renumbered.
@@ -6495,9 +7394,17 @@ flow put_inst w as bytes and code as list of integer and q as integer and new_re
     set c to item (q + 4) of code
     set d to item (q + 5) of code
     set e to item (q + 6) of code
-    if tag is 0 or tag is 31:
+    if tag is one of 0, 18, 31, 32:
         set out to run put_u with b: out, n: item (a + 1) of new_reg
         finish with run put_u with b: out, n: b
+    if tag is 33:
+        finish with run put_u with b: out, n: a
+    if tag is 22:
+        set out to run put_u with b: out, n: item (a + 1) of new_reg
+        set out to run put_u with b: out, n: item (b + 1) of new_reg
+        set out to run put_u with b: out, n: c
+        set out to run put_u with b: out, n: item (d + 1) of new_reg
+        finish with run put_u with b: out, n: 0
     if tag is one of 1, 2, 5, 9, 13, 14, 16:
         set out to run put_u with b: out, n: item (a + 1) of new_reg
         finish with run put_u with b: out, n: item (b + 1) of new_reg
@@ -6633,6 +7540,9 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             loop_regs: an empty list
             known: an empty list
             locks: an empty list
+            records: an empty list
+            togethers: an empty list
+            asks: an empty list
             why: ""
             si: 0
             xi: 0
@@ -6663,7 +7573,7 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             if not (vars has n):
                 set l to run new_reg with l: l, ty: types_by[n] otherwise 0, role: 1, name: n
                 set vars[n] to r of l
-        set cx to cx with vars: vars
+        set cx to cx with vars: vars, inputs: in_names
         set fw to run flags_block with fw: flag_walk { xi: 0, si: 0, names: an empty list }, cx: cx, body: body of decl
         set present to table of integer
         set flagged to an empty list
@@ -6696,16 +7606,59 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
 # The TIR of each flow of `kept`, or why it is left to the Rust lowering,
 # as bytes (spec/tir-codec.md §9, version 2): how many flows, then for
 # each its module, its place, and 1 with its TIR (how many bytes, then
-# them) or 0 with why.
+# them) or 0 with why. The flows are lowered in eight parts at the same
+# time (`together`), each about as many values as the others, one after
+# the other in each part: each flow is lowered on its own, so the bytes
+# are the same whatever runs first.
 flow tirs_of st as state and kept as list of kept_flow and paths as list of text and max_repeat as integer, gives bytes:
     set at_flow to table of integer by integer
+    set total to 0
     set k to 0
     for each kf in kept:
         set k to k + 1
         set at_flow[m of kf * 65536 + d of kf] to k
+        set total to total + count of vi of kf + 30
     set flow_ids to run flow_ids_of with st: st
-    set out to run put_u with b: empty bytes, n: count of kept
+    # Where each part ends: about an eighth of the values each.
+    set ends to an empty list
+    set sum to 0
+    set k to 0
     for each kf in kept:
+        set k to k + 1
+        set sum to sum + count of vi of kf + 30
+        if sum * 8 is at least total * (count of ends + 1) and count of ends is less than 7:
+            add k to ends
+    repeat while count of ends is less than 7:
+        add count of kept to ends
+    set n to count of kept
+    add n to ends
+    together:
+        set a to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: 1, to: item 1 of ends
+        set b to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 1 of ends + 1, to: item 2 of ends
+        set c to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 2 of ends + 1, to: item 3 of ends
+        set d to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 3 of ends + 1, to: item 4 of ends
+        set e to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 4 of ends + 1, to: item 5 of ends
+        set f to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 5 of ends + 1, to: item 6 of ends
+        set g to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 6 of ends + 1, to: item 7 of ends
+        set h to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: item 7 of ends + 1, to: item 8 of ends
+    set out to run put_u with b: empty bytes, n: n
+    add a to out
+    add b to out
+    add c to out
+    add d to out
+    add e to out
+    add f to out
+    add g to out
+    add h to out
+    finish with out
+
+# Flows `from` to `to` of `kept` (from 1), lowered, as `tirs_of` writes
+# them.
+flow tirs_part st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and paths as list of text and max_repeat as integer and from as integer and to as integer, gives bytes:
+    set out to empty bytes
+    set k to from
+    repeat while k is at most to:
+        set kf to item k of kept
         set out to run put_u with b: out, n: m of kf
         set out to run put_u with b: out, n: d of kf
         set path to ""
@@ -6719,4 +7672,5 @@ flow tirs_of st as state and kept as list of kept_flow and paths as list of text
         else:
             add byte 0 to out
             set out to run put_s with b: out, t: why of lf
+        set k to k + 1
     finish with out

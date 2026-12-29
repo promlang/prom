@@ -656,11 +656,10 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                         got_err.contains("worked out by lower.prom"),
                         "{what}: {got_err}"
                     );
-                    // lower.prom says which flows it left to the Rust
-                    // lowering and why: here every flow asks (§6.87).
+                    // lower.prom lowers every flow, `ask` too: none is
+                    // left to the Rust lowering (§6.89).
                     assert!(
-                        got_err.contains(" by lower.prom, ")
-                            && got_err.contains(" in Rust for `ask`"),
+                        got_err.contains(" by lower.prom\n") && !got_err.contains(" in Rust for "),
                         "{what}: {got_err}"
                     );
                     assert_eq!(want_out, got_out, "stdout of {what}");

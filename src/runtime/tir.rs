@@ -2621,6 +2621,9 @@ impl<'p> Runtime<'p, '_> {
             ))
         };
         refit_frame(&mut tir, layouts);
+        // What a question is told, made from the project as lowering in
+        // Rust makes it, as for a kept program (spec/tir-codec.md §9).
+        keep::asks_of_project(self, &mut tir);
         let mut inputs = std::mem::take(&mut tir.bridge.inputs).into_vec();
         for (_, ty, shape) in inputs.iter_mut() {
             *shape = crate::typed::schema_of(self, self.p, types, *ty);

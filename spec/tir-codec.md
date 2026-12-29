@@ -681,13 +681,17 @@ lowered:
   bool     made         yes: lower.prom lowered it, then its TIR;
                         no: it is left to the Rust lowering, then why
   bytes    tir          (made) how many bytes, then the flow's TIR as
-                        §7 writes it (`encode_any_tir`), with three parts
+                        §7 writes it (`encode_any_tir`), with four parts
                         left for Rust to fill as it reads it: every
                         register's place in the frame and the frame's size
-                        are 0, and no input of the bridge has a shape
+                        are 0, no input of the bridge has a shape, and each
+                        question's shape of answer and document files are
+                        made from the project, as for a kept program
+                        (`asks_of_project`)
   str      why          (not made) the first thing in the flow lower.prom
-                        does not lower yet (`a record written out`,
-                        `with`, `when`, ...)
+                        does not lower; since PROM-179 it lowers every
+                        flow, and `no` is kept for what it may not lower
+                        in a later version
 ```
 
 **Numbers.** A flow's values and statements are numbered from 0 in the

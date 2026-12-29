@@ -1730,12 +1730,24 @@ impl Session {
         if lowering {
             inputs.extend(crate::prom_types::lowering_inputs(p));
         }
+        // How long the check took, with `PROM_TYPED_STATS` (not in the
+        // browser, which has no clock to read here).
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
         let (out, taken) = match self.run_typed(m, flow, inputs, given, take) {
             Err(e) if lowering => {
                 crate::prom_types::lower_failed(&format!("the check with lower.prom failed: {e}"))
             }
             out => out?,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.typing && std::env::var_os("PROM_TYPED_STATS").is_some() {
+            eprintln!(
+                "typed: the check{} ran in {} us",
+                if lowering { " with lower.prom" } else { "" },
+                started.elapsed().as_micros()
+            );
+        }
         let taken = match hold {
             true => {
                 // Left to the end of the process: what freeing them would

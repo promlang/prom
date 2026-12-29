@@ -1196,7 +1196,8 @@ impl Bytes {
 }
 
 /// What [`build`] makes of a project for `build.rs`: its typed program
-/// ([`write`]), whether every flow runs typed, and, when asked for and
+/// ([`write`]), whether every flow runs typed (with `together` or
+/// without), and, when asked for and
 /// possible, what its machine code needs, the code and its alignment
 /// (`tnative::linked::compile`); and why there is no code when there is
 /// none.
@@ -1264,7 +1265,11 @@ pub(crate) fn build(
             (&made, sizes)
         }
     };
-    let all_typed = prog.flows.iter().all(|f| f.mode == Mode::Typed);
+    // A flow with `together` runs typed too (its branches on threads).
+    let all_typed = prog
+        .flows
+        .iter()
+        .all(|f| matches!(f.mode, Mode::Typed | Mode::Together));
     // The machine code first: which instructions it runs through the
     // kernel is written with the program.
     let (native, no_code) = match native {
