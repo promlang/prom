@@ -15347,13 +15347,13 @@ for each w in words:
   writes in a loop: 1.39 s with `bytes` and `signed 64 bit little endian
   at`, 0.53 s with a `list of integer` and `set item`.
 - *Codecs.* New tags, with the format number kept (tir-codec.md §1: old
-  images read as before): kept type 16 (`Type::Table(item, Keys)`), type
+  images read as before): kept type 18 (`Type::Table(item, Keys)`), type
   name 6, cached value 11, layout and image fingerprints 13, kernel
   function 54.
 - *The rest of the toolchain.* The selfhost parser, checker, formatter and
   LSP read and show the new type (the AST's `table_type` and `new_table`
   gain `by_integer`, ast.md); `lower.prom` knows the type (kind `int
-  table`, type code 16) so `PROM_LOWER=prom` lowers programs that use it.
+  table`, type code 18) so `PROM_LOWER=prom` lowers programs that use it.
   The playground's wasm VM runs both (its JSON examples show `{"1": ...}`).
 
 **Used in `lower.prom`.**

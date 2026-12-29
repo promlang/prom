@@ -10,17 +10,17 @@ examples/shop/shop.prom	562d058135888caad3fd4524706de3da
 examples/support/billing.prom	1e77fc0c9d97eff3daceaf52797af379
 examples/support/bugs.prom	2a484ec79b1978d951fd6c74a4941f1f
 examples/support/support.prom	43ba060c2d562865ae5dd4406da3574c
-selfhost/calls.prom	6312132d01f08f4fc93868c1bae98aea
-selfhost/checker.prom	7ea128a4ae27a16abc87e78016dbcb03
-selfhost/dump.prom	d86080ceb4df78b1fd1a5e904e2820ed
-selfhost/estimate.prom	0c2d84d7f39cfde7188282a91aa6e162
-selfhost/fmt.prom	4a532425ac8003217b9dcff529f1919f
+selfhost/calls.prom	44343b3b36eb293d0f09f552b93b41f0
+selfhost/checker.prom	c7485360caac865eb19074e6e9f0506f
+selfhost/dump.prom	2185aad473eaea3d7823171ccbcb7596
+selfhost/estimate.prom	2731ffad5da103c7e6ef11a177d136a8
+selfhost/fmt.prom	32cba14da7e396c833ae0a7d54d31fc3
 selfhost/lexer.prom	d83d1d0b38332cb5228cccbb53eef988
-selfhost/lower.prom	7d624493ca8cbc4c26062839ddd42ac8
-selfhost/lsp.prom	e75d20f52d8ba819bf668aabb4fe9295
-selfhost/offline.prom	f663da69619bb2680f9fe89c8175dcd4
-selfhost/output.prom	c72efb8c9a3ce051082989c0cbdcfcb6
-selfhost/parser.prom	ce29ef21025893e16db0bc5deedca886
+selfhost/lower.prom	3ff7a52a3ab256271476f5989fb8844c
+selfhost/lsp.prom	b0b7ac2215bebe7e80755a19f80b647c
+selfhost/offline.prom	329e39254868e09a91d11ee0d4fdcbb3
+selfhost/output.prom	3b33ae7dc1a8e8cb221f4859a3543b9a
+selfhost/parser.prom	952f454fb9a5355d2fa786581d1a4aef
 selfhost/places.prom	837faf184c3fe25628d5e7a005df3a43
 selfhost/samples/layout.prom	b90defc6aa33a089f1e9d2f059da324c
 selfhost/samples/names.prom	c84982dc7259e4fd42b33510b60075cc
@@ -28,9 +28,9 @@ selfhost/samples/numbers.prom	66b75beff0912f542c3d0ffa29954003
 selfhost/samples/prompts.prom	fcc87c8086358f06e196e981c7236a13
 selfhost/samples/symbols.prom	bd069e66929711857187f900fe226407
 selfhost/samples/texts.prom	de4d909533d3f32a0830d67f95ec6602
-selfhost/statements.prom	cb281aba042af19a3863326d05345e22
-selfhost/values.prom	ebae5e6390413f1400206771a8453065
-tests/fixtures/ast/every_node.prom	9b5140e713e6cb86d33f0bc20ebc1010
+selfhost/statements.prom	8151f1cb24aa6ed35ef32ed25837acfd
+selfhost/values.prom	ba394b1b5686c449ba5a2d5f5210fe05
+tests/fixtures/ast/every_node.prom	11029444e6697e20b53e5c06d8351e67
 tests/fixtures/diagnostics/golden/billing.prom	7643476dd00217cc943622bb27dd7b1d
 tests/fixtures/diagnostics/golden/main.prom	9ddb78c1e41dfb659784fdc81c154463
 tests/fixtures/diagnostics/golden/orders/status.prom	88c7a9c6d3ea28e38271b6b33e4f7f56
@@ -40,8 +40,8 @@ tests/fixtures/errors/ambiguous_module/b/billing.prom	c0608eafcd6fb5eaa9cc8d64ee
 tests/fixtures/errors/ambiguous_module/main.prom	fad4c64820dadfd504637a05b135ae25
 tests/fixtures/errors/ambiguous_names/a/billing.prom	6c756b4fbcf45cc265cbb825b1e2a56e
 tests/fixtures/errors/ambiguous_names/b/billing.prom	9e8ff5e9ad1d93b52ac5da5539cf96fe
-tests/fixtures/errors/ambiguous_names/main.prom	fd11b7548d493369533afac96f1053d6
-tests/fixtures/errors/ambiguous_types/main.prom	0fe2ecb1efd7eb5170003e8d88774431
+tests/fixtures/errors/ambiguous_names/main.prom	1ab456a9c691b44fac7c3b75b789e7c2
+tests/fixtures/errors/ambiguous_types/main.prom	3e7723048875292c804646b36017d684
 tests/fixtures/errors/ambiguous_types/orders.prom	6c756b4fbcf45cc265cbb825b1e2a56e
 tests/fixtures/errors/ambiguous_types/support.prom	6c756b4fbcf45cc265cbb825b1e2a56e
 tests/fixtures/errors/ambiguous_types/x/billing.prom	aa2c0582bb74eaae7c161d74a9df101d
@@ -59,7 +59,7 @@ tests/fixtures/errors/change_answer.prom	f9e01c2135971620eabf901d4181d436
 tests/fixtures/errors/counting_loop.prom	6de8a076f42cd715c53b8d2f72cbeee1
 tests/fixtures/errors/documents.prom	489b458cf3acffa057f6bd597c8b74b6
 tests/fixtures/errors/duplicate_ask.prom	f3f103fd0d843fb5783da90ba77cce80
-tests/fixtures/errors/duplicate_first.prom	af09a76f742b2f5b6fc89d82674e5c02
+tests/fixtures/errors/duplicate_first.prom	3082649271756d3d17bab7741a78fb61
 tests/fixtures/errors/duplicate_names.prom	5eb15ee6c3c4e7161a943ea399127ac4
 tests/fixtures/errors/empty_choice.prom	17211334f4a215a31f021e3ffa818b69
 tests/fixtures/errors/field_named_like_a_phrase.prom	44084093e13e0060cdf317375b167a6f
@@ -69,6 +69,8 @@ tests/fixtures/errors/hand_over_missing_input/other.prom	7015bbd14f4eb5bbd4d06c9
 tests/fixtures/errors/handles_bad.prom	68c43ac35617eddaf1ff74f954c1819f
 tests/fixtures/errors/inline_choice_in_field.prom	a8c573f7f4b8f3027baf4b8bd5739a95
 tests/fixtures/errors/integer_bounds.prom	42d5c7ea31f4626b2e3f40ff93e045ee
+tests/fixtures/errors/keyed_bad.prom	5f6e3460d660f8d63598a577c73f3326
+tests/fixtures/errors/keyed_syntax.prom	27b324012c786d498c0acbe8c30196bf
 tests/fixtures/errors/keyword_as_name.prom	8fa760e917a6565e6240c79ddb55667e
 tests/fixtures/errors/list_builtins.prom	9dca19c2f8bf9b8ea3e537acf5afdbc4
 tests/fixtures/errors/locks_nested/main.prom	f1125e704a0e6e891177b4634b812936
@@ -94,12 +96,12 @@ tests/fixtures/errors/repeat_while.prom	a8f9a35a259480ab93f39018caa8db46
 tests/fixtures/errors/reserved_word.prom	6477318aa99606af0dde0a594c3c1d35
 tests/fixtures/errors/run_needs_parentheses.prom	ca881a27331f0e057925075051658e47
 tests/fixtures/errors/slug_collision.prom	7837e358f179a3aca074a4a159cb1b90
-tests/fixtures/errors/sort_value_or.prom	7b3b73a614be02255289639b22009fb6
+tests/fixtures/errors/sort_value_or.prom	8446f4104d754a7627336ebfa7f5d779
 tests/fixtures/errors/starts_missing.prom	dd0e6de269952b953fdedf35b678a25a
 tests/fixtures/errors/system_values_bad.prom	5051ab96884887ca62acd60317a746e8
 tests/fixtures/errors/tab_indent.prom	922dd33c83d13cd86d94bb71695a58c8
-tests/fixtures/errors/table_answer.prom	7eb4b0c0813407426ca7a30d7cbd389c
-tests/fixtures/errors/tables_bad.prom	9fffe1b3ffa7d23a7dd7243cae626131
+tests/fixtures/errors/table_answer.prom	b792c8f031c7b1b0fc1cbe2571a8a84a
+tests/fixtures/errors/tables_bad.prom	a468b490b767c8064be9359877451a31
 tests/fixtures/errors/test_without_flow.prom	1ee4e1e6dcb75eb867bd529bae00c362
 tests/fixtures/errors/tests_bad.prom	bb2db49927dca7250a7edcfc35ccd35f
 tests/fixtures/errors/tests_flow.prom	3540145a78ff29e10868f0e75524a8ae
@@ -109,8 +111,8 @@ tests/fixtures/errors/text_plus_number.prom	88219d33699a65c0bb80fa02d387c4c4
 tests/fixtures/errors/together_bad.prom	85c4749ed7bc75083f1a79e5db519ba2
 tests/fixtures/errors/unchecked_arguments/a/billing.prom	c0608eafcd6fb5eaa9cc8d64ee0a61e9
 tests/fixtures/errors/unchecked_arguments/b/billing.prom	c0608eafcd6fb5eaa9cc8d64ee0a61e9
-tests/fixtures/errors/unchecked_arguments/main.prom	6501547f9a67f7c8fd5c2f1de50ccb08
-tests/fixtures/errors/unchecked_values.prom	745d79733ccc1282f9564e7b8988b022
+tests/fixtures/errors/unchecked_arguments/main.prom	a7075a6510a4c383df8a7ebaee8f0ab8
+tests/fixtures/errors/unchecked_values.prom	14620a8fe071caaf190701bdb96a4bf9
 tests/fixtures/errors/unknown_field.prom	d24615d64d51b090f88da8076782b5d8
 tests/fixtures/errors/unknown_model.prom	a3823b12f094c154281f845c207c0ba0
 tests/fixtures/errors/unknown_type.prom	9b40b4981b8cbc31c16aa24574f68a49
@@ -122,7 +124,7 @@ tests/fixtures/errors/use_missing.prom	b80e744b8b07ce346071279c2cd2707c
 tests/fixtures/errors/use_twice/main.prom	f645788ae061112118efc92c16e33c94
 tests/fixtures/errors/use_twice/one.prom	c0608eafcd6fb5eaa9cc8d64ee0a61e9
 tests/fixtures/errors/use_twice/two.prom	c0608eafcd6fb5eaa9cc8d64ee0a61e9
-tests/fixtures/errors/variant_answer.prom	9701407bf9c8a81b6217a428ea49b74a
+tests/fixtures/errors/variant_answer.prom	523f5201c274a0f2c75408f275e44b1b
 tests/fixtures/errors/variant_fields.prom	f255fa38b104628dcefb6ada5ed157f0
 tests/fixtures/errors/variant_narrowing.prom	9072791c92832e93fb3a133db20c09c3
 tests/fixtures/errors/when_not_exhaustive.prom	e38b45a6071b78faa720dc770ca2828b
@@ -135,11 +137,11 @@ tests/fixtures/errors/writes_ungranted.prom	046bc0babaefc1488be8019c7fd0abde
 tests/fixtures/offline/bits.prom	891cc548dac2d104412cd7bc5fb5960b
 tests/fixtures/offline/branches.prom	ccd6ce11b30a8f323cc1b47cb0cc06e2
 tests/fixtures/offline/building.prom	e4c9ffa966972e11a27121c1ae09a3b5
-tests/fixtures/offline/bytes.prom	29cbaf711a2db6ee11a87bc4f51f1054
+tests/fixtures/offline/bytes.prom	555a82eac4b66efb618e5a2db14bb43f
 tests/fixtures/offline/calls.prom	325c865484d80649102087282a17ac9b
 tests/fixtures/offline/characters.prom	ea8091bbd5a56b2e56ce35bdf150c995
 tests/fixtures/offline/chosen.prom	3203a2028f111b94a9af37084b227284
-tests/fixtures/offline/closed.prom	b0366f470c71b30d7447cc1fd81eb130
+tests/fixtures/offline/closed.prom	dfafacaada8d6f8b5af7b84fd8037fa9
 tests/fixtures/offline/codes.prom	cb181590d6ed1a4f4cb4bac009d622a1
 tests/fixtures/offline/comparisons.prom	71a75979eb86d15b822058b4ea44023f
 tests/fixtures/offline/crossing.prom	bb0e680a6d7e55dac55095a8dcf6d3d8
@@ -147,27 +149,28 @@ tests/fixtures/offline/descent.prom	e403a35700efd56287cb15942606eeef
 tests/fixtures/offline/files/main.prom	01b642e2efd4123684bb7668dd0b278a
 tests/fixtures/offline/fused.prom	d24dac80bf4c23434b75d0c46b73a6b3
 tests/fixtures/offline/gaps.prom	ae070ae87fa19bd687ead5a2c95f230e
-tests/fixtures/offline/held.prom	d0ecc7bcc9d8a0d5fcbd5a6e9e11db97
+tests/fixtures/offline/held.prom	a1e2599e1e333de5571412cd752f102c
 tests/fixtures/offline/helpers.prom	a6b1bcfcc0ab1e57c3c3d08fcb01171f
-tests/fixtures/offline/in_place.prom	fbf4d4936bc61309b7614811ee59971e
+tests/fixtures/offline/in_place.prom	d48f97a83e2736b3e444bee6b809f4dd
 tests/fixtures/offline/joined.prom	13a3c00abff6ec79c9b01e22327f476d
+tests/fixtures/offline/keyed.prom	b378a8cf5855da63746dc6fd33948d68
 tests/fixtures/offline/large.prom	88dcecdf136923cba616b62ff3a4d283
 tests/fixtures/offline/linked.prom	854130479351316a6c72c40b564f626a
 tests/fixtures/offline/made.prom	576b2b1375163380ef4641c6f78d71e4
 tests/fixtures/offline/outcomes/main.prom	d6b603f7622d2b5226351c6aef41cc3e
 tests/fixtures/offline/overflow.prom	99a16b558dd300c3f3b61c99c0f6ab44
-tests/fixtures/offline/placed.prom	6df9cb46518de830c3683d5344f3ccd9
-tests/fixtures/offline/quoted_answers.prom	2754bf00c5a14a42a811909be4c4831d
+tests/fixtures/offline/placed.prom	b8d555b0028b35aa191138a8286053aa
+tests/fixtures/offline/quoted_answers.prom	b825870c431438bdca8bc3d489ab29fc
 tests/fixtures/offline/ranges.prom	dfbc3ba31396c2e81f8db93dfe143c8e
 tests/fixtures/offline/recursion.prom	16c7b080f700bc3887dddb79e28e77c9
 tests/fixtures/offline/reserved.prom	579d70083ebf5b0ebe9b50b7dcb07c83
 tests/fixtures/offline/taken.prom	fc240b2a0b6e549555fa9408eb3881d8
 tests/fixtures/offline/triage.prom	61d7767b9c8b2dbe03d102838f339bbe
 tests/fixtures/offline/turns.prom	a5d9f7c2c20abe6efb95679bbe5ffe0a
-tests/fixtures/offline/values.prom	c0bb74d2c5bc02a92d31dc0ce2588a83
-tests/fixtures/typed/lowering.prom	d88b8ad5e9c7d200d548f81c31758f0d
-tests/fixtures/typed/own.prom	0c75e83ee1953786466a3b182e0da9de
-tests/fixtures/typed/tir.prom	692b116c11e21f5611fe8f2e7e83f115
+tests/fixtures/offline/values.prom	df171d064897e9bb5a4cb0463b9b7826
+tests/fixtures/typed/lowering.prom	013f1f603c9a5ec20776e3ab74501160
+tests/fixtures/typed/own.prom	40f1074753740e6694792056822243ab
+tests/fixtures/typed/tir.prom	27c9660ea8a3e7b3bf940aafece325d0
 inline: empty file	c02872c3c94c2acec9b1ae8ff335cd87
 inline: errors: what was expected, and what was found	021a279556c546218a8109a6c49302dd
 inline: errors: declarations	182394d4c094aeb4df436734df2d3fe6
@@ -206,13 +209,13 @@ inline: use paths	8bb4f787ef2c1edf44b62f82774e7d7d
 inline: numbers	190b0d49abb2767d5598c8cb76783ab4
 inline: field descriptions	425b0a303a16483698294bdfbf8f5c6f
 inline: add blocks	95142b2bd11e6aa3558f09b4641b7e49
-inline: tables	2c61f69b185c613818fe8cd0215eac5f
+inline: tables	36749f797ed3747d6ed2ee1f0b1c3f34
 inline: where tokens end: names, numbers and texts written longer than their text	5d47eb62a980bb208b534ba3dea64303
 inline: where blocks end: prompts, blank lines, comments, a block at the end of the file	cfa1317ec1bb431d8aa95d98ffa3b571
 inline: where blocks end: carriage returns and a byte order mark	e21f3f3196d9737b851e2bb0a9df8d9e
 inline: where blocks end: a prompt of white space, a prompt at the end of the file	f91a8b1d5bf2ff300a79d6d64101ea55
 inline: where blocks end: bad lines at the end of a block	da8e5708118af8206a40bc81c591dfdf
-inline: table, remove and has as names	1b8ca86446a91730f57344e5da26654b
+inline: table, remove and has as names	4344c9f76c35203d8bb42cc89bfe866f
 inline: options with fields, and bad ones	20419e789b793e63f9a01590a63b3af2
 inline: records of a type on one line	8707a303a74318456d2fe9f40e8bc522
 inline: phrases for built-ins	c3112f1f588113e5c22cc55e5ac8418d
@@ -222,6 +225,6 @@ inline: old calls of built-ins	38022a59c08a5275dbca2e4949e11363
 inline: run inside a value	2acb7008338cd37f157d6ff247a76df9
 inline: fields, items and lists in words	24a6f9d72a4b17ccb9c0207861525af7
 inline: comparisons in words	ed96bb0d5471e176b6bef8c68fb89f76
-inline: item, empty and of as names	2b98bd785503c0c53e8a52777cd0e816
+inline: item, empty and of as names	aa9c9e45e9db5566077391446d498bdb
 inline: errors: lists and items in words	cd2dfcc5a73afc960cd00f5375f65f64
 inline: copies of records with `with`	33b8647e728d8c7a60c9e193224c7316
