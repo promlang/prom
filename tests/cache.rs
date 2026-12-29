@@ -736,7 +736,10 @@ fn a_second_copy_of_a_project_shares_the_first_ones_entries() {
     };
     let check = ["check", "--json", "--selfhost"];
     let test = ["test", "--offline"];
+    // Each copy's report without the cache (on Windows it names the
+    // copy's folder).
     let want_check = prom(&dir.join("one"), &["check", "--json", "--no-cache"]);
+    let want_two = prom(&dir.join("two"), &["check", "--json", "--no-cache"]);
     let run = |at: &str, args: &[&str]| {
         let out = command(&dir)
             .current_dir(dir.join(at))
@@ -760,7 +763,7 @@ fn a_second_copy_of_a_project_shares_the_first_ones_entries() {
     };
     let (modules, programs) = (typed("selfhost-typed"), typed("typed"));
     let (got, _) = run("two", &check);
-    assert_eq!(got.0, want_check.0, "the same report");
+    assert_eq!(got, want_two, "the same report");
     let (two_test, _) = run("two", &test);
     assert_eq!(two_test, one_test, "the same tests");
     assert_eq!(typed("selfhost-typed"), modules, "no module read again");
