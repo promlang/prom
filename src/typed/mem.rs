@@ -76,6 +76,9 @@ struct TableData {
 /// a key says which it is. The maps are boxed, so that the index is three
 /// words and a table's block stays small. Nothing depends on the order of
 /// any (the ways through a table's entries sort them, spec/typed.md §6.13).
+// The boxes keep the index three words (a block of 56 bytes for a table):
+// unboxed, the two maps make it seven.
+#[allow(clippy::box_collection)]
 #[derive(Clone)]
 enum TableIndex {
     Small(Vec<(Text, u32)>),
