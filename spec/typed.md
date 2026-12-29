@@ -15882,6 +15882,38 @@ executable `prom build` makes of it. Error fixtures:
 `program_bad/` (E0209), `program_values_bad.prom` (E0401, E0250, E0410);
 the playground's `programs_in_the_playground` (E0421).
 
+**Equivalence** (release builds of main 3f2cdc6 and this branch, each on
+its own copy of the repository and of v0.9.0, v0.12.0 and v0.15.0, on
+the native engine and the VM, each with and without every value `dyn`):
+28 652 commands (`check`, `test` offline, with a fake provider and
+`--estimate`, `run` of every test's flow with its trace, `prom trace` and
+`prom replay` of the trace, `serve`) give the same exit code, output and
+messages byte for byte. 154 of them differ only in the trace files the
+harness picked up afterwards: the files of `tests/fixtures/offline/` are
+run in parallel and share one `.prom-traces/`, so a trace is sometimes
+taken away by a neighbour before it is read (`ntraces` 0 on one side, or
+`prom trace` of a file gone), as in §6.86. That folder alone, one
+command at a time: 5 312 commands (2 108 traces with their `prom trace`
+and `prom replay`), no difference at all. `prom
+build` of ten examples and bench programs, run with their tests' inputs
+natively and on the VM: the same output; only the size an executable
+reports differs (12.6 MB then 12.7 MB).
+
+**Speed** (medians of 10 runs, pr/base; warm: the store kept; cold: the
+store and `.prom-cache` removed): `check selfhost` 1.00 warm, 1.01 cold;
+`check examples/shop` 1.02 / 0.96; `test examples --offline` 1.01 / 0.99;
+`test examples/shop --offline` 0.97 / 0.98; `run examples/shop/shop.prom`
+1.00 / 0.98 natively, and between 0.98 and 1.02 on the VM: no change
+beyond noise.
+
+**Sizes** (base → pr): `prom` 13 511 584 → 13 552 704 bytes (+41 kB,
++0.3%; stripped 12 243 112 → 12 292 616); `libprom_rt.a` 21 018 080 →
+21 112 016; an executable (`fib`) 12 699 480 → 12 739 352 (+40 kB); the
+seed 3 610 428 → 3 640 526 bytes (+0.8%; brotli 920 018 → 927 073); the
+playground after `wasm-opt -Oz` 3 290 846 → 3 329 491 bytes (+1.2%;
+brotli 916 224 → 925 469, +9 kB), the new operations' text and the
+front end's larger checker and parser.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
