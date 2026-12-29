@@ -16046,6 +16046,7 @@ for. Then step 8 (`prom` the default, `rust` kept as a way back) and
 step 9 (the Rust lowering, `src/prom_types.rs` and the Rust trees
 removed). The lowering with every value `dyn` (§6.74) is still Rust's
 alone; step 9 needs it in prom too.
+
 ### 6.90. Child processes and handles everywhere, as built (M12 S7, PROM-180)
 
 The seventh step of the system layer (spec/system.md §17): child
@@ -16142,8 +16143,9 @@ their fields in Rust's order, `stream use` the inline choice
 `piped`/`inherited`/`discarded`) with their kept-format codes, and
 `process` as `dyn`. `PROM_LOWER=compare` finds no difference on
 `tests/fixtures/offline/processes/` on either engine (tests/cli.rs), and
-the fixture's flow without `when` or a record written out (`version`) is
-lowered by `lower.prom`.
+every flow of the fixture is lowered by `lower.prom` (after PROM-179,
+§6.89, nothing is left to Rust; `layout_kind` lays the two records out
+as records).
 
 **Tests.** `tests/fixtures/offline/processes/` (a program run to its end
 with input and arguments, a variable and the folder it runs in, a
@@ -16197,7 +16199,8 @@ beyond noise.
 22 345 536; an executable (`fib`) 13 760 424 → 13 966 152 (+206 kB): the
 front end's larger checker and parser, which executables carry, and
 `runtime/process.rs`. The seed 4 409 576 → 4 515 290 bytes (+2.4%;
-brotli 1 123 823 → 1 150 185). The playground after `wasm-opt -Oz`
+brotli 1 123 823 → 1 150 185); rebased on c6c079d (PROM-179), 4 561 338
+→ 4 667 143 (+2.3%; brotli 1 164 256 → 1 188 310). The playground after `wasm-opt -Oz`
 2 565 857 → 2 627 431 bytes (+2.4%; brotli 763 320 → 779 147, +16 kB).
 
 ## 7. Migration

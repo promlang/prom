@@ -15,9 +15,9 @@ flow ran, gives list of text:
     set c to run child with args: ["echo", "a", "b"]
     set r to run command c with input: "in\n" as bytes
     set errors to errors of r as text otherwise "?"
-    # What `prom` itself may say on standard error before (with
+    # What `prom` itself may say on standard error around it (with
     # PROM_TYPED_STATS, say) is not the program's.
-    set got to output of r as text otherwise "?", (errors ends with "echoed\n") as text
+    set got to output of r as text otherwise "?", (errors contains "echoed\n") as text
     add (exit_code of r otherwise -1) as text to got
     finish with got
 

@@ -48,7 +48,8 @@ tests/fixtures/errors/field_named_like_a_phrase.prom	62e494e000589e88ca72c1e2e36
 tests/fixtures/errors/finish_without_value.prom	021e96f7cac25cb2e916aab9a6de7a17
 tests/fixtures/errors/hand_over_missing_input/main.prom	1dc4c3f485298e445016ecdfa7565ef0
 tests/fixtures/errors/hand_over_missing_input/other.prom	95d4f2822a59bd1f7c99ebac6dec05d7
-tests/fixtures/errors/handles_bad.prom	21881b40428b115114ec0f9084b21af6
+tests/fixtures/errors/handles_bad.prom	5787b73a862ac3af77a216d667a8ebd5
+tests/fixtures/errors/handles_held_bad.prom	36d0626421bb98aba1d9dde93b1c0207
 tests/fixtures/errors/inline_choice_in_field.prom	4db546f68ca14d309eb0500e0032dd2a
 tests/fixtures/errors/integer_bounds.prom	3d1fec9aa31a7539528e2329c90e3675
 tests/fixtures/errors/keyed_bad.prom	b32fd561c10ac7c13aaefdb6def80716
@@ -70,7 +71,7 @@ tests/fixtures/errors/outside_reads.prom	ad949e10652d4e1fee66dde56028a9e4
 tests/fixtures/errors/permissions_bad/main.prom	ba156be7b2b74bc1a4c44da1f3666fc2
 tests/fixtures/errors/permissions_granted/main.prom	e382077b9e2bf80571b2008dbbdedff3
 tests/fixtures/errors/program_bad/main.prom	d56b2e372398dc5a451a5c41682bf3e1
-tests/fixtures/errors/program_values_bad.prom	73ed3ec6b952f241664cbe4d8fe823ec
+tests/fixtures/errors/program_values_bad.prom	f42ec2329478f501d834f79389c13ef5
 tests/fixtures/errors/question_slugs.prom	d7bca46b05d31d05ae052eb531d4540e
 tests/fixtures/errors/quoted_not_an_answer.prom	e56cbcf256f9a910849530835e01cda7
 tests/fixtures/errors/record_missing_field.prom	b9e6acb1034eaec4fae6dd89c2b88405
@@ -79,6 +80,8 @@ tests/fixtures/errors/recursive_answer.prom	068dd5b7b34f85aa71fab74bfdf9a85f
 tests/fixtures/errors/repeat_while.prom	93c44413242646a87d894173aebf858c
 tests/fixtures/errors/reserved_word.prom	8a55825f38bf2bfa671674cd1903b62a
 tests/fixtures/errors/run_needs_parentheses.prom	8bdcfea22f2f20a3cdeeb875134dc828
+tests/fixtures/errors/runs_granted/main.prom	288f262148c983e617f92dccfc0aca57
+tests/fixtures/errors/runs_ungranted.prom	9e26f4ed2836e5ecc9dcbda0d87a30c2
 tests/fixtures/errors/slug_collision.prom	b3c6f441d897991336565dd4071dd43e
 tests/fixtures/errors/sort_value_or.prom	e375b018b58941b93351a847ed7691fd
 tests/fixtures/errors/starts_missing.prom	605fb8fa1d1903102bf1563a8169751c
@@ -144,6 +147,8 @@ tests/fixtures/offline/made.prom	8b061c7e8e994fda478c9a4672bfb852
 tests/fixtures/offline/outcomes/main.prom	7d17e4363fced5fb8f155776f995853d
 tests/fixtures/offline/overflow.prom	0f4c2a3e1712adec855be50d6c72ac17
 tests/fixtures/offline/placed.prom	2527e04458dae5dfbff365eb7774eb15
+tests/fixtures/offline/processes/child.prom	a78639fe95ee5bb651a1483db28d4cb8
+tests/fixtures/offline/processes/main.prom	d6533c631d3c301e3c3992225d3be1bc
 tests/fixtures/offline/program/main.prom	92d578b374b00ea02b6d11a972342792
 tests/fixtures/offline/quoted_answers.prom	6af3679a28747998e8a8343596d3393c
 tests/fixtures/offline/ranges.prom	7e17cebdf369051f5e679d8aab2222a5
@@ -156,17 +161,17 @@ tests/fixtures/offline/values.prom	af9c860654e4702e1467c63c9c2a1cbd
 tests/fixtures/typed/lowering.prom	e839245dc582b59f2c0f89f1b80ff1e8
 tests/fixtures/typed/own.prom	2a73ccae71bac5730dd757955ef98eb5
 tests/fixtures/typed/tir.prom	c06099f831bf38893aece70b80605563
-selfhost/calls.prom	5e50e5cbd0da6b872d0f6367639569cc
-selfhost/checker.prom	178b7fa3a5d0dd02d9881640d556f916
+selfhost/calls.prom	0c4212ad6f4d79a8d223e629d1063ec1
+selfhost/checker.prom	6c1bdca84ae250b64fa7fd474729fcc2
 selfhost/dump.prom	580dc5d69350fb38938a9cc9c29526f8
 selfhost/estimate.prom	013961aef6a0c99cb9e83116d1bbb73d
 selfhost/fmt.prom	639616a62a43a4c2861a22c265bc971a
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
-selfhost/lower.prom	372aab5dedf923685e92816dfa30c625
+selfhost/lower.prom	2480d5580b4115d5fbc45961b5c32c8f
 selfhost/lsp.prom	d361713a0842c75543454cb7217e326e
 selfhost/offline.prom	3ce2f09df7561e016878ac80a81b03c0
 selfhost/output.prom	4655819251ce2db9bd394fe2d36daf67
-selfhost/parser.prom	ad906fdcbc3ad94787c4a710a39d6e6d
+selfhost/parser.prom	f73481d0fa03ec6a88a102f9b4b623a3
 selfhost/places.prom	45ab7d299f402261e00359552e48b488
 selfhost/samples/layout.prom	25b512bf2db858b400d88aa956ca037c
 selfhost/samples/names.prom	02f959a6365ee1653dc946bc3368f824
@@ -174,9 +179,9 @@ selfhost/samples/numbers.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/prompts.prom	0edbfc5d09695845abb832e3d61db86b
 selfhost/samples/symbols.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/texts.prom	02f959a6365ee1653dc946bc3368f824
-selfhost/statements.prom	db9c6d28f57f5e33d60fb6cc2f157177
+selfhost/statements.prom	7025b232e6eb7c385a4c63bf86b43022
 selfhost/store.prom	d051437b267a5ef6a435fadf3698be67
-selfhost/values.prom	0118eb7086c6fdcf53c0462de4fa9c58
+selfhost/values.prom	f193721b29a88a77cddc0f9ecc86131d
 record blocks, nested, at the end of a file with no final newline	b2e42527253c19bff3823914ffc56a66
 add blocks with and without a type	fc21f4fb5d3bcb9a66e03833f94cd29f
 tests with blocks	f759b7bc354224f589bf167f51ca4d70

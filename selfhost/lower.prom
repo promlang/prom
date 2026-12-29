@@ -6191,7 +6191,7 @@ filled has:
 # "table" or "int table"; "" for any other.
 flow layout_kind cx as lcx and t as integer, gives text:
     set k to kind of item (t + 1) of types of st of cx
-    if k is one of "record", "structural", "problem", "entry", "details":
+    if k is one of "record", "structural", "problem", "entry", "details", "command", "finished":
         finish with "record"
     if k is "outcome":
         finish with "variant"
