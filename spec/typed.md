@@ -15613,13 +15613,13 @@ SPEED_TABLE
 
 - *Equivalence.* EQUIV
 
-- *Sizes.*
+- *Sizes* (against ae003ad, before PROM-173, but the seed).
 
   | | Base | This change | Change |
   |---|---|---|---|
   | `prom` | 13,306,368 B | 13,400,832 B | +0.71% |
   | `prom`, stripped | 12,061,296 B | 12,143,984 B | +0.69% |
-  | Seed | 3,537,710 B | 3,575,795 B | +1.08% |
+  | Seed (on main after PROM-173) | 3,572,343 B | 3,610,428 B | +1.07% |
   | Playground (`wasm-opt -Oz`) | 2,515,005 B | 2,515,395 B | +390 B |
   | Playground, brotli | 749,026 B | 749,005 B | -21 B |
 

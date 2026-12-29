@@ -98,6 +98,8 @@ selfhost/samples/texts.prom (lenient: false)	581949cfd77fa0fea77b235580b27410
 selfhost/samples/texts.prom (lenient: true)	581949cfd77fa0fea77b235580b27410
 selfhost/statements.prom (lenient: false)	7fa590eb1c057d37ca622bd0c9bf03b7
 selfhost/statements.prom (lenient: true)	7fa590eb1c057d37ca622bd0c9bf03b7
+selfhost/store.prom (lenient: false)	1cb5d26bf10e715a7bc10939b1a008e7
+selfhost/store.prom (lenient: true)	1cb5d26bf10e715a7bc10939b1a008e7
 selfhost/values.prom (lenient: false)	f609f2027ef79a47c3bfae9c92f02b43
 selfhost/values.prom (lenient: true)	f609f2027ef79a47c3bfae9c92f02b43
 tests/fixtures/ast/every_node.prom (lenient: false)	125eb86368c7237ef9a5ab1af2e5f2b8

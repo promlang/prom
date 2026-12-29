@@ -170,6 +170,7 @@ selfhost/samples/prompts.prom	0edbfc5d09695845abb832e3d61db86b
 selfhost/samples/symbols.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/samples/texts.prom	02f959a6365ee1653dc946bc3368f824
 selfhost/statements.prom	db9c6d28f57f5e33d60fb6cc2f157177
+selfhost/store.prom	d051437b267a5ef6a435fadf3698be67
 selfhost/values.prom	0118eb7086c6fdcf53c0462de4fa9c58
 record blocks, nested, at the end of a file with no final newline	b2e42527253c19bff3823914ffc56a66
 add blocks with and without a type	fc21f4fb5d3bcb9a66e03833f94cd29f

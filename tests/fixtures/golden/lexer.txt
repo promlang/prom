@@ -29,6 +29,7 @@ selfhost/samples/prompts.prom	180e688a816732cf573f32702edcd97f
 selfhost/samples/symbols.prom	ac684e3563a48f74c00e4b7079bd4944
 selfhost/samples/texts.prom	dd88c3f6182d558796e2950d9573b863
 selfhost/statements.prom	5e27a4d591f5a1b9e26b20e23aff6383
+selfhost/store.prom	1744d32bf17baaa6475bfc808a65cd8f
 selfhost/values.prom	3ed79338ad15fc7a77377dae94b8752f
 tests/fixtures/ast/every_node.prom	d629c8ba77dc622e6299938a08094091
 tests/fixtures/diagnostics/golden/billing.prom	ce7ac7891b9d2c3d29bdccc87a47ac53

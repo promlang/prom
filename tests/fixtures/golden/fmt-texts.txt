@@ -98,6 +98,8 @@ selfhost/samples/texts.prom (typed)	614bb82a54b2a3950653642f42a9f8da
 selfhost/samples/texts.prom (without types)	614bb82a54b2a3950653642f42a9f8da
 selfhost/statements.prom (typed)	6a69a0e04a5df47644485df45ed948d8
 selfhost/statements.prom (without types)	827f4cf0b7cfd1607be99ec732b631b2
+selfhost/store.prom (typed)	afcc773ab6a6a4f5f6e47be26a4fa8e7
+selfhost/store.prom (without types)	85e1c42bdcfbf5d934fa9f90b20538d5
 selfhost/values.prom (typed)	22dfcf149a43550ce94a3bd4e32fac7f
 selfhost/values.prom (without types)	c7fb357c11052cf5a7e78e62a69aa11b
 tests/fixtures/ast/every_node.prom (typed)	00c05a207da7805383f3fefc9fe93331
