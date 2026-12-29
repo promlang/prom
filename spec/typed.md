@@ -16163,6 +16163,43 @@ take, processes), `runs_ungranted.prom`, `runs_granted/` (E0420);
 `handles_bad.prom` now shows a flow that closes an input taking it. The
 playground's `processes_in_the_playground` (E0421).
 
+**Equivalence** (release builds of main b8eb455 and this branch, each on
+its own copy of the repository at b8eb455 and of v0.9.0, v0.12.0 and
+v0.15.0, on the native engine and the VM, each with and without every
+value `dyn`, the harness of §6.88): 28 832 commands (3 385 traces with
+their `prom trace` and `prom replay`) give the same exit code, output and
+messages byte for byte, but for 197. 60 are the intended ones: `check`,
+`test` and `run` of `tests/fixtures/errors/handles_bad.prom` (a flow that
+closes an input takes it: the E0410 in the flow is gone) and
+`program_values_bad.prom` (a standard stream held in a name is shared:
+no E0410 after `close`), each 28 times, and `test tests/fixtures/errors
+--offline`, 4 times, which shows them. The other 137 are in
+`tests/fixtures/offline/` and differ only in the trace files picked up
+afterwards, the race of §6.86 and §6.88; that folder alone, one command
+at a time: 5 372 commands (2 120 traces), no difference at all. `prom
+build` of ten examples and bench programs, run with their tests' inputs
+natively and on the VM: the same output; only the size an executable
+reports differs (13.8 MB then 14.0 MB).
+
+**Speed** (medians of 10 runs, pr/base; warm: the store kept; cold: the
+store and `.prom-cache` removed): natively, `check selfhost` 1.02 warm,
+1.03 cold; `check selfhost/lower.prom` 1.00 / 1.04; `check
+examples/shop` 0.94 / 1.07 (4 ms and 7 ms: noise); `test examples
+--offline` 1.03 / 1.01; `test examples/shop --offline` 1.02 / 1.00; `run
+examples/shop/shop.prom` 1.01 / 0.98. On the VM between 0.98 and 1.00
+warm and 0.98 to 1.04 cold. Checking the front end cold is 3 to 4% slower
+because there is more of it (about 600 lines more in `selfhost/`, and the
+fixpoints of owned types and taking flows); the rest does not change
+beyond noise.
+
+**Sizes** (base → pr): `prom` 14 569 040 → 14 769 568 bytes (+201 kB,
++1.4%; stripped 13 299 928 → 13 498 216); `libprom_rt.a` 22 116 784 →
+22 345 536; an executable (`fib`) 13 760 424 → 13 966 152 (+206 kB): the
+front end's larger checker and parser, which executables carry, and
+`runtime/process.rs`. The seed 4 409 576 → 4 515 290 bytes (+2.4%;
+brotli 1 123 823 → 1 150 185). The playground after `wasm-opt -Oz`
+2 565 857 → 2 627 431 bytes (+2.4%; brotli 763 320 → 779 147, +16 kB).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
