@@ -62,8 +62,8 @@ examples/support/support.prom (lenient: false)	98e03bfeceaf9e2da18006f48050cabb
 examples/support/support.prom (lenient: true)	98e03bfeceaf9e2da18006f48050cabb
 selfhost/calls.prom (lenient: false)	8387bd59a4ecd0ec6712ce95b59b6c89
 selfhost/calls.prom (lenient: true)	8387bd59a4ecd0ec6712ce95b59b6c89
-selfhost/checker.prom (lenient: false)	dc37c543ddfa0f5ea8ca8891eea8efcb
-selfhost/checker.prom (lenient: true)	dc37c543ddfa0f5ea8ca8891eea8efcb
+selfhost/checker.prom (lenient: false)	6c0b6344164c5503f521bb3b0e70e62e
+selfhost/checker.prom (lenient: true)	6c0b6344164c5503f521bb3b0e70e62e
 selfhost/dump.prom (lenient: false)	d2a7fcfcc16ad300a733745ed1bb44ad
 selfhost/dump.prom (lenient: true)	d2a7fcfcc16ad300a733745ed1bb44ad
 selfhost/estimate.prom (lenient: false)	abecc4973a66b7bbb44c99ba8ffbc4b0
@@ -72,8 +72,8 @@ selfhost/fmt.prom (lenient: false)	4e84bbfaecd40155b6b937a668814cec
 selfhost/fmt.prom (lenient: true)	4e84bbfaecd40155b6b937a668814cec
 selfhost/lexer.prom (lenient: false)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/lexer.prom (lenient: true)	8a0b3d380efd46950f44f08c7c630ac6
-selfhost/lower.prom (lenient: false)	922c32783bf639e1b7165795a3c9cd59
-selfhost/lower.prom (lenient: true)	922c32783bf639e1b7165795a3c9cd59
+selfhost/lower.prom (lenient: false)	e3fe607314f979e3ac7ac7b2688467d5
+selfhost/lower.prom (lenient: true)	e3fe607314f979e3ac7ac7b2688467d5
 selfhost/lsp.prom (lenient: false)	5218940c955ed6f11f3f7ae3d93cd028
 selfhost/lsp.prom (lenient: true)	5218940c955ed6f11f3f7ae3d93cd028
 selfhost/offline.prom (lenient: false)	3f1812fc8945c8d372287d07a596114e
@@ -310,8 +310,8 @@ tests/fixtures/offline/branches.prom (lenient: false)	415e88795cb416b75a98f00328
 tests/fixtures/offline/branches.prom (lenient: true)	415e88795cb416b75a98f00328e04a50
 tests/fixtures/offline/building.prom (lenient: false)	82411dcf7ec0eebdc51b4510a11dfe02
 tests/fixtures/offline/building.prom (lenient: true)	82411dcf7ec0eebdc51b4510a11dfe02
-tests/fixtures/offline/bytes.prom (lenient: false)	163beb15709d7b29e98ba7ca502b0440
-tests/fixtures/offline/bytes.prom (lenient: true)	163beb15709d7b29e98ba7ca502b0440
+tests/fixtures/offline/bytes.prom (lenient: false)	8f2a1055abaa9a833c50cceb7b076c3f
+tests/fixtures/offline/bytes.prom (lenient: true)	8f2a1055abaa9a833c50cceb7b076c3f
 tests/fixtures/offline/calls.prom (lenient: false)	9bcef56ec0afcc55f6099eb4781a0d05
 tests/fixtures/offline/calls.prom (lenient: true)	9bcef56ec0afcc55f6099eb4781a0d05
 tests/fixtures/offline/characters.prom (lenient: false)	057e4623912997a0dfb2a31ed547b634

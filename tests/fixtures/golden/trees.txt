@@ -115,7 +115,7 @@ tests/fixtures/errors/writes_ungranted.prom	1ba023bdff5cf9d2d2f1e65531d61b68
 tests/fixtures/offline/bits.prom	6dd05aa0e61c292d30524d9a89a0ea05
 tests/fixtures/offline/branches.prom	34fc92d1d6675732c377c205bc2eb4db
 tests/fixtures/offline/building.prom	15cd6ddd60c56376b65d5ea28965396b
-tests/fixtures/offline/bytes.prom	88af114d70080b2f1c12408e9daddcfa
+tests/fixtures/offline/bytes.prom	49d5c11760a815562a353ec91bb61352
 tests/fixtures/offline/calls.prom	b6fee18fc09e8c10efcccc87c78b5c5d
 tests/fixtures/offline/characters.prom	c36554e5af126f8cf0c516bdb00a4f1b
 tests/fixtures/offline/chosen.prom	36066df3218d0654a31d8ce5e2eb44a0
@@ -149,12 +149,12 @@ tests/fixtures/typed/lowering.prom	c57d9eccca7ee70c1fa1320bc73f25ff
 tests/fixtures/typed/own.prom	6a773b1744829aab7f9135586aaf6e20
 tests/fixtures/typed/tir.prom	6f06c7eab7bb16ea736ad57a996f213e
 selfhost/calls.prom	7b6aacb9426f343bcc6a17377e91ba2d
-selfhost/checker.prom	5da2896323bcac24b3ff68050df2db64
+selfhost/checker.prom	f78eb5ceac50c1db81aabfd9a31def13
 selfhost/dump.prom	ef4419ced8e202bbe7b049b1eed23bbe
 selfhost/estimate.prom	ec093d1f4779feda927de3410e9aa307
 selfhost/fmt.prom	e8d73f3b8e758f23da5a5266e6e0734b
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
-selfhost/lower.prom	d591e01b75e84c57119a323e816355c7
+selfhost/lower.prom	fee5f8ed80883dad9fd4b709ce2e6175
 selfhost/lsp.prom	1591b0b7f9798e49ff010b26de1e85f6
 selfhost/offline.prom	a6fe69cc6e2658cb5e0940ada88ea627
 selfhost/output.prom	e0997288cf2e05dc56de9ac9a98b04e5

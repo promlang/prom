@@ -11,12 +11,12 @@ examples/support/billing.prom	1e77fc0c9d97eff3daceaf52797af379
 examples/support/bugs.prom	2a484ec79b1978d951fd6c74a4941f1f
 examples/support/support.prom	43ba060c2d562865ae5dd4406da3574c
 selfhost/calls.prom	6312132d01f08f4fc93868c1bae98aea
-selfhost/checker.prom	a3ff2a025ca4e7e47ce94c113cdb9163
+selfhost/checker.prom	7ea128a4ae27a16abc87e78016dbcb03
 selfhost/dump.prom	d86080ceb4df78b1fd1a5e904e2820ed
 selfhost/estimate.prom	0c2d84d7f39cfde7188282a91aa6e162
 selfhost/fmt.prom	4a532425ac8003217b9dcff529f1919f
 selfhost/lexer.prom	d83d1d0b38332cb5228cccbb53eef988
-selfhost/lower.prom	9ed56d04db9fffb8c24157ce878beac0
+selfhost/lower.prom	7d624493ca8cbc4c26062839ddd42ac8
 selfhost/lsp.prom	e75d20f52d8ba819bf668aabb4fe9295
 selfhost/offline.prom	f663da69619bb2680f9fe89c8175dcd4
 selfhost/output.prom	c72efb8c9a3ce051082989c0cbdcfcb6
@@ -135,7 +135,7 @@ tests/fixtures/errors/writes_ungranted.prom	046bc0babaefc1488be8019c7fd0abde
 tests/fixtures/offline/bits.prom	891cc548dac2d104412cd7bc5fb5960b
 tests/fixtures/offline/branches.prom	ccd6ce11b30a8f323cc1b47cb0cc06e2
 tests/fixtures/offline/building.prom	e4c9ffa966972e11a27121c1ae09a3b5
-tests/fixtures/offline/bytes.prom	ff305a104411a62348412451575fba92
+tests/fixtures/offline/bytes.prom	29cbaf711a2db6ee11a87bc4f51f1054
 tests/fixtures/offline/calls.prom	325c865484d80649102087282a17ac9b
 tests/fixtures/offline/characters.prom	ea8091bbd5a56b2e56ce35bdf150c995
 tests/fixtures/offline/chosen.prom	3203a2028f111b94a9af37084b227284
