@@ -15637,7 +15637,17 @@ maintainers' scratch folder).
   types compared): no difference. `prom build` of ten programs and their
   executables run on both engines: the same output, but for the size
   `prom build` prints (12.4 MB, now 12.5 MB: the runtime carries the
-  store).
+  store). `check`, `test` (offline, with fake answers, `--estimate`),
+  `run`, `serve`, and for each test case `run` with its trace, `prom
+  trace`, `prom replay` and `--to-test` of it, over every file of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0, on both engines, with
+  and without every value `dyn`, against main: 28,652 commands, no
+  difference but times printed ("took 1.2 s"), and traces of
+  `tests/fixtures/offline/` removed by another command of the harness
+  run at the same time (that folder has no `prom.toml`, so every
+  folder-level `prom test` above it reaches its `.prom-traces/`). That
+  folder alone, one command at a time: 5,312 commands (2,108 traces with
+  their `prom trace` and `prom replay`), no difference but times.
 
 - *Sizes*, on main after PROM-173 (06f11d5), but the playground's,
   measured before it (ae003ad).
