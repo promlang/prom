@@ -254,8 +254,11 @@ pub fn type_name(w: &mut Writer, t: &TypeName) {
             w.u8(3);
             strs(w, opts);
         }
-        TypeName::Table(i) => {
-            w.u8(4);
+        TypeName::Table(i, keys) => {
+            w.u8(match keys {
+                crate::ast::Keys::Text => 4,
+                crate::ast::Keys::Integer => 6,
+            });
             type_name(w, i);
         }
         TypeName::Outcome(i) => {
@@ -276,8 +279,9 @@ pub fn read_type_name(r: &mut Reader) -> Option<TypeName> {
         1 => TypeName::YesNo,
         2 => TypeName::List(Box::new(read_type_name(r)?)),
         3 => TypeName::OneOf(read_strs(r)?),
-        4 => TypeName::Table(Box::new(read_type_name(r)?)),
+        4 => TypeName::Table(Box::new(read_type_name(r)?), crate::ast::Keys::Text),
         5 => TypeName::Outcome(Box::new(read_type_name(r)?)),
+        6 => TypeName::Table(Box::new(read_type_name(r)?), crate::ast::Keys::Integer),
         _ => return None,
     };
     r.depth -= 1;

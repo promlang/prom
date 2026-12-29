@@ -121,7 +121,7 @@ pub(crate) fn kind_code(e: &Expr) -> u8 {
         ExprKind::Binary(..) => 12,
         ExprKind::OneOf { .. } => 13,
         ExprKind::List(_) => 14,
-        ExprKind::NewTable(_) => 15,
+        ExprKind::NewTable(..) => 15,
         ExprKind::Has(..) => 16,
         ExprKind::Record { .. } => 17,
         ExprKind::Update(..) => 18,
@@ -432,7 +432,9 @@ impl<'p> Replay<'p, '_> {
                 if let Some(inner) = text.strip_prefix("list of ") {
                     Type::List(self.ty(inner)?)
                 } else if let Some(inner) = text.strip_prefix("table of ") {
-                    Type::Table(self.ty(inner)?)
+                    Type::Table(self.ty(inner)?, Keys::Text)
+                } else if let Some(inner) = text.strip_prefix("table by integer of ") {
+                    Type::Table(self.ty(inner)?, Keys::Integer)
                 } else if let Some(inner) = text.strip_prefix("optional ") {
                     Type::Optional(self.ty(inner)?)
                 } else if let Some(inner) = text.strip_prefix("outcome of ") {

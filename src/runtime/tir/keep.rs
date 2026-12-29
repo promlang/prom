@@ -688,8 +688,12 @@ fn ty(w: &mut Writer, t: &Type) {
             w.u8(7);
             w.uint(i.0.into());
         }
-        Type::Table(i) => {
+        Type::Table(i, Keys::Text) => {
             w.u8(8);
+            w.uint(i.0.into());
+        }
+        Type::Table(i, Keys::Integer) => {
+            w.u8(18);
             w.uint(i.0.into());
         }
         Type::Optional(i) => {
@@ -747,7 +751,8 @@ fn read_ty(r: &mut Reader) -> Option<Type> {
         5 => Type::Missing,
         6 => Type::Nothing,
         7 => Type::List(TypeId(r.u32()?)),
-        8 => Type::Table(TypeId(r.u32()?)),
+        8 => Type::Table(TypeId(r.u32()?), Keys::Text),
+        18 => Type::Table(TypeId(r.u32()?), Keys::Integer),
         9 => Type::Optional(TypeId(r.u32()?)),
         14 => Type::Outcome(TypeId(r.u32()?)),
         15 => Type::Builtin(Builtin::Problem),
@@ -1493,6 +1498,7 @@ pub(crate) fn kfn_code(f: KFn) -> (u8, u32) {
         KFn::SetIntAt(k) => (51, k),
         KFn::System(k) => (52, k),
         KFn::OrStop => (53, 0),
+        KFn::SetItem => (54, 0),
     }
 }
 
@@ -1562,6 +1568,7 @@ pub(crate) fn kfn_of(k: u8, n: u32) -> Option<KFn> {
             KFn::System(n)
         }
         53 => KFn::OrStop,
+        54 => KFn::SetItem,
         _ => return None,
     })
 }

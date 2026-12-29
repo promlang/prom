@@ -9,7 +9,7 @@
 
 # The built-ins, by the names the parser gives them (spec/core.md §5.8).
 flow builtins, gives list of text:
-    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex", "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte", "try" and "or stop"
+    finish with "count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem", "character code of", "character codes of", "position of", "bit and", "bit or", "bit xor", "bit not", "shifted left by", "shifted right by", "rotated left by", "rotated right by", "wrapping plus", "wrapping minus", "wrapping times", "as unsigned text", "as hex", "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte", "try", "or stop" and "set item"
 
 # How a message names a built-in: by the words of its phrase (src/check.rs,
 # `builtin_shown`). The built-ins of spec/system.md are named by those
@@ -61,6 +61,8 @@ flow shown_builtin name as text, gives text:
         finish with "mod"
     when name is "byte of":
         finish with "byte i of"
+    when name is "set item":
+        finish with "set item i of"
     when name is "bytes of":
         finish with "bytes a to b of"
     when name is "file exists":
@@ -90,7 +92,7 @@ flow arity name as text, gives integer:
         finish with 0
     if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from":
         finish with 2
-    if name is one of "part", "bytes of":
+    if name is one of "part", "bytes of", "set item":
         finish with 3
     if name is "empty bytes":
         finish with 0
@@ -183,7 +185,7 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         if name is "count":
             set now to run values.type_of with scene: scene, w: w, value: first of args
             set t to ty of now
-            if not (t starts with "list of " or t starts with "table of " or t is one of "text", "bytes", "unknown"):
+            if not (t starts with "list of " or t starts with "table of " or t starts with "table by integer of " or t is one of "text", "bytes", "unknown"):
                 set span to run values.span_of with scene: scene, value: first of args
                 set shown to run values.shown with ty: t
                 set notes to run field_note with arg: first of args, got: t
@@ -192,12 +194,16 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         if name is "keys":
             set now to run values.type_of with scene: scene, w: w, value: first of args
             set t to ty of now
+            if t starts with "table by integer of ":
+                finish with now with ty: "list of integer"
             if not t starts with "table of " and t is not "unknown":
                 set span to run values.span_of with scene: scene, value: first of args
                 set shown to run values.shown with ty: t
                 set notes to run field_note with arg: first of args, got: t
                 set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`keys of` needs a table, found " + shown, notes: notes
             finish with now with ty: "list of text"
+        if name is "set item":
+            finish with run type_of_set_item with scene: scene, w: w, args: args
         if name is "sum":
             finish with run type_of_sum with scene: scene, w: w, args: args
         if name is "sort":
@@ -209,6 +215,30 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         finish with run type_of_text_call with scene: scene, w: w, name: name, args: args
     otherwise:
         finish with w with ty: "unknown"
+
+# `set item i of xs to x` (spec/core.md §5.2), read as a call of `set item`
+# with `i`, `xs` and `x`: the list with item `i` changed, of the type of
+# `xs`.
+flow type_of_set_item scene as checker.scene and w as statements.walk and args as list of values.expr, gives statements.walk:
+    set now to run builtin_arg with scene: scene, w: w, name: "set item", arg: item 1 of args, want: "integer"
+    set now to run values.type_of with scene: scene, w: now, value: item 2 of args
+    set t to ty of now
+    if t starts with "list of ":
+        set inner to characters 9 to (length of t) of t
+        if inner is "unknown":
+            set now to run values.type_of with scene: scene, w: now, value: item 3 of args
+            finish with now with ty: t
+        set now to run values.check_expr with scene: scene, w: now, value: item 3 of args, expected: inner
+        finish with now with ty: t
+    if t is not "unknown":
+        set span to run values.span_of with scene: scene, value: item 2 of args
+        set shown to run values.shown with ty: t
+        set notes to an empty list
+        if t starts with "table of " or t starts with "table by integer of ":
+            add "a key of a table is set with `set t[k] to x`" to notes
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`set item i of` needs a list, found " + shown, notes: notes
+    set now to run values.type_of with scene: scene, w: now, value: item 3 of args
+    finish with now with ty: "unknown"
 
 # `sum(list, field)`: the second value names a field of the list's items.
 flow type_of_sum scene as checker.scene and w as statements.walk and args as list of values.expr, gives statements.walk:

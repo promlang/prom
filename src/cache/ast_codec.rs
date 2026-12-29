@@ -245,8 +245,13 @@ impl Enc {
                 self.seq(names, Self::ident);
                 self.span(s);
             }
-            TypeRef::Table(t, s) => {
-                self.w.u8(4);
+            // `table of X by integer` has a tag of its own, so that trees
+            // written before it read the same.
+            TypeRef::Table(t, keys, s) => {
+                self.w.u8(match keys {
+                    Keys::Text => 4,
+                    Keys::Integer => 6,
+                });
                 self.ty(t);
                 self.span(s);
             }
@@ -485,8 +490,11 @@ impl Enc {
                 self.w.u8(13);
                 self.seq(items, Self::expr);
             }
-            ExprKind::NewTable(t) => {
-                self.w.u8(14);
+            ExprKind::NewTable(t, keys) => {
+                self.w.u8(match keys {
+                    Keys::Text => 14,
+                    Keys::Integer => 18,
+                });
                 self.ty(t);
             }
             ExprKind::Has(a, b) => {
@@ -717,8 +725,9 @@ impl Dec<'_> {
                 1 => TypeRef::YesNo(d.span()?),
                 2 => TypeRef::List(Box::new(d.ty()?), d.span()?),
                 3 => TypeRef::OneOf(d.seq(Self::ident)?, d.span()?),
-                4 => TypeRef::Table(Box::new(d.ty()?), d.span()?),
+                4 => TypeRef::Table(Box::new(d.ty()?), Keys::Text, d.span()?),
                 5 => TypeRef::Outcome(Box::new(d.ty()?), d.span()?),
+                6 => TypeRef::Table(Box::new(d.ty()?), Keys::Integer, d.span()?),
                 _ => return None,
             })
         })
@@ -870,13 +879,14 @@ impl Dec<'_> {
                     negated: d.r.bool()?,
                 },
                 13 => ExprKind::List(d.seq(Self::expr)?),
-                14 => ExprKind::NewTable(d.ty()?),
+                14 => ExprKind::NewTable(d.ty()?, Keys::Text),
                 15 => ExprKind::Has(d.boxed()?, d.boxed()?),
                 16 => ExprKind::Update(d.boxed()?, d.seq(Self::arg)?),
                 17 => ExprKind::Record {
                     ty: d.opt(Self::qual)?,
                     fields: d.seq(Self::arg)?,
                 },
+                18 => ExprKind::NewTable(d.ty()?, Keys::Integer),
                 _ => return None,
             };
             Some(Expr {

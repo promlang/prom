@@ -275,7 +275,7 @@ fn walk_expr<'e>(e: &'e Expr, f: &mut impl FnMut(&'e Expr)) {
         | ExprKind::Bool(_)
         | ExprKind::Missing
         | ExprKind::Var(_)
-        | ExprKind::NewTable(_) => {}
+        | ExprKind::NewTable(..) => {}
     }
 }
 
@@ -748,9 +748,8 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let what = self.text("set ...[...] to");
                 let slot = self.vars.get(table.name.as_str()).copied();
                 match slot.map(|s| (s, self.tyof(s))) {
-                    Some((slot, Type::Table(item))) => {
-                        let k = self.coerce(k, self.b.text, Why::Need(what));
-                        let item = *item;
+                    Some((slot, &Type::Table(item, keys))) => {
+                        let k = self.coerce(k, self.key_type(keys), Why::Need(what));
                         // An optional value is kept as it is: `missing` is
                         // refused by `TableSet`, with today's message.
                         let v = if self.literal(value) {
@@ -791,9 +790,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let k = self.expr(key);
                 let slot = self.vars.get(table.name.as_str()).copied();
                 match slot.map(|s| (s, self.tyof(s))) {
-                    Some((slot, Type::Table(_))) => {
+                    Some((slot, &Type::Table(_, keys))) => {
                         let what = self.text("remove ... from");
-                        let k = self.coerce(k, self.b.text, Why::Need(what));
+                        let k = self.coerce(k, self.key_type(keys), Why::Need(what));
                         self.need_set(&table.name, &msg);
                         self.emit(Inst::TableRemove {
                             table: slot,
@@ -1299,7 +1298,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 | ExprKind::Missing
                 | ExprKind::Record { .. }
                 | ExprKind::Int(_)
-                | ExprKind::NewTable(_)
+                | ExprKind::NewTable(..)
         )
     }
 
@@ -1319,6 +1318,14 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             .and_then(|ft| ft.gives)
             .filter(|_| !self.dynamic)
             .unwrap_or(self.b.dyn_)
+    }
+
+    /// The type of the keys of a table keyed by `keys`.
+    fn key_type(&self, keys: Keys) -> TypeId {
+        match keys {
+            Keys::Text => self.b.text,
+            Keys::Integer => self.b.int,
+        }
     }
 
     /// `r` as a value of type `ty` that a statement or built-in checks
@@ -1907,7 +1914,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     return r;
                 }
             }
-            (ExprKind::NewTable(_), Type::Table(_)) => return self.konst(Konst::EmptyTable, want),
+            (ExprKind::NewTable(..), Type::Table(..)) => {
+                return self.konst(Konst::EmptyTable, want);
+            }
             (ExprKind::Record { .. }, _) => {
                 let r = self.record(e, Some(want));
                 return self.coerce(r, want, w);
@@ -1950,13 +1959,14 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             },
             ExprKind::Bool(b) => self.konst(Konst::Bool(*b), self.b.bool_),
             ExprKind::Missing => self.konst(Konst::Missing, self.b.missing),
-            ExprKind::NewTable(_) => match self.checked(e) {
-                Some(t) if matches!(self.get(t), Type::Table(_)) => {
+            ExprKind::NewTable(_, keys) => match self.checked(e) {
+                Some(t) if matches!(self.get(t), Type::Table(..)) => {
                     self.konst(Konst::EmptyTable, t)
                 }
                 _ => {
                     self.note(R_UNKNOWN);
-                    self.konst(Konst::Dyn(Value::table(BTreeMap::new())), self.b.dyn_)
+                    let empty = crate::value::Entries::new().keyed(*keys == Keys::Integer);
+                    self.konst(Konst::Dyn(Value::table_of(empty)), self.b.dyn_)
                 }
             },
             ExprKind::Var(n) => self.var(e, n),
@@ -1975,9 +1985,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             }
             ExprKind::Has(table, key) => {
                 let (t, k) = (self.expr(table), self.expr(key));
-                if let Type::Table(_) = self.tyof(t) {
+                if let &Type::Table(_, keys) = self.tyof(t) {
                     let what = self.text("has");
-                    let k = self.need(k, self.b.text, what);
+                    let k = self.need(k, self.key_type(keys), what);
                     let dst = self.temp(self.b.bool_);
                     self.emit(Inst::TableHas {
                         dst,
@@ -2298,10 +2308,10 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 });
                 dst
             }
-            Type::Table(item) => {
-                if let Some(ty) = optional_of(self.types, *item) {
+            &Type::Table(item, keys) => {
+                if let Some(ty) = optional_of(self.types, item) {
                     let what = self.text("table[...]");
-                    let k = self.need(i, self.b.text, what);
+                    let k = self.need(i, self.key_type(keys), what);
                     let dst = self.temp(ty);
                     self.emit(Inst::TableGet {
                         dst,
@@ -2504,7 +2514,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     fn holds_dyn_type(&self, t: TypeId) -> bool {
         match self.get(t) {
             Type::Dyn => true,
-            Type::List(x) | Type::Table(x) | Type::Optional(x) => self.holds_dyn_type(*x),
+            Type::List(x) | Type::Table(x, _) | Type::Optional(x) => self.holds_dyn_type(*x),
             Type::Structural(f) => f.iter().any(|(_, t)| self.holds_dyn_type(*t)),
             _ => false,
         }
@@ -2548,7 +2558,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     ) -> Option<Reg> {
         let layouts = self.layouts;
         match &layouts.get(t).kind {
-            Kind::Table { item } => {
+            // A record written out stands for a table keyed by text only:
+            // its keys are names.
+            Kind::Table {
+                item,
+                keys: Keys::Text,
+            } => {
                 let item = *item;
                 let dst = self.konst(Konst::EmptyTable, t);
                 let name = self.text("");
@@ -2772,7 +2787,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let a = self.expr(x);
                 let ok = match self.tyof(a) {
                     Type::Text => true,
-                    Type::List(_) | Type::Table(_) | Type::Bytes => fname == "count",
+                    Type::List(_) | Type::Table(..) | Type::Bytes => fname == "count",
                     _ => false,
                 };
                 if ok {
@@ -2815,6 +2830,21 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     _ => KFn::PartText,
                 };
                 return self.kernel_or_dyn(fname, f, vec![a, b, c]);
+            }
+            // `set item i of xs to v` (the parser's `set xs to` it):
+            // `xs` handed over, so that it is changed in place when held
+            // once.
+            ("set item", [i, list, v]) => {
+                let what = self.text("set item ... of");
+                let i = self.expr(i);
+                let a = self.expr(list);
+                if let &Type::List(item) = self.tyof(a) {
+                    let i = self.need_int(i, what);
+                    let v = self.expr_as(v, item, Why::Value);
+                    return self.kernel_or_dyn(fname, KFn::SetItem, vec![a, i, v]);
+                }
+                let v = self.expr(v);
+                return self.dyn_builtin(fname, vec![i, a, v], R_BUILTIN);
             }
             ("item", [list, i]) => {
                 let (a, i) = (self.expr(list), self.expr(i));

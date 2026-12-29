@@ -163,11 +163,15 @@ impl Gen {
                 let n = self.length(deep);
                 Value::list((0..n).map(|_| self.at(l, *item, depth + 1)).collect())
             }
-            Kind::Table { item } => {
+            Kind::Table { item, keys } => {
                 let n = self.length(deep);
-                let mut e = Entries::new();
+                let ints = *keys == crate::types::Keys::Integer;
+                let mut e = Entries::new().keyed(ints);
                 for _ in 0..n {
-                    let k = self.text();
+                    let k = match ints {
+                        true => Entries::int_key(self.below(2000) as i64 - 1000),
+                        false => self.text(),
+                    };
                     let v = self.at(l, *item, depth + 1);
                     e.insert(k, v);
                 }
@@ -326,15 +330,23 @@ impl Gen {
                 items.insert(at, bad);
                 Value::list(items)
             }
-            Kind::Table { item } => {
-                let mut e = Entries::new();
+            Kind::Table { item, keys } => {
+                let ints = *keys == crate::types::Keys::Integer;
+                let mut e = Entries::new().keyed(ints);
                 for _ in 0..self.below(3) {
-                    let k = self.text();
+                    let k = match ints {
+                        true => Entries::int_key(self.below(2000) as i64 - 1000),
+                        false => self.text(),
+                    };
                     let v = self.at(l, *item, 1);
                     e.insert(k, v);
                 }
                 let bad = self.bad_at(l, *item, depth + 1);
-                e.insert(Text::from("bad key"), bad);
+                let k = match ints {
+                    true => Entries::int_key(-5000),
+                    false => Text::from("bad key"),
+                };
+                e.insert(k, bad);
                 Value::table_of(e)
             }
             Kind::Optional { inner, .. } => self.bad_at(l, *inner, depth),

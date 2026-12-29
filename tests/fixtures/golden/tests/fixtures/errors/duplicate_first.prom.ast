@@ -310,7 +310,8 @@
                             "end_line": 19,
                             "end_col": 53,
                             "name": "nowhere"
-                          }
+                          },
+                          "by_integer": false
                         }
                       ]
                     }

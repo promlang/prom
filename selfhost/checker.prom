@@ -409,6 +409,7 @@ type_node is one of:
         end_line: integer
         end_col: integer
         item: type_node
+        by_integer: yes/no   "`table of x by integer`: keyed by integers, not text"
     one_of_type has:
         line: integer
         col: integer
@@ -1145,6 +1146,8 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         finish with { ty: "list of " + ty of inner, diagnostics: diagnostics of inner }
     when type is table_type:
         set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
+        if by_integer of type:
+            finish with { ty: "table by integer of " + ty of inner, diagnostics: diagnostics of inner }
         finish with { ty: "table of " + ty of inner, diagnostics: diagnostics of inner }
     when type is outcome_type:
         # `outcome of X` (spec/system.md §6.2).
@@ -1258,7 +1261,7 @@ flow input_type scene as scene and i as input and quiet as yes/no, gives typed:
 # `table_inside`): an answer of the AI cannot hold one. A record is looked
 # into once.
 flow table_inside scene as scene and ty as text and seen as list of text, gives table_found:
-    if ty starts with "table of ":
+    if ty starts with "table of " or ty starts with "table by integer of ":
         set shown to run values.shown with ty: ty
         finish with { where: "`" + shown + "` is one", seen: seen }
     if ty starts with "list of ":
@@ -1303,7 +1306,7 @@ flow table_in_fields scene as scene and fields as list of field_decl and owner a
         set inside to run table_inside with scene: scene, ty: ft, seen: now_seen
         set now_seen to seen of inside
         if where of inside is not "":
-            if ft starts with "table of ":
+            if ft starts with "table of " or ft starts with "table by integer of ":
                 finish with { where: "field `" + name of f + "` of `" + owner + "` is one", seen: now_seen }
             finish with { where: where of inside + ", in field `" + name of f + "` of `" + owner + "`", seen: now_seen }
     finish with { where: "", seen: now_seen }

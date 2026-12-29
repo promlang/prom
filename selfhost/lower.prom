@@ -224,6 +224,9 @@ flow ty_new st as state and text as text, gives state:
     if text starts with "table of ":
         set now to run ty_of with st: st, text: characters 10 to (length of text) of text
         finish with run interned_of with st: now, kind: "table", inner: got of now
+    if text starts with "table by integer of ":
+        set now to run ty_of with st: st, text: characters 21 to (length of text) of text
+        finish with run interned_of with st: now, kind: "int table", inner: got of now
     if text starts with "optional ":
         set now to run ty_of with st: st, text: characters 10 to (length of text) of text
         finish with run interned_of with st: now, kind: "optional", inner: got of now
@@ -449,7 +452,7 @@ flow choice_of st as state and symbol as text, gives state:
 # What tells a type from every other one.
 flow key_of t as ty, gives text:
     set k to kind of t
-    if k is one of "list", "table", "optional", "outcome":
+    if k is one of "list", "table", "int table", "optional", "outcome":
         finish with k + " " + (inner of t as text)
     if k is "record":
         finish with "record " + (module of t as text) + " " + (decl of t as text)
@@ -474,7 +477,7 @@ flow intern st as state and t as ty, gives state:
     set id to count of types of st
     set k_t to kind of t
     set holds to k_t is "dyn"
-    if k_t is one of "list", "table", "optional":
+    if k_t is one of "list", "table", "int table", "optional":
         set holds to item (inner of t + 1) of dyn_in of st
     if k_t is "structural":
         for each i in ids of t:
@@ -561,7 +564,7 @@ flow fits st as state and a as integer and b as integer and seen as list of text
         set inner_kind to run kind_at with st: st, t: inner of x
         if inner_kind is "nothing":
             finish with yes
-    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table"):
+    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table") or (xk is "int table" and yk is "int table"):
         finish with run fits with st: st, a: inner of x, b: inner of y, seen: seen
     if xk is "choice" and yk is "choice":
         finish with run same_texts with a: names of x, b: names of y
@@ -616,7 +619,7 @@ flow widens st as state and a as integer and b as integer and seen as list of te
     set y to item (b + 1) of types of st
     set xk to kind of x
     set yk to kind of y
-    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table"):
+    if (xk is "list" and yk is "list") or (xk is "table" and yk is "table") or (xk is "int table" and yk is "int table"):
         finish with run widens with st: st, a: inner of x, b: inner of y, seen: seen
     if xk is "optional" and yk is "optional":
         finish with run widens with st: st, a: inner of x, b: inner of y, seen: seen
@@ -689,9 +692,9 @@ flow join st as state and a as integer and b as integer, gives state:
             finish with st with got: a
         set now to run join with st: st, a: inner of x, b: inner of y
         finish with run interned_of with st: now, kind: "list", inner: got of now
-    if xk is "table" and yk is "table":
+    if (xk is "table" and yk is "table") or (xk is "int table" and yk is "int table"):
         set now to run join with st: st, a: inner of x, b: inner of y
-        finish with run interned_of with st: now, kind: "table", inner: got of now
+        finish with run interned_of with st: now, kind: xk, inner: got of now
     set ab to run fits with st: st, a: a, b: b, seen: an empty list
     if ab:
         finish with st with got: b
@@ -750,7 +753,7 @@ flow declared st as state and t as integer, gives state:
         if r is -1:
             finish with st with got: t
         finish with st with got: r
-    if k is one of "list", "table", "optional":
+    if k is one of "list", "table", "int table", "optional":
         set now to run declared with st: st, t: inner
         if got of now is inner:
             finish with now with got: t
@@ -2463,7 +2466,7 @@ flow fields_bytes out as list of integer and fs as list of field_type, gives lis
 
 flow type_bytes out as list of integer and t as ty, gives list of integer:
     set k to kind of t
-    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural", "bytes", "outcome", "problem", "entry" and "details"
+    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural", "bytes", "outcome", "problem", "entry", "details" and "int table"
     set code to 0
     set nth to 0
     for each c in codes:
@@ -2471,7 +2474,7 @@ flow type_bytes out as list of integer and t as ty, gives list of integer:
             set code to nth
         set nth to nth + 1
     set now to run put with out: out, n: code
-    if k is one of "list", "table", "optional", "outcome":
+    if k is one of "list", "table", "int table", "optional", "outcome":
         set now to run put with out: now, n: inner of t
     if k is "record":
         set now to run put with out: now, n: module of t

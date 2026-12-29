@@ -113,7 +113,8 @@
                       "end_line": 8,
                       "end_col": 34,
                       "name": "nowhere"
-                    }
+                    },
+                    "by_integer": false
                   }
                 ]
               }
@@ -202,7 +203,8 @@
                       "end_line": 11,
                       "end_col": 36,
                       "name": "elsewhere"
-                    }
+                    },
+                    "by_integer": false
                   }
                 ]
               }
@@ -275,7 +277,8 @@
                             "end_line": 12,
                             "end_col": 48,
                             "name": "anywhere"
-                          }
+                          },
+                          "by_integer": false
                         }
                       ]
                     }

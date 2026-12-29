@@ -58,7 +58,7 @@ use crate::decls::Decl;
 use crate::ops::BinOp;
 use crate::project::Project;
 use crate::typed::{Kind, Layouts};
-use crate::types::{Type, TypeId, Types};
+use crate::types::{Keys, Type, TypeId, Types};
 use crate::value::{Text, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -431,6 +431,11 @@ pub enum KFn {
     /// `x or stop` (spec/system.md §6.3), on an outcome: its value, or the
     /// run stops with its problem's message.
     OrStop,
+    /// `set item i of xs to v` (spec/core.md §5.2), on (a list, integer, a
+    /// value of its items' type): the list with item `i` replaced; in
+    /// place when the list is handed over (`Inst::Kernel` followed by its
+    /// drop) and held once.
+    SetItem,
 }
 
 /// The operations on `dyn` values: today's runtime operations, with their
@@ -1026,7 +1031,11 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
         KFn::Concat => (n == 2 && is(0, text) && is(1, text)).then_some(text),
         KFn::ListConcat => (n == 2 && list(0).is_some() && args[0] == args[1]).then_some(args[0]),
         KFn::Keys => match args {
-            [t] if matches!(ty(*t), Type::Table(_)) => find(Type::List(text)),
+            [t] => match ty(*t) {
+                Type::Table(_, Keys::Text) => find(Type::List(text)),
+                Type::Table(_, Keys::Integer) => find(Type::List(int)),
+                _ => None,
+            },
             _ => None,
         },
         KFn::Sum(field) => {
@@ -1038,6 +1047,9 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
             (n == 1 && is(0, text)).then_some(text)
         }
         KFn::First | KFn::Last => list(0).filter(|_| n == 1),
+        KFn::SetItem => {
+            (n == 3 && is(1, int) && list(0).is_some_and(|item| is(2, item))).then_some(args[0])
+        }
         KFn::PartText => (n == 3 && is(0, text) && is(1, int) && is(2, int)).then_some(text),
         KFn::PartList => {
             (n == 3 && list(0).is_some() && is(1, int) && is(2, int)).then_some(args[0])
@@ -1580,6 +1592,20 @@ impl Verifier<'_> {
             .ok_or_else(|| format!("{t:?} is not in the table"))
     }
 
+    /// That `table` is a table and `key` a key of it (a text, or an
+    /// integer for a table keyed by integers): the type of its items.
+    fn table_key(&self, table: Reg, key: Reg) -> Result<TypeId, String> {
+        let Type::Table(item, keys) = *self.get(table)? else {
+            return self.fail("a key of a value that is not a table");
+        };
+        let k = match keys {
+            Keys::Text => Type::Text,
+            Keys::Integer => Type::Integer,
+        };
+        self.is(key, self.scalar(k)?)?;
+        Ok(item)
+    }
+
     fn yes_no(&self, r: Reg) -> Result<(), String> {
         self.is(r, self.scalar(Type::YesNo)?)
     }
@@ -1651,7 +1677,7 @@ impl Verifier<'_> {
                             && self.types.variant(self.reg(dst)?).is_none()
                     }
                     (Konst::EmptyList, Type::List(_)) => true,
-                    (Konst::EmptyTable, Type::Table(_)) => true,
+                    (Konst::EmptyTable, Type::Table(..)) => true,
                     (Konst::Dyn(_), Type::Dyn) => true,
                     _ => false,
                 };
@@ -1758,7 +1784,7 @@ impl Verifier<'_> {
                 self.need(
                     matches!(
                         self.get(src)?,
-                        Type::List(_) | Type::Table(_) | Type::Text | Type::Bytes
+                        Type::List(_) | Type::Table(..) | Type::Text | Type::Bytes
                     ),
                     "the length of a value that is not a list, table, text or bytes",
                 )
@@ -1890,22 +1916,15 @@ impl Verifier<'_> {
                 )
             }
             Inst::TableGet { dst, table, key } => {
-                self.is(key, self.scalar(Type::Text)?)?;
-                let Type::Table(item) = self.get(table)? else {
-                    return self.fail("a key of a value that is not a table");
-                };
-                match optional_of(self.types, *item) {
+                let item = self.table_key(table, key)?;
+                match optional_of(self.types, item) {
                     Some(want) => self.is(dst, want),
                     None => self.fail("`T, optional` is not in the table"),
                 }
             }
             Inst::TableHas { dst, table, key } => {
                 self.yes_no(dst)?;
-                self.is(key, self.scalar(Type::Text)?)?;
-                self.need(
-                    matches!(self.get(table)?, Type::Table(_)),
-                    "`has` of a value that is not a table",
-                )
+                self.table_key(table, key).map(|_| ())
             }
             Inst::TableSet {
                 table,
@@ -1915,22 +1934,12 @@ impl Verifier<'_> {
                 ..
             } => {
                 self.text(name)?;
-                self.is(key, self.scalar(Type::Text)?)?;
-                let Type::Table(item) = self.get(table)? else {
-                    return self.fail("`set t[k]` of a value that is not a table");
-                };
-                let item = *item;
+                let item = self.table_key(table, key)?;
                 let v = self.reg(val)?;
                 let ok = v == item || matches!(self.types.get(v), Type::Optional(x) if *x == item);
                 self.need(ok, "a value of another type than the table's")
             }
-            Inst::TableRemove { table, key, .. } => {
-                self.is(key, self.scalar(Type::Text)?)?;
-                self.need(
-                    matches!(self.get(table)?, Type::Table(_)),
-                    "`remove` from a value that is not a table",
-                )
-            }
+            Inst::TableRemove { table, key, .. } => self.table_key(table, key).map(|_| ()),
             Inst::Call { dst, call } => {
                 let Some(c) = t.calls.get(call as usize) else {
                     return self.fail("a call out of the table");

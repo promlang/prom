@@ -1,0 +1,4 @@
+# expect: E0100
+# Only `integer` follows `by` in a table's type (core.md §5.12).
+holder has:
+    names: table of text by number

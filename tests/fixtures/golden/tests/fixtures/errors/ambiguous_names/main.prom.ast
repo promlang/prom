@@ -140,7 +140,8 @@
                 "end_line": 9,
                 "end_col": 60,
                 "name": "ticket"
-              }
+              },
+              "by_integer": false
             }
           }
         }
@@ -176,7 +177,8 @@
               "end_line": 10,
               "end_col": 29,
               "name": "ticket"
-            }
+            },
+            "by_integer": false
           }
         },
         {

@@ -134,7 +134,7 @@ impl Analysis<'_> {
                     self.open[t.0 as usize] = true;
                     todo.extend(fields(self.types, t).into_iter().map(|(_, f)| f));
                 }
-                Type::List(i) | Type::Table(i) | Type::Optional(i) => todo.push(*i),
+                Type::List(i) | Type::Table(i, _) | Type::Optional(i) => todo.push(*i),
                 Type::Choice { .. } | Type::Outcome(_) => {
                     for (_, f) in self.types.variant(t).unwrap_or_default() {
                         todo.extend(f.iter().map(|(_, t, _)| *t));
@@ -180,7 +180,7 @@ impl Analysis<'_> {
                 }
             }
             (Type::List(x), Type::List(y))
-            | (Type::Table(x), Type::Table(y))
+            | (Type::Table(x, _), Type::Table(y, _))
             | (Type::Optional(x), Type::Optional(y)) => self.widen(*x, *y, seen),
             (_, Type::Optional(y)) => self.widen(a, *y, seen),
             // No record inside: nothing to open.

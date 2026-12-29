@@ -223,7 +223,8 @@ impl Layouts {
     }
 
     /// Where the value of `key` is in table `b` of items of type `item`.
-    pub(crate) unsafe fn table_item(&self, item: TypeId, b: *mut u8, key: &str) -> Option<*mut u8> {
+    #[inline]
+    pub(crate) unsafe fn table_item(&self, item: TypeId, b: *mut u8, key: TKey) -> Option<*mut u8> {
         let size = self.get(item).size;
         // SAFETY: a table's block.
         let t = unsafe { Self::table(b) };
@@ -234,7 +235,7 @@ impl Layouts {
 
     /// `set b[key] to` the value at `val` (moved in), dropping the one it
     /// replaces.
-    pub(crate) unsafe fn table_set(&self, item: TypeId, b: *mut u8, key: &Text, val: *const u8) {
+    pub(crate) unsafe fn table_set(&self, item: TypeId, b: *mut u8, key: TKey, val: *const u8) {
         let size = self.get(item).size;
         // SAFETY: a table's block; the item's room.
         unsafe {
@@ -279,8 +280,18 @@ impl Layouts {
         unsafe { Self::table(b) }.index.keys().cloned().collect()
     }
 
+    /// The keys of table `b` keyed by integers.
+    pub(crate) unsafe fn table_key_ints(b: *mut u8) -> Vec<i64> {
+        // SAFETY: a table's block.
+        unsafe { Self::table(b) }
+            .index
+            .int_iter()
+            .map(|(k, _)| k)
+            .collect()
+    }
+
     /// `remove key from b`.
-    pub(crate) unsafe fn table_remove(&self, item: TypeId, b: *mut u8, key: &str) {
+    pub(crate) unsafe fn table_remove(&self, item: TypeId, b: *mut u8, key: TKey) {
         // SAFETY: a table's block.
         unsafe {
             if let Some(at) = self.table_item(item, b, key) {

@@ -237,7 +237,8 @@
                         "end_line": 18,
                         "end_col": 76,
                         "name": "nothing"
-                      }
+                      },
+                      "by_integer": false
                     }
                   ]
                 }
@@ -360,7 +361,8 @@
                               "end_line": 20,
                               "end_col": 76,
                               "name": "anything"
-                            }
+                            },
+                            "by_integer": false
                           }
                         ]
                       }

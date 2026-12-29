@@ -1,0 +1,6 @@
+error[E0100]: expected `integer` after `by`: a table's keys are text, or integers with `table of ... by integer`, found identifier `number`
+ --> tests/fixtures/errors/keyed_syntax.prom:4:29
+  |
+4 |     names: table of text by number
+  |                             ^^^^^^
+

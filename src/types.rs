@@ -18,6 +18,7 @@
 //!
 //! Internal: nothing here is part of the language or of `stability.md`.
 
+pub use crate::ast::Keys;
 use crate::ast::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -44,7 +45,8 @@ pub enum Type {
     /// What a flow without `gives` returns.
     Nothing,
     List(TypeId),
-    Table(TypeId),
+    /// `table of X`, `table of X by integer` (spec/core.md §5.12).
+    Table(TypeId, Keys),
     /// `T, optional`: a `T` or `missing`.
     Optional(TypeId),
     Record {
@@ -516,7 +518,9 @@ impl Types {
             let made = types.len();
             let before = |t: &TypeId| (t.0 as usize) < made;
             let named_ok = match &t {
-                Type::List(i) | Type::Table(i) | Type::Optional(i) | Type::Outcome(i) => before(i),
+                Type::List(i) | Type::Table(i, _) | Type::Optional(i) | Type::Outcome(i) => {
+                    before(i)
+                }
                 Type::Structural(f) => f.iter().all(|(_, t)| before(t)),
                 _ => true,
             };
@@ -553,7 +557,8 @@ impl Types {
             Type::Missing => "missing".into(),
             Type::Nothing => "nothing".into(),
             Type::List(t) => format!("list of {}", self.show(*t, p)),
-            Type::Table(t) => format!("table of {}", self.show(*t, p)),
+            Type::Table(t, Keys::Text) => format!("table of {}", self.show(*t, p)),
+            Type::Table(t, Keys::Integer) => format!("table of {} by integer", self.show(*t, p)),
             Type::Optional(t) => format!("{}, optional", self.show(*t, p)),
             Type::Record { module, decl } => match p.modules[*module].decls().decls.get(*decl) {
                 Some(crate::decls::Decl::Record(r)) => r.name.clone(),
@@ -597,9 +602,8 @@ impl Types {
             (_, Type::Optional(y)) => self.fits_in(a, *y, seen),
             // `[]` written in a record: no items, so a list of any type.
             (Type::List(x), Type::List(_)) if *self.get(*x) == Type::Nothing => true,
-            (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
-                self.fits_in(*x, *y, seen)
-            }
+            (Type::List(x), Type::List(y)) => self.fits_in(*x, *y, seen),
+            (Type::Table(x, kx), Type::Table(y, ky)) => kx == ky && self.fits_in(*x, *y, seen),
             (Type::Choice { options: x, .. }, Type::Choice { options: y, .. }) => x == y,
             (Type::Structural(have), Type::Record { .. } | Type::Builtin(_)) => {
                 let Some(want) = self.fields(b) else {
@@ -641,9 +645,8 @@ impl Types {
             return true;
         }
         match (self.get(a), self.get(b)) {
-            (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
-                self.widens_in(*x, *y, seen)
-            }
+            (Type::List(x), Type::List(y)) => self.widens_in(*x, *y, seen),
+            (Type::Table(x, kx), Type::Table(y, ky)) => kx == ky && self.widens_in(*x, *y, seen),
             (Type::Optional(x), Type::Optional(y)) => self.widens_in(*x, *y, seen),
             (Type::Missing, Type::Optional(_)) => true,
             (_, Type::Optional(y)) => self.widens_in(a, *y, seen),
@@ -703,12 +706,12 @@ impl Types {
             (Type::Optional(_) | Type::Missing, _) => false,
             (_, Type::Optional(y)) => self.never_widens(a, *y),
             (x, y) if scalar(x) && scalar(y) => true,
-            (x, Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(_))
+            (x, Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(..))
                 if scalar(x) =>
             {
                 true
             }
-            (Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(_), y)
+            (Type::Record { .. } | Type::Builtin(_) | Type::List(_) | Type::Table(..), y)
                 if scalar(y) =>
             {
                 true
@@ -763,9 +766,9 @@ impl Types {
                 let t = self.join(x, y);
                 self.intern(Type::List(t))
             }
-            (Type::Table(x), Type::Table(y)) => {
+            (Type::Table(x, kx), Type::Table(y, ky)) if kx == ky => {
                 let t = self.join(x, y);
-                self.intern(Type::Table(t))
+                self.intern(Type::Table(t, kx))
             }
             _ if self.fits(a, b) => b,
             _ if self.fits(b, a) => a,
@@ -819,7 +822,7 @@ impl Types {
     fn holds_dyn(&self, t: TypeId) -> bool {
         match self.get(t) {
             Type::Dyn => true,
-            Type::List(x) | Type::Table(x) | Type::Optional(x) => self.holds_dyn(*x),
+            Type::List(x) | Type::Table(x, _) | Type::Optional(x) => self.holds_dyn(*x),
             Type::Structural(f) => f.iter().any(|(_, t)| self.holds_dyn(*t)),
             _ => false,
         }
@@ -839,12 +842,12 @@ impl Types {
                     self.intern(Type::List(y))
                 }
             }
-            Type::Table(x) => {
+            Type::Table(x, keys) => {
                 let y = self.declared(x);
                 if y == x {
                     t
                 } else {
-                    self.intern(Type::Table(y))
+                    self.intern(Type::Table(y, keys))
                 }
             }
             Type::Optional(x) => {
@@ -1806,7 +1809,7 @@ impl<'f> Assigned<'_, 'f> {
             | ExprKind::Str(_)
             | ExprKind::Bool(_)
             | ExprKind::Missing
-            | ExprKind::NewTable(_) => {}
+            | ExprKind::NewTable(..) => {}
             ExprKind::Field(b, _) | ExprKind::Unary(_, b) => self.expr(b, set),
             ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
                 self.expr(a, set);

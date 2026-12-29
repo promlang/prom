@@ -38,8 +38,8 @@ use super::tir::{
 };
 use super::*;
 use crate::typed::layout::Body;
-use crate::typed::{Kind, Layouts, Made, Niche, track, wr_ptr};
-use crate::types::TypeId;
+use crate::typed::{Kind, Layouts, Made, Niche, TKey, track, wr_ptr};
+use crate::types::{Keys, TypeId};
 
 mod dynops;
 mod kernel;
@@ -1630,6 +1630,15 @@ impl Flow {
     fn text<'f>(&self, fr: *mut u8, r: Reg) -> &'f Text {
         // SAFETY: a text register, alive while the instruction runs.
         unsafe { &*(self.at(fr, r) as *const Text) }
+    }
+
+    /// The key in register `r` of a table keyed by `keys`.
+    #[inline(always)]
+    fn key<'f>(&self, fr: *mut u8, r: Reg, keys: Keys) -> TKey<'f> {
+        match keys {
+            Keys::Text => TKey::Text(self.text(fr, r)),
+            Keys::Integer => TKey::Int(self.int(fr, r)),
+        }
     }
 
     #[inline(always)]
@@ -3896,7 +3905,7 @@ impl<'p> Runtime<'p, '_> {
                             tty,
                             dty,
                             rdp(fr, table),
-                            &*(fr.add(key as usize) as *const Text),
+                            TKey::Text(&*(fr.add(key as usize) as *const Text)),
                             fr.add(dst as usize),
                         );
                         continue;
@@ -3908,7 +3917,7 @@ impl<'p> Runtime<'p, '_> {
                         item,
                     } => {
                         let k = &*(fr.add(key as usize) as *const Text);
-                        let v = l.table_item(item, rdp(fr, table), k.as_str()).is_some();
+                        let v = l.table_item(item, rdp(fr, table), TKey::Text(k)).is_some();
                         wr(fr, dst, u64::from(v));
                         continue;
                     }
@@ -4534,20 +4543,25 @@ impl<'p> Runtime<'p, '_> {
                     copy_bytes(fl.at(fr, dst), b.add(24 + (i - 1) as usize * size), size);
                 }
                 Inst::Push { list, val, once } => self.t_push(prog, fl, fr, list, val, once),
-                Inst::TableGet { dst, table, key } => table_get(
-                    l,
-                    fl.ty(table),
-                    fl.ty(dst),
-                    block_of(fl.at(fr, table)),
-                    fl.text(fr, key),
-                    fl.at(fr, dst),
-                ),
+                Inst::TableGet { dst, table, key } => {
+                    let Kind::Table { keys, .. } = l.get(fl.ty(table)).kind else {
+                        unreachable!("a table")
+                    };
+                    table_get(
+                        l,
+                        fl.ty(table),
+                        fl.ty(dst),
+                        block_of(fl.at(fr, table)),
+                        fl.key(fr, key, keys),
+                        fl.at(fr, dst),
+                    )
+                }
                 Inst::TableHas { dst, table, key } => {
-                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(fl.ty(table)).kind else {
                         unreachable!("a table")
                     };
                     let b = block_of(fl.at(fr, table));
-                    let v = l.table_item(item, b, fl.text(fr, key).as_str()).is_some();
+                    let v = l.table_item(item, b, fl.key(fr, key, keys)).is_some();
                     fl.set_bool(fr, dst, v);
                 }
                 Inst::TableSet {
@@ -4558,11 +4572,11 @@ impl<'p> Runtime<'p, '_> {
                     once,
                 } => return self.t_table_set(prog, fl, fr, table, key, val, name, once),
                 Inst::TableRemove { table, key, once } => {
-                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(fl.ty(table)).kind else {
                         unreachable!("a table")
                     };
                     let tp = fl.at(fr, table) as *mut *mut u8;
-                    let k = fl.text(fr, key).as_str();
+                    let k = fl.key(fr, key, keys);
                     if l.table_item(item, tp.read(), k).is_some() {
                         let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
                         l.table_remove(item, b, k);
@@ -4831,10 +4845,10 @@ impl<'p> Runtime<'p, '_> {
         once: bool,
     ) -> Result<(), Halt> {
         let l = &prog.layouts;
-        let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+        let Kind::Table { item, keys } = l.get(fl.ty(table)).kind else {
             unreachable!("a table")
         };
-        // SAFETY: the TIR is verified: a table, a text and a value of the
+        // SAFETY: the TIR is verified: a table, a key and a value of the
         // item's type (or of it as optional) in their registers.
         unsafe {
             let tp = fl.at(fr, table) as *mut *mut u8;
@@ -4846,7 +4860,7 @@ impl<'p> Runtime<'p, '_> {
                     l.release_block(fl.ty(table), tp.read());
                     return Err(Halt::Error(says::missing_in_table(
                         fl.texts()[name as usize].as_str(),
-                        fl.text(fr, key).as_str(),
+                        &fl.key(fr, key, keys).shown(),
                     )));
                 }
                 if let Kind::Optional {
@@ -4858,7 +4872,7 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
             let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
-            l.table_set(item, b, fl.text(fr, key), v);
+            l.table_set(item, b, fl.key(fr, key, keys), v);
         }
         Ok(())
     }
@@ -5498,6 +5512,59 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
     }
 }
 
+/// `set item i of xs to v` (spec/core.md §5.2) on the list of type `ty`
+/// whose word is at `lp` (given; written back): item `i`, counted from 1,
+/// replaced by a copy of the value at `vp` (lent). The list is changed in
+/// place when held once, else copied first. A number outside the list
+/// fails as `item i of xs` does, the list dropped.
+///
+/// # Safety
+/// `lp` holds a list of type `ty`, `vp` a value of its items' type.
+pub(super) unsafe fn set_item(
+    l: &Layouts,
+    ty: TypeId,
+    lp: *mut *mut u8,
+    i: i64,
+    vp: *const u8,
+) -> Result<(), Halt> {
+    let Kind::List { item } = l.get(ty).kind else {
+        unreachable!("a list")
+    };
+    let size = l.get(item).size;
+    // SAFETY: as the caller promises.
+    unsafe {
+        let b = lp.read();
+        let n = list_len(b);
+        if i < 1 || i as u64 > n as u64 {
+            l.drop_value(ty, lp as *mut u8);
+            return Err(index_failure(i, n));
+        }
+        let b = if Layouts::held_once(b) {
+            b
+        } else {
+            let nb = Layouts::new_block(24 + n * size);
+            Layouts::set_list_len_cap(nb, n, n);
+            for k in 0..n {
+                l.copy(item, b.add(24 + k * size), nb.add(24 + k * size));
+            }
+            l.release_block(ty, b);
+            nb
+        };
+        let p = b.add(24 + (i - 1) as usize * size);
+        if l.get(item).pointers.is_empty() {
+            copy_bytes(p, vp, size);
+        } else {
+            // The value first: it may be held by the item it replaces.
+            let mut old = vec![0u64; size.div_ceil(8)];
+            copy_bytes(old.as_mut_ptr() as *mut u8, p, size);
+            l.copy(item, vp, p);
+            l.drop_value(item, old.as_mut_ptr() as *mut u8);
+        }
+        wr_ptr(lp as *mut u8, b);
+    }
+    Ok(())
+}
+
 /// Room in the list of type `ty` whose word is at `lp` (given; written
 /// back) for `n` more items, the list then held once (spec/typed.md §6.34):
 /// as [`push_item`] leaves it before an item is written, for `n` of them at
@@ -5595,15 +5662,15 @@ pub(super) unsafe fn table_get(
     table: TypeId,
     ty: TypeId,
     b: *mut u8,
-    key: &Text,
+    key: TKey,
     d: *mut u8,
 ) {
-    let Kind::Table { item } = l.get(table).kind else {
+    let Kind::Table { item, .. } = l.get(table).kind else {
         unreachable!("a table")
     };
     // SAFETY: as the caller promises.
     unsafe {
-        match l.table_item(item, b, key.as_str()) {
+        match l.table_item(item, b, key) {
             Some(p) => {
                 let size = l.get(item).size;
                 match l.get(ty).kind {

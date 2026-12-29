@@ -1165,6 +1165,8 @@ flow type_text t as checker.type_node, gives text:
         finish with "list of " + inner
     when t is table_type:
         set inner to run type_text with t: item of t
+        if by_integer of t:
+            finish with "table of " + inner + " by integer"
         finish with "table of " + inner
     when t is outcome_type:
         set inner to run type_text with t: item of t
@@ -1642,6 +1644,8 @@ flow type_of_node w as workspace and m as integer and t as checker.type_node, gi
         finish with run wrapped with kind: "list", t: inner
     when t is table_type:
         set inner to run type_of_node with w: w, m: m, t: item of t
+        if by_integer of t:
+            finish with run wrapped with kind: "table by integer", t: inner
         finish with run wrapped with kind: "table", t: inner
     when t is one_of_type:
         set start to run place_of with line: line of t, col: col of t
@@ -1714,6 +1718,9 @@ flow show w as workspace and t as ty, gives text:
     if kind is "table":
         set inner to run show with w: w, t: first of inner of t
         finish with "table of " + inner
+    if kind is "table by integer":
+        set inner to run show with w: w, t: first of inner of t
+        finish with "table of " + inner + " by integer"
     if kind is "optional":
         set inner to run show with w: w, t: first of inner of t
         finish with inner + ", optional"
@@ -1811,11 +1818,13 @@ flow infer w as workspace and m as integer and d as integer and e as values.expr
     when e is "index":
         set base to run infer with w: w, m: m, d: d, e: value of e, depth: depth + 1
         set u to run stripped with t: base
-        if kind of u is "table":
+        if kind of u is one of "table", "table by integer":
             finish with run wrapped with kind: "optional", t: first of inner of u
         finish with run element with t: u
     when e is new_table:
         set inner to run type_of_node with w: w, m: m, t: item of e
+        if by_integer of e:
+            finish with run wrapped with kind: "table by integer", t: inner
         finish with run wrapped with kind: "table", t: inner
     when e is "has":
         finish with run plain with kind: "yes/no"

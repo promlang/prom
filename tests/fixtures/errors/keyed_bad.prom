@@ -1,0 +1,26 @@
+# expect: E0243 E0250 E0254 E0256
+# Tables keyed by integers and items set by position (core.md §5.2, §5.12):
+# keys of the table's kind, values of its type, the two kinds of table kept
+# apart, `set item` only on a list made in the flow, by an integer.
+flow f items as list of integer and given as table of text by integer, gives text:
+    set given[1] to "b"
+    set item 1 of items to 2
+    set t to table of text by integer
+    set t["a"] to "b"
+    set t[1] to 2
+    set n to t["a"]
+    if t has "a":
+        finish with "a"
+    remove "a" from t
+    set u to table of text
+    set u[1] to "x"
+    set t to u
+    for each k in t:
+        finish with k
+    set xs to [1, 2]
+    set item "a" of xs to 3
+    set item 1 of xs to "a"
+    set c to 1
+    set item 1 of c to 2
+    set xs[1] to 5
+    finish with "b"

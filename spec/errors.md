@@ -71,7 +71,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |
 | E0254 | `for each` over something that is not a list |
 | E0255 | Condition is not yes/no |
-| E0256 | `has`, `set t[k] to` or `remove ... from` used on something that is not a table; the items of a list cannot be changed by position |
+| E0256 | `has`, `set t[k] to` or `remove ... from` used on something that is not a table; an item of a list is changed with `set item i of xs to x` |
 | E0257 | An `ask` whose answer is a table, or a list or record holding one: structured outputs cannot describe an object whose keys are not known in advance; ask for a list of records and fill the table from it |
 | E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), or a choice with fields that holds itself, directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
 | E0259 | A field of a value of a choice with fields read (or set with `with`) where its option is not known: read it inside `when x is <option>:`, or after `if x is <option>`. A field every option has, with the same type, can be read anywhere |

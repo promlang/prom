@@ -2,7 +2,7 @@
 //! once from the type table ([`Types`]).
 
 use super::mem;
-use crate::types::{FieldType, Type, TypeId, Types};
+use crate::types::{FieldType, Keys, Type, TypeId, Types};
 use crate::value::{Name, Text, name};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -67,8 +67,9 @@ pub enum Kind {
     /// The address of a counted block: the count, the length, the room,
     /// then the items in place ([`mem::LIST_ITEMS`]).
     List { item: TypeId },
-    /// The address of a counted hash table of texts to items in place.
-    Table { item: TypeId },
+    /// The address of a counted hash table of texts (or integers, `table
+    /// of X by integer`) to items in place.
+    Table { item: TypeId, keys: Keys },
     /// `T, optional`, in the room of `T` where it can be (a niche).
     Optional { inner: TypeId, niche: Niche },
     /// A declared or structural record: its fields in place, or the
@@ -569,7 +570,7 @@ impl Builder<'_> {
             Type::Text | Type::Bytes => (24, 8),
             Type::Missing | Type::Nothing => (0, 1),
             Type::Dyn => (std::mem::size_of::<crate::value::Value>(), 8),
-            Type::List(_) | Type::Table(_) => (8, 8),
+            Type::List(_) | Type::Table(..) => (8, 8),
             Type::Choice { .. } | Type::Outcome(_)
                 if is_variant(self.types, t) && self.variant_in_place(t) =>
             {
@@ -651,7 +652,7 @@ impl Builder<'_> {
                 let (size, _) = self.size(t);
                 Niche::Flag { flag: size, at: 0 }
             }
-            Type::List(_) | Type::Table(_) | Type::Choice { .. } | Type::Outcome(_) => Niche::Null,
+            Type::List(_) | Type::Table(..) | Type::Choice { .. } | Type::Outcome(_) => Niche::Null,
             Type::Text | Type::Bytes => Niche::Text,
             Type::YesNo => Niche::Byte(YES_NO_MISSING),
             Type::Number => Niche::Byte(NUMBER_MISSING),
@@ -673,7 +674,7 @@ impl Builder<'_> {
         match *types.get(t) {
             Type::Text | Type::Bytes => out.push(Ptr::Text(at)),
             Type::Dyn => out.push(Ptr::Dyn(at)),
-            Type::List(_) | Type::Table(_) => out.push(Ptr::Block(at, t)),
+            Type::List(_) | Type::Table(..) => out.push(Ptr::Block(at, t)),
             Type::Choice { .. } | Type::Outcome(_) if is_variant(self.types, t) => {
                 if self.variant_in_place(t) {
                     out.push(Ptr::Choice(at));
@@ -901,7 +902,7 @@ impl Builder<'_> {
             Type::Missing | Type::Nothing => Kind::Unit,
             Type::Dyn => Kind::Dyn,
             Type::List(i) => Kind::List { item: i },
-            Type::Table(i) => Kind::Table { item: i },
+            Type::Table(i, keys) => Kind::Table { item: i, keys },
             Type::Optional(i) => Kind::Optional {
                 inner: i,
                 niche: self.niche(i),
@@ -1004,8 +1005,11 @@ mod linked {
                         w.u8(7);
                         w.uint(item.0.into());
                     }
-                    Kind::Table { item } => {
-                        w.u8(8);
+                    Kind::Table { item, keys } => {
+                        w.u8(match keys {
+                            Keys::Text => 8,
+                            Keys::Integer => 13,
+                        });
                         w.uint(item.0.into());
                     }
                     Kind::Optional { inner, niche } => {
@@ -1097,7 +1101,14 @@ mod linked {
                         }
                     }
                     7 => Kind::List { item: ty(r)? },
-                    8 => Kind::Table { item: ty(r)? },
+                    8 => Kind::Table {
+                        item: ty(r)?,
+                        keys: Keys::Text,
+                    },
+                    13 => Kind::Table {
+                        item: ty(r)?,
+                        keys: Keys::Integer,
+                    },
                     9 => {
                         let inner = ty(r)?;
                         let niche = match r.u8()? {

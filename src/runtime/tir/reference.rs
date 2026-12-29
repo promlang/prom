@@ -600,13 +600,13 @@ impl<'t> Interp<'t> {
                     self.reserve(tir, frame, list, lo, hi, times);
                 }
                 Inst::TableGet { dst, table, key } => {
-                    let Kind::Table { item } = l.get(tir.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(tir.ty(table)).kind else {
                         panic!("a table")
                     };
                     let b = (frame.at(tir, table) as *const *mut u8).read();
-                    let k = (*(frame.at(tir, key) as *const Text)).as_str().to_string();
+                    let k = key_at(frame.at(tir, key), keys);
                     let d = frame.at(tir, dst);
-                    match l.table_item(item, b, &k) {
+                    match l.table_item(item, b, k) {
                         Some(p) => match l.get(tir.ty(dst)).kind {
                             Kind::Optional {
                                 niche: Niche::Flag { flag, at },
@@ -621,12 +621,12 @@ impl<'t> Interp<'t> {
                     }
                 }
                 Inst::TableHas { dst, table, key } => {
-                    let Kind::Table { item } = l.get(tir.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(tir.ty(table)).kind else {
                         panic!("a table")
                     };
                     let b = (frame.at(tir, table) as *const *mut u8).read();
-                    let k = (*(frame.at(tir, key) as *const Text)).as_str().to_string();
-                    let v = l.table_item(item, b, &k).is_some();
+                    let k = key_at(frame.at(tir, key), keys);
+                    let v = l.table_item(item, b, k).is_some();
                     self.set_bool(tir, frame, dst, v);
                 }
                 Inst::TableSet {
@@ -636,7 +636,7 @@ impl<'t> Interp<'t> {
                     once,
                     ..
                 } => {
-                    let Kind::Table { item } = l.get(tir.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(tir.ty(table)).kind else {
                         panic!("a table")
                     };
                     let tp = frame.at(tir, table) as *mut *mut u8;
@@ -657,17 +657,17 @@ impl<'t> Interp<'t> {
                         }
                     }
                     let b = self.unique_table(item, tir.ty(table), tp, once);
-                    let k = (*(frame.at(tir, key) as *const Text)).clone();
-                    l.table_set(item, b, &k, v);
+                    let k = key_at(frame.at(tir, key), keys);
+                    l.table_set(item, b, k, v);
                 }
                 Inst::TableRemove { table, key, once } => {
-                    let Kind::Table { item } = l.get(tir.ty(table)).kind else {
+                    let Kind::Table { item, keys } = l.get(tir.ty(table)).kind else {
                         panic!("a table")
                     };
                     let tp = frame.at(tir, table) as *mut *mut u8;
                     let b = self.unique_table(item, tir.ty(table), tp, once);
-                    let k = (*(frame.at(tir, key) as *const Text)).as_str().to_string();
-                    l.table_remove(item, b, &k);
+                    let k = key_at(frame.at(tir, key), keys);
+                    l.table_remove(item, b, k);
                 }
                 Inst::Call { dst, call } => {
                     let c = &tir.calls[call as usize];
@@ -841,6 +841,29 @@ impl<'t> Interp<'t> {
             KFn::Keys => {
                 // SAFETY: a table's word.
                 let b = unsafe { (frame.at(tir, a[0]) as *const *mut u8).read() };
+                if let Kind::Table {
+                    keys: crate::types::Keys::Integer,
+                    ..
+                } = l.get(tir.ty(a[0])).kind
+                {
+                    let mut keys = unsafe { Layouts::table_key_ints(b) };
+                    keys.sort_unstable();
+                    // SAFETY: a new block, of room for the integers.
+                    unsafe {
+                        let nb = if keys.is_empty() {
+                            Layouts::empty_list_block()
+                        } else {
+                            let nb = Layouts::new_block(24 + keys.len() * 8);
+                            Layouts::set_list_len_cap(nb, keys.len(), keys.len());
+                            for (k, n) in keys.iter().enumerate() {
+                                (nb.add(24 + k * 8) as *mut i64).write(*n);
+                            }
+                            nb
+                        };
+                        wr_ptr(frame.at(tir, dst), nb);
+                    }
+                    return Ok(());
+                }
                 let mut keys = unsafe { Layouts::table_keys(b) };
                 keys.sort();
                 self.put_texts(tir, frame, dst, keys);
@@ -859,6 +882,35 @@ impl<'t> Interp<'t> {
                     let k = if f == KFn::First { 0 } else { len - 1 };
                     let size = self.size(item);
                     l.copy(item, b.add(24 + k * size), frame.at(tir, dst));
+                }
+            }
+            KFn::SetItem => {
+                let ty = tir.ty(a[0]);
+                let Kind::List { item } = l.get(ty).kind else {
+                    panic!("a list")
+                };
+                let size = self.size(item);
+                let x = self.list_block(tir, frame, a[0]);
+                let i = self.int(tir, frame, a[1]);
+                // SAFETY: a list's block, handed over; a new one with a
+                // count more of each item, the value given copied in.
+                unsafe {
+                    let n = Layouts::list_len_cap(x).0;
+                    if i < 1 || i as u64 > n as u64 {
+                        l.drop_value(ty, frame.at(tir, a[0]));
+                        return Err(Halt::Fail(crate::runtime::says::no_item(i, n)));
+                    }
+                    let b = Layouts::new_block(24 + n * size);
+                    Layouts::set_list_len_cap(b, n, n);
+                    for k in 0..n {
+                        let from = match k as i64 == i - 1 {
+                            true => frame.at(tir, a[2]) as *const u8,
+                            false => x.add(24 + k * size) as *const u8,
+                        };
+                        l.copy(item, from, b.add(24 + k * size));
+                    }
+                    l.release_block(ty, x);
+                    wr_ptr(frame.at(tir, dst), b);
                 }
             }
             KFn::ListConcat => {
@@ -1123,6 +1175,20 @@ impl<'t> Interp<'t> {
             }
             Layouts::set_list_len_cap(nb, len, len + more);
             wr_ptr(lp as *mut u8, nb);
+        }
+    }
+}
+
+/// The key at `p` of a table keyed by `keys`.
+///
+/// # Safety
+/// `p` is the register of such a key.
+unsafe fn key_at<'a>(p: *mut u8, keys: crate::types::Keys) -> crate::typed::TKey<'a> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        match keys {
+            crate::types::Keys::Text => crate::typed::TKey::Text(&*(p as *const Text)),
+            crate::types::Keys::Integer => crate::typed::TKey::Int((p as *const i64).read()),
         }
     }
 }

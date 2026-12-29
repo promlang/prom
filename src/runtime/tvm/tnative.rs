@@ -980,20 +980,43 @@ unsafe extern "C" fn k_room(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, n: u64) {
     unsafe { super::room_items(l, TypeId(t as u32), lp, n as usize) }
 }
 
+/// The key at `key` of a table of type `table`: a text, or an integer for
+/// a table keyed by integers.
+///
+/// # Safety
+/// `key` is the register of a key of such a table.
+unsafe fn key_of<'a>(l: &Layouts, table: TypeId, key: *const u8) -> (TypeId, TKey<'a>) {
+    let Kind::Table { item, keys } = l.get(table).kind else {
+        unreachable!("a table")
+    };
+    // SAFETY: as the caller promises.
+    let k = unsafe {
+        match keys {
+            Keys::Text => TKey::Text(&*(key as *const Text)),
+            Keys::Integer => TKey::Int((key as *const i64).read()),
+        }
+    };
+    (item, k)
+}
+
 /// `table[key]` into `d` (`super::table_get`): `types` is the table's type,
 /// then the result's, 32 bits each.
 unsafe extern "C" fn k_table_get(
     ctx: *mut Ctx,
     types: u64,
     b: *mut u8,
-    key: *const Text,
+    key: *const u8,
     d: *mut u8,
 ) {
     // SAFETY: as above.
     let o = unsafe { on(ctx, std::ptr::null()) };
     let (table, ty) = (TypeId((types >> 32) as u32), TypeId(types as u32));
-    // SAFETY: a table's block, a text, room for the result.
-    unsafe { super::table_get(&o.prog.layouts, table, ty, b, &*key, d) }
+    let l = &o.prog.layouts;
+    // SAFETY: a table's block, its key, room for the result.
+    unsafe {
+        let (_, k) = key_of(l, table, key);
+        super::table_get(l, table, ty, b, k, d)
+    }
 }
 
 /// `split(t, sep)` into the list word at `dst`, when `sep` is not empty
@@ -1015,15 +1038,15 @@ unsafe extern "C" fn k_lines(dst: *mut *mut u8, t: *const Text) {
     unsafe { dst.write(super::kernel::lines_block(&*t)) }
 }
 
-/// Whether table `b` (items of type `t`) has `key`.
-unsafe extern "C" fn k_table_has(ctx: *mut Ctx, t: u64, b: *mut u8, key: *const Text) -> i64 {
+/// Whether table `b` (of type `t`) has `key`.
+unsafe extern "C" fn k_table_has(ctx: *mut Ctx, t: u64, b: *mut u8, key: *const u8) -> i64 {
     // SAFETY: as above.
     let o = unsafe { on(ctx, std::ptr::null()) };
-    // SAFETY: a table's block and a text.
+    let l = &o.prog.layouts;
+    // SAFETY: a table's block and its key.
     let there = unsafe {
-        o.prog
-            .layouts
-            .table_item(TypeId(t as u32), b, (*key).as_str())
+        let (item, k) = key_of(l, TypeId(t as u32), key);
+        l.table_item(item, b, k)
     };
     i64::from(there.is_some())
 }

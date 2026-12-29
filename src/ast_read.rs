@@ -511,7 +511,7 @@ impl<'a> Reader<'a> {
             "named_type" => TypeRef::Named(self.qual(str_field(t, "name")?, self.at(s)?)?.0),
             "yes_no_type" => TypeRef::YesNo(span),
             "list_type" => TypeRef::List(Box::new(self.ty(field(t, "item")?)?), span),
-            "table_type" => TypeRef::Table(Box::new(self.ty(field(t, "item")?)?), span),
+            "table_type" => TypeRef::Table(Box::new(self.ty(field(t, "item")?)?), keys_of(t), span),
             "outcome_type" => TypeRef::Outcome(Box::new(self.ty(field(t, "item")?)?), span),
             "one_of_type" => {
                 // `one of a, "b c", d`
@@ -903,7 +903,7 @@ impl<'a> Reader<'a> {
                 negated: bool_field(n, "negated")?,
             },
             "list" => ExprKind::List(self.exprs(field(n, "items")?)?),
-            "new_table" => ExprKind::NewTable(self.ty(field(n, "item")?)?),
+            "new_table" => ExprKind::NewTable(self.ty(field(n, "item")?)?, keys_of(n)),
             "has" => ExprKind::Has(self.boxed(n, "value")?, self.boxed(n, "key")?),
             "update" => ExprKind::Update(
                 self.boxed(n, "value")?,
@@ -1053,6 +1053,15 @@ fn int_field(n: &Json, name: &str) -> R<i64> {
     field(n, name)?
         .as_i64()
         .ok_or_else(|| format!("`{name}` is not an integer"))
+}
+
+/// What a `table_type` or `new_table` is keyed by: `by_integer`, which a
+/// tree read by a parser older than it (the seed's) does not have.
+fn keys_of(n: &Json) -> Keys {
+    match n.get("by_integer").and_then(Node::as_bool) {
+        Some(true) => Keys::Integer,
+        _ => Keys::Text,
+    }
 }
 
 fn bool_field(n: &Json, name: &str) -> R<bool> {

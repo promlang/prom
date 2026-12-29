@@ -399,7 +399,7 @@ fn shape(schema: &Schema) -> Json {
         }),
         Schema::List(_)
         | Schema::Bytes
-        | Schema::Table(_)
+        | Schema::Table(..)
         | Schema::Record { .. }
         | Schema::Again { .. }
         | Schema::Variant { .. }
@@ -417,7 +417,7 @@ fn shape(schema: &Schema) -> Json {
 fn example(schema: &Schema) -> Json {
     match schema {
         Schema::List(inner) if matches!(**inner, Schema::Again { .. }) => json!([]),
-        Schema::Table(inner) if matches!(**inner, Schema::Again { .. }) => json!({}),
+        Schema::Table(inner, _) if matches!(**inner, Schema::Again { .. }) => json!({}),
         Schema::Again { .. } | Schema::AgainVariant { .. } => Json::Null,
         Schema::Text | Schema::Any => json!(""),
         Schema::Number | Schema::Integer => json!(0),
@@ -428,7 +428,8 @@ fn example(schema: &Schema) -> Json {
             options.first().map(|(n, _)| json!(n)).unwrap_or(json!(""))
         }
         Schema::List(inner) => json!([example(inner)]),
-        Schema::Table(inner) => json!({"key": example(inner)}),
+        Schema::Table(inner, prom::ast::Keys::Text) => json!({"key": example(inner)}),
+        Schema::Table(inner, prom::ast::Keys::Integer) => json!({"1": example(inner)}),
         Schema::Record { fields, .. } => Json::Object(
             fields
                 .iter()

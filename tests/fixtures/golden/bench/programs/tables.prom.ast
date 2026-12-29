@@ -61,7 +61,8 @@
               "end_line": 6,
               "end_col": 35,
               "name": "integer"
-            }
+            },
+            "by_integer": false
           }
         },
         {

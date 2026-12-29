@@ -100,7 +100,7 @@ fn table() -> Table {
         decl: Some((0, 4)),
         options: ["num", "add", "none"].map(String::from).into(),
     });
-    let table_of = t.intern(Type::Table(expr));
+    let table_of = t.intern(Type::Table(expr, crate::types::Keys::Text));
     let opt_tag = optional(&mut t, "tag", text);
     t.set_variant(
         expr,
@@ -246,7 +246,7 @@ fn table() -> Table {
             let id = t.intern(if n == "list of" {
                 Type::List(base)
             } else {
-                Type::Table(base)
+                Type::Table(base, crate::types::Keys::Text)
             });
             ids.push((n, id));
         }
@@ -1122,7 +1122,7 @@ fn a_bad_image_is_not_loaded() {
 fn tables_of_a_few_keys_and_of_many() {
     let mut types = Types::default();
     let int = types.intern(Type::Integer);
-    let tab = types.intern(Type::Table(int));
+    let tab = types.intern(Type::Table(int, crate::types::Keys::Text));
     let l = Layouts::new(&types);
     let key = |i: usize| {
         Text::from(if i.is_multiple_of(2) {
@@ -1133,7 +1133,10 @@ fn tables_of_a_few_keys_and_of_many() {
     };
     let item = |b: *mut u8, k: &str| {
         // SAFETY: a table of integers.
-        unsafe { l.table_item(int, b, k).map(|p| (p as *const i64).read()) }
+        unsafe {
+            l.table_item(int, b, TKey::Text(&Text::from(k)))
+                .map(|p| (p as *const i64).read())
+        }
     };
     for n in [0usize, 3, 8, 9, 20] {
         let want: std::collections::BTreeMap<String, Value> = (0..n)
@@ -1143,11 +1146,18 @@ fn tables_of_a_few_keys_and_of_many() {
         unsafe {
             let b = Layouts::table_new();
             for i in 0..n {
-                l.table_set(int, b, &key(i), &(i as i64) as *const i64 as *const u8);
+                let k = key(i);
+                l.table_set(
+                    int,
+                    b,
+                    TKey::Text(&k),
+                    &(i as i64) as *const i64 as *const u8,
+                );
             }
             for i in 0..n {
                 let v = 10 * i as i64;
-                l.table_set(int, b, &key(i), &v as *const i64 as *const u8);
+                let k = key(i);
+                l.table_set(int, b, TKey::Text(&k), &v as *const i64 as *const u8);
             }
             assert_eq!(Layouts::table_len(b), n);
             for i in 0..n {
@@ -1163,8 +1173,8 @@ fn tables_of_a_few_keys_and_of_many() {
             let typed = l.adopt(tab, &Value::table(want.clone())).unwrap();
             assert!(same_value(&typed.to_dyn(), &back));
             if n > 0 {
-                l.table_remove(int, b, key(0).as_str());
-                l.table_remove(int, b, key(0).as_str());
+                l.table_remove(int, b, TKey::Text(&key(0)));
+                l.table_remove(int, b, TKey::Text(&key(0)));
                 assert_eq!(item(b, key(0).as_str()), None);
                 assert_eq!(Layouts::table_len(b), n - 1);
                 assert_eq!(item(c, key(0).as_str()), Some(0));
@@ -1172,6 +1182,72 @@ fn tables_of_a_few_keys_and_of_many() {
             let mut keys = Layouts::table_keys(c);
             keys.sort();
             assert_eq!(keys, want.keys().cloned().collect::<Vec<_>>());
+            l.release_block(tab, b);
+            l.release_block(tab, c);
+        }
+    }
+}
+
+/// A table keyed by integers (`table of integer by integer`): set,
+/// replaced, read, removed, copied, and to `Value` and back, with its keys
+/// in the order of their integers.
+#[test]
+fn tables_keyed_by_integers() {
+    let mut types = Types::default();
+    let int = types.intern(Type::Integer);
+    let tab = types.intern(Type::Table(int, crate::types::Keys::Integer));
+    let l = Layouts::new(&types);
+    let key = |i: usize| (i as i64 - 10) * 7919;
+    let item = |b: *mut u8, k: i64| {
+        // SAFETY: a table of integers.
+        unsafe {
+            l.table_item(int, b, TKey::Int(k))
+                .map(|p| (p as *const i64).read())
+        }
+    };
+    for n in [0usize, 1, 9, 40] {
+        // SAFETY: tables of integers, each value an `i64`.
+        unsafe {
+            let b = Layouts::table_new();
+            for i in 0..n {
+                l.table_set(
+                    int,
+                    b,
+                    TKey::Int(key(i)),
+                    &(i as i64) as *const i64 as *const u8,
+                );
+            }
+            for i in 0..n {
+                let v = 10 * i as i64;
+                l.table_set(int, b, TKey::Int(key(i)), &v as *const i64 as *const u8);
+            }
+            assert_eq!(Layouts::table_len(b), n);
+            for i in 0..n {
+                assert_eq!(item(b, key(i)), Some(10 * i as i64));
+            }
+            assert_eq!(item(b, 1), None);
+            let c = l.table_copy(int, b);
+            let back = l.to_dyn(tab, &c as *const *mut u8 as *const u8);
+            let Value::Table(e) = &back else {
+                panic!("a table: {back:?}")
+            };
+            assert!(e.is_ints());
+            let mut want: Vec<i64> = (0..n).map(key).collect();
+            want.sort_unstable();
+            let got: Vec<i64> = e.keys().map(crate::value::Entries::key_int).collect();
+            assert_eq!(got, want);
+            let typed = l.adopt(tab, &back).unwrap();
+            assert!(same_value(&typed.to_dyn(), &back));
+            if n > 0 {
+                l.table_remove(int, b, TKey::Int(key(0)));
+                l.table_remove(int, b, TKey::Int(key(0)));
+                assert_eq!(item(b, key(0)), None);
+                assert_eq!(Layouts::table_len(b), n - 1);
+                assert_eq!(item(c, key(0)), Some(0));
+            }
+            let mut keys = Layouts::table_key_ints(c);
+            keys.sort_unstable();
+            assert_eq!(keys, want);
             l.release_block(tab, b);
             l.release_block(tab, c);
         }

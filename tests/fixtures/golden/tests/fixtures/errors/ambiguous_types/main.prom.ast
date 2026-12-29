@@ -138,7 +138,8 @@
               "end_line": 14,
               "end_col": 38,
               "name": "billing.invoice"
-            }
+            },
+            "by_integer": false
           }
         },
         {

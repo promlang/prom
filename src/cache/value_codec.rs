@@ -93,8 +93,10 @@ impl Enc {
             }
             // An open file is not data: what holds one is not kept.
             Value::Stream(_) => return false,
+            // A table keyed by integers (its keys their decimal texts) has
+            // a tag of its own.
             Value::Table(entries) => {
-                self.w.u8(9);
+                self.w.u8(if entries.is_ints() { 11 } else { 9 });
                 self.w.len(entries.len());
                 for (k, v) in entries.iter() {
                     self.w.str(k);
@@ -180,11 +182,15 @@ impl Dec<'_> {
                 Value::Record(fields)
             }
             8 => Value::Choice(self.r.str()?.into()),
-            9 => {
+            tag @ (9 | 11) => {
                 let n = self.r.len()?;
-                let mut entries = Entries::with_capacity(n);
+                let mut entries = Entries::with_capacity(n).keyed(tag == 11);
                 for _ in 0..n {
-                    let k = Text::from(self.r.str()?);
+                    let k = self.r.str()?;
+                    if tag == 11 && Entries::parse_int_key(k).is_none() {
+                        return None;
+                    }
+                    let k = Text::from(k);
                     let v = self.value()?;
                     if entries.insert(k, v).is_some() {
                         return None;

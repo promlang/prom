@@ -136,10 +136,10 @@ pub fn no_when(v: &dyn std::fmt::Display) -> String {
 /// `set t[k] to x` with `x` missing.
 #[cold]
 #[inline(never)]
+/// `key` as [`crate::typed::TKey::shown`] shows it: a text in quotes, an
+/// integer as it is.
 pub fn missing_in_table(table: &str, key: &str) -> String {
-    format!(
-        "can't keep `missing` in table `{table}` (key \"{key}\"); use `remove` to take a key out"
-    )
+    format!("can't keep `missing` in table `{table}` (key {key}); use `remove` to take a key out")
 }
 
 /// `first of` or `last of` (`name` is `first` or `last`) an empty list.

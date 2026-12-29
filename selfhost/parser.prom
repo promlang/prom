@@ -553,6 +553,27 @@ flow read_declaration n as checker.declaration and after as spot, gives parsed:
 flow read_type n as checker.type_node and after as spot, gives parsed:
     finish with { ok: yes, next: after, node: { kind: "type", line: line of n, col: col of n, end_line: end_line of n, end_col: end_col of n }, text: "", exprs: an empty list, statements: an empty list, types: [n] }
 
+# What follows the item of `table of x`: `by integer` for a table keyed
+# by integers, or nothing for one keyed by text; where the table's type
+# ends (`end`, the end of the item, without `by integer`) and where the
+# parser is after it.
+keys_read has:
+    ok: yes/no
+    next: spot
+    by_integer: yes/no
+    end: place
+
+flow table_keys cur as cursor and after as spot and end as place, gives keys_read:
+    set by to run word_is with at: at of after, word: "by"
+    if not by:
+        finish with { ok: yes, next: after, by_integer: no, end: end }
+    set ok to run word_is with at: at of after + 1, word: "integer"
+    if not ok:
+        set error to run error with after: { at: at of after + 1, errors: errors of after }, expected: "`integer` after `by`: a table's keys are text, or integers with `table of ... by integer`"
+        finish with { ok: no, next: next of error, by_integer: no, end: end }
+    set e to run end_of with at: at of after + 1
+    finish with { ok: yes, next: { at: at of after + 2, errors: errors of after }, by_integer: yes, end: e }
+
 flow read_field n as checker.field_decl and after as spot, gives parsed:
     finish with { ok: yes, next: after, node: { kind: kind of n, line: line of n, col: col of n, end_line: end_line of n, end_col: end_col of n }, text: "", exprs: an empty list, statements: an empty list, fields: [n] }
 
@@ -1138,7 +1159,10 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         set item to run type_of with after: { at: at of after + 2, errors: errors of after }, one_of: no
         if not ok of item:
             finish with item
-        finish with run read_type with n: { kind: "table_type", line: line of start, col: col of start, end_line: end_line of node of item, end_col: end_col of node of item, item: item 1 of (types of item otherwise an empty list) }, after: next of item
+        set keys to run table_keys with after: next of item, end: { line: end_line of node of item, col: end_col of node of item }
+        if not ok of keys:
+            finish with run failed with after: next of keys
+        finish with run read_type with n: { kind: "table_type", line: line of start, col: col of start, end_line: line of end of keys, end_col: col of end of keys, item: item 1 of (types of item otherwise an empty list), by_integer: by_integer of keys }, after: next of keys
     if k is "one" and k2 is "of":
         if not one_of:
             set here to run problem_here with code: "E0115", message: "`one of` here needs its own declaration", label: "", notes: ["declare it with `<name> is one of:` and use the name; inline `one of` is only for `answer is`"]
@@ -1315,10 +1339,12 @@ flow statement cur as cursor and after as spot, gives statement_read:
         finish with run statement_failed with after: next of error
     otherwise:
         set k2 to run peek with at: at of after + 1
-        # `remove` starts a statement only when a name or a text follows.
+        # `remove` starts a statement only when a name, a text, or an
+        # integer (a key of a table keyed by integers: `-1`, `(i + 1)`)
+        # follows.
         if k is "remove":
             set is_name to run is_name with code: k2
-            if (is_name or k2 is "text"):
+            if (is_name or k2 is one of "text", "integer", "-", "("):
                 finish with run remove_statement
         if k is "hand" and k2 is "over":
             finish with run hand_over_statement
@@ -1439,6 +1465,12 @@ flow set_statement cur as cursor and after as spot, gives statement_read:
         set at_word to run word_is with at: at of after + 1 + size of kind, word: "at"
         if at_word:
             finish with run set_fixed_statement
+    # `set item 2 of xs to x` (spec/core.md §5.2): an item of a list.
+    set item_word to run word_is with at: at of after + 1, word: "item"
+    if item_word:
+        set peek to run peek with at: at of after + 2
+        if peek is not one of "to", "[":
+            finish with run set_item_statement
     set name to run ident with after: { at: at of after + 1, errors: errors of after }
     if not ok of name:
         finish with run statement_failed with after: next of name
@@ -1491,6 +1523,34 @@ flow set_fixed_statement cur as cursor and after as spot and kind as int_kind_re
     set buffer to values.expr.name { line: line of name_start, col: col of name_start, end_line: line of name_end, end_col: col of name_end, name: text of name }
     set first_place to run place_of with at: first
     set call to run builtin_call with name: "set " + words of kind + " at", word: first, from: first_place, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of position, buffer, value of value], after: next of value
+    finish with run statement_of with n: { kind: "set", line: line of start, col: col of start, end_line: end_line of value of value, end_col: end_col of value of value, name: text of name, value: value of call }, after: next of value
+
+# `set item i of xs to x` (spec/core.md §5.2): a `set` of `xs` to a call
+# of `set item` with the position, `xs` and the value, so that the list is
+# changed in place when `xs` is held once.
+flow set_item_statement cur as cursor and after as spot, gives statement_read:
+    set start to run place_of with at: at of after
+    set first to at of after + 1
+    set position to run additive with after: { at: first + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+    if not ok of position:
+        finish with run statement_failed with after: next of position
+    set word_of to run expect_token with after: next of position, code: "of"
+    if not ok of word_of:
+        finish with run statement_failed with after: next of word_of
+    set name to run ident with after: next of word_of
+    if not ok of name:
+        finish with run statement_failed with after: next of name
+    set word to run expect_token with after: next of name, code: "to"
+    if not ok of word:
+        finish with run statement_failed with after: next of word
+    set value to run value_line with after: next of word
+    if not ok of value:
+        finish with run statement_failed with after: next of value
+    set name_start to run place_of with at: at of next of word_of
+    set name_end to run end_of with at: at of next of word_of
+    set list to values.expr.name { line: line of name_start, col: col of name_start, end_line: line of name_end, end_col: col of name_end, name: text of name }
+    set first_place to run place_of with at: first
+    set call to run builtin_call with name: "set item", word: first, from: first_place, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of position, list, value of value], after: next of value
     finish with run statement_of with n: { kind: "set", line: line of start, col: col of start, end_line: end_line of value of value, end_col: end_col of value of value, name: text of name, value: value of call }, after: next of value
 
 # A kind of integer of fixed width (spec/system.md §5.4): its words, as the
@@ -3645,7 +3705,10 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
                 set item to run type_of with after: { at: at of after + 2, errors: errors of after }, one_of: no
                 if not ok of item:
                     finish with run value_failed with after: next of item
-                finish with run value_of with n: { kind: "new_table", line: line of start, col: col of start, end_line: end_line of node of item, end_col: end_col of node of item, item: item 1 of (types of item otherwise an empty list) }, after: next of item
+                set keys to run table_keys with after: next of item, end: { line: end_line of node of item, col: end_col of node of item }
+                if not ok of keys:
+                    finish with run value_failed with after: next of keys
+                finish with run value_of with n: { kind: "new_table", line: line of start, col: col of start, end_line: line of end of keys, end_col: col of end of keys, item: item 1 of (types of item otherwise an empty list), by_integer: by_integer of keys }, after: next of keys
         set name to run text_at with at: at of after
         set e to run end_of with at: at of after
         set value_of to run value_of with n: { kind: "name", line: line of start, col: col of start, end_line: line of e, end_col: col of e, name: name }, after: s

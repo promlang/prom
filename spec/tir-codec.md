@@ -39,7 +39,9 @@ primitives), `src/cache/value_codec.rs` (values, §7.6).
   values of kind 10: typed.md §6.77), and of outcomes and system problems
   (types 14 and 15, kernel functions 52 and 53, `typename` 5: typed.md
   §6.81), of folder entries and file details (types 16 and 17) and of the
-  operations of the system 4 to 42 (typed.md §6.83);
+  operations of the system 4 to 42 (typed.md §6.83), and of tables keyed by
+  integers and `set item` (type 18, kernel function 54, `typename` 6,
+  values of kind 11: typed.md §6.85);
   versions 1 to 5 were only ever read by the build of prom that wrote them.
 - A reader takes one version of each and refuses any other. Changing any
   layout below changes the version.
@@ -159,6 +161,7 @@ field: str name, u32 type, bool optional
 | 15 | system problem (typed.md §6.81) | |
 | 16 | folder entry (typed.md §6.83) | |
 | 17 | file details (typed.md §6.83) | |
+| 18 | table of, keyed by integers (typed.md §6.85) | `u32` the value's type |
 
 Refused (`Types::from_table`): a type there twice, a list, table, optional,
 outcome or structural record that names a type not before it in the table (a writer
@@ -208,7 +211,8 @@ expect:   u8 1, list (list str) (each step, as dotted parts)
 `typename`, a type as written (`decls::TypeName`), by its first byte:
 `0` a name, `list str` its dotted parts; `1` yes/no; `2` `list of`, then a
 `typename`; `3` `one of`, `list str` the answers; `4` `table of`, then a
-`typename`; `5` `outcome of`, then a `typename`.
+`typename`; `5` `outcome of`, then a `typename`; `6` `table of ... by
+integer`, then a `typename`.
 
 `lit`, a value written in a test (`decls::Lit`), by its first byte:
 
@@ -412,7 +416,7 @@ codes, 33 position, 34 unsigned text, 35 hex; on bytes (typed.md §6.77):
 45 ends with, 46 contains, 47 position, 48 an integer at (kind n), 49 an
 integer as bytes (kind n), 50 add a byte, 51 set an integer at (kind n);
 outside the program (typed.md §6.81): 52 an operation of the system (n
-below), 53 `or stop`.
+below), 53 `or stop`; 54 set an item of a list (typed.md §6.85).
 The same numbers name the kernel functions to the machine code
 (`keep::kfn_code`).
 
@@ -503,7 +507,9 @@ number `f64`; 3 no; 4 yes; 5 missing; 6 a list, `list value`; 7 a record,
 names, each once, a name being a `uint` k: the k-th name of this value
 when it was met before, else (k is the number of names met so far) followed
 by its `str`; 8 an answer of a choice, `str`; 9 a table, `list (str key,
-value)`, each key once; 10 bytes, a `count` then that many bytes. Nested at
+value)`, each key once; 10 bytes, a `count` then that many bytes; 11 a
+table keyed by integers, as 9 with each key the decimal text of an
+integer (`-7`, `42`). Nested at
 most 4,000 deep.
 
 Bytes have no constant of their own: `empty bytes` is the constant text

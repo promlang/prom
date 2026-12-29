@@ -125,6 +125,7 @@ expr is one of:
         end_line: integer
         end_col: integer
         item: checker.type_node
+        by_integer: yes/no   "`table of x by integer`: keyed by integers, not text"
     "has" has:
         line: integer
         col: integer
@@ -187,13 +188,26 @@ flow strip_optional ty as text, gives text:
         finish with characters 10 to (length of ty) of ty
     finish with ty
 
-# The type of the items of `list of t`, or of the values of `table of t`.
+# The type of the items of `list of t`, or of the values of `table of t`
+# and `table of t by integer`.
 flow inner_of ty as text, gives text:
     if ty starts with "list of ":
         finish with characters 9 to (length of ty) of ty
     if ty starts with "table of ":
         finish with characters 10 to (length of ty) of ty
+    if ty starts with "table by integer of ":
+        finish with characters 21 to (length of ty) of ty
     finish with run strip_optional with ty: ty
+
+# The keys of a table's type: "text" for `table of t`, "integer" for
+# `table of t by integer` (written `table by integer of t` in the
+# checker's types), "" for a type that is not a table.
+flow table_key ty as text, gives text:
+    if ty starts with "table of ":
+        finish with "text"
+    if ty starts with "table by integer of ":
+        finish with "integer"
+    finish with ""
 
 # Whether a value of type `actual` can be used where `expected` is wanted
 # (src/check.rs, `assignable`).
@@ -211,6 +225,8 @@ flow assignable expected as text and actual as text, gives yes/no:
         finish with run assignable with expected: characters 9 to (length of expected) of expected, actual: characters 9 to (length of actual) of actual
     if expected starts with "table of " and actual starts with "table of ":
         finish with run assignable with expected: characters 10 to (length of expected) of expected, actual: characters 10 to (length of actual) of actual
+    if expected starts with "table by integer of " and actual starts with "table by integer of ":
+        finish with run assignable with expected: characters 21 to (length of expected) of expected, actual: characters 21 to (length of actual) of actual
     if expected starts with "outcome of " and actual starts with "outcome of ":
         # `outcome.failed { ... }` made where no type tells its value's.
         if actual is "outcome of unknown":
@@ -231,7 +247,7 @@ flow same_type symbols as checker.symbols and a as text and b as text, gives yes
             set options to run options_of with symbols: symbols, ty: a
             set options_2 to run options_of with symbols: symbols, ty: b
             finish with options is options_2
-    for each prefix in "list of ", "optional " and "table of ":
+    for each prefix in "list of ", "optional ", "table of " and "table by integer of ":
         if a starts with prefix and b starts with prefix:
             set from to length of prefix + 1
             finish with run same_type with symbols: symbols, a: characters (from) to (length of a) of a, b: characters (from) to (length of b) of b
@@ -242,7 +258,7 @@ flow same_type symbols as checker.symbols and a as text and b as text, gives yes
 flow has_unknown ty as text, gives yes/no:
     if ty is "unknown":
         finish with yes
-    for each prefix in "list of ", "optional ", "table of " and "outcome of ":
+    for each prefix in "list of ", "optional ", "table of ", "table by integer of " and "outcome of ":
         if ty starts with prefix:
             finish with run has_unknown with ty: characters (length of prefix + 1) to (length of ty) of ty
     finish with no
@@ -373,6 +389,9 @@ flow shown ty as text, gives text:
     if ty starts with "table of ":
         set shown to run shown with ty: characters 10 to (length of ty) of ty
         finish with "table of " + shown
+    if ty starts with "table by integer of ":
+        set shown to run shown with ty: characters 21 to (length of ty) of ty
+        finish with "table of " + shown + " by integer"
     if ty starts with "optional ":
         set shown to run shown with ty: characters 10 to (length of ty) of ty
         finish with shown + " (optional)"
@@ -765,12 +784,16 @@ flow type_of_here scene as checker.scene and w as statements.walk and value as e
         finish with run type_of_index with scene: scene, w: w, value: value
     when value is "new_table":
         set item to run checker.resolve_type with scene: scene, type: item of value, quiet: no
-        finish with w with diagnostics: diagnostics of w + diagnostics of item, ty: "table of " + ty of item
+        set table to "table of "
+        if by_integer of value:
+            set table to "table by integer of "
+        finish with w with diagnostics: diagnostics of w + diagnostics of item, ty: table + ty of item
     when value is "has":
         set now to run type_of with scene: scene, w: w, value: value of value
         set t to ty of now
-        if t starts with "table of ":
-            set now to run check_expr with scene: scene, w: now, value: key of value, expected: "text"
+        set key_type to run table_key with ty: t
+        if key_type is not "":
+            set now to run check_expr with scene: scene, w: now, value: key of value, expected: key_type
         else if t is "unknown":
             set now to run type_of with scene: scene, w: now, value: key of value
         else:
@@ -1098,9 +1121,10 @@ flow type_of_index scene as checker.scene and w as statements.walk and value as 
     when value is "index":
         set now to run type_of with scene: scene, w: w, value: value of value
         set bt to ty of now
-        if bt starts with "table of ":
-            set now to run check_expr with scene: scene, w: now, value: index of value, expected: "text"
-            set inner to characters 10 to (length of bt) of bt
+        set key_type to run table_key with ty: bt
+        if key_type is not "":
+            set now to run check_expr with scene: scene, w: now, value: index of value, expected: key_type
+            set inner to run inner_of with ty: bt
             if inner starts with "optional ":
                 finish with now with ty: inner
             finish with now with ty: "optional " + inner
@@ -1994,7 +2018,7 @@ flow target_span book as places.book and line as integer and col as integer and 
 # The records and choices with fields right inside a type, through lists,
 # tables and optional values.
 flow holders_of symbols as checker.symbols and ty as text, gives list of text:
-    for each prefix in "list of ", "optional " and "table of ":
+    for each prefix in "list of ", "optional ", "table of " and "table by integer of ":
         if ty starts with prefix:
             finish with run holders_of with symbols: symbols, ty: characters (length of prefix + 1) to (length of ty) of ty
     set ok to yes

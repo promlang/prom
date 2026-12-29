@@ -98,8 +98,11 @@ pub fn fingerprint(l: &Layouts, t: TypeId) -> u64 {
                 f.put(7);
                 f.ty(*item);
             }
-            Kind::Table { item } => {
-                f.put(8);
+            Kind::Table { item, keys } => {
+                f.put(match keys {
+                    crate::types::Keys::Text => 8,
+                    crate::types::Keys::Integer => 13,
+                });
                 f.ty(*item);
             }
             Kind::Optional { inner, niche } => {

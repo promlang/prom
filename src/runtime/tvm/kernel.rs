@@ -441,6 +441,15 @@ impl<'p> Runtime<'p, '_> {
                     };
                     wr_ptr(out, b);
                 }
+                // `set item i of xs to v`: `xs` given (`own::effects`),
+                // changed in place when held once, then moved to `dst`.
+                KFn::SetItem => {
+                    let lp = fl.at(fr, a[0]) as *mut *mut u8;
+                    super::set_item(l, fl.ty(a[0]), lp, fl.int(fr, a[1]), fl.at(fr, a[2]))?;
+                    if out != lp as *mut u8 {
+                        wr_ptr(out, lp.read());
+                    }
+                }
                 KFn::PartList => {
                     let Kind::List { item } = l.get(fl.ty(dst)).kind else {
                         unreachable!("a list")
@@ -458,6 +467,29 @@ impl<'p> Runtime<'p, '_> {
                         Layouts::set_list_len_cap(b, to - from, to - from);
                         for k in from..to {
                             l.copy(item, x.add(24 + k * size), b.add(24 + (k - from) * size));
+                        }
+                        b
+                    };
+                    wr_ptr(out, b);
+                }
+                KFn::Keys
+                    if matches!(
+                        l.get(fl.ty(a[0])).kind,
+                        Kind::Table {
+                            keys: crate::types::Keys::Integer,
+                            ..
+                        }
+                    ) =>
+                {
+                    let mut keys = Layouts::table_key_ints(block_of(fl.at(fr, a[0])));
+                    keys.sort_unstable();
+                    let b = if keys.is_empty() {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + keys.len() * 8);
+                        Layouts::set_list_len_cap(b, keys.len(), keys.len());
+                        for (k, n) in keys.into_iter().enumerate() {
+                            (b.add(24 + k * 8) as *mut i64).write(n);
                         }
                         b
                     };

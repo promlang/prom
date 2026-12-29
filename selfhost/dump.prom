@@ -525,6 +525,9 @@ flow type_json out as list of text and t as checker.type_node and pad as text an
         add k to written
         add "item\": " to written
         set written to run type_json with out: written, t: item of t, pad: inner, esc: esc
+        add k to written
+        add "by_integer\": " to written
+        set written to run yes_no with out: written, b: by_integer of t
     when t is outcome_type:
         add k to written
         add "item\": " to written
@@ -997,6 +1000,9 @@ flow leaf_json out as list of text and e as values.expr and pad as text and esc 
         add k to written
         add "item\": " to written
         set written to run type_json with out: written, t: item of e, pad: inner, esc: esc
+        add k to written
+        add "by_integer\": " to written
+        set written to run yes_no with out: written, b: by_integer of e
     when e is "record":
         add k to written
         add "type\": " to written

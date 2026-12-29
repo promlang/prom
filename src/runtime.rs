@@ -831,7 +831,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
         match t {
             TypeName::YesNo => Schema::Bool,
             TypeName::List(i) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
-            TypeName::Table(i) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
+            TypeName::Table(i, keys) => {
+                Schema::Table(Box::new(self.schema_in(m, i, above, shared)), *keys)
+            }
             TypeName::Outcome(i) => {
                 system::outcome_schema(Some(self.schema_in(m, i, above, shared)))
             }
@@ -1328,7 +1330,20 @@ pub(crate) fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
     }
 }
 
-fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {
+/// The key `v` of table `t` as the table keeps it: a text, or for a table
+/// keyed by integers the decimal text of an integer (`crate::value::Entries`).
+pub(crate) fn table_key_ref(
+    name: &str,
+    t: &crate::value::Entries,
+    v: &Value,
+) -> Result<Text, Halt> {
+    match t.is_ints() {
+        true => int_ref(name, v).map(crate::value::Entries::int_key),
+        false => text_ref(name, v).cloned(),
+    }
+}
+
+pub(crate) fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {
     match v {
         Value::Int(n) => Ok(*n),
         other => Err(Halt::Error(says::needs_whole_number(name, other.kind()))),

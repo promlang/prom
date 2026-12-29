@@ -2625,6 +2625,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                     {
                         self.set_int_at(i, dst, k, a[0], a[1], a[2], args)
                     }
+                    KFn::SetItem if self.plain_items(a[0]) => {
+                        self.set_item(i, dst, a[0], a[1], a[2], args)
+                    }
                     KFn::ListConcat => self.list_concat(i, dst, a[0], a[1]),
                     KFn::First | KFn::Last => self.end_item(i, f, dst, a[0]),
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
@@ -2732,10 +2735,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.reload(dst);
             }
             Inst::TableHas { dst, table, key } => {
-                let Kind::Table { item } = self.kind(table) else {
-                    unreachable!("a table")
-                };
-                let t = self.iconst(i64::from(item.0));
+                let t = self.iconst(i64::from(self.ty(table).0));
                 let b = self.get(table);
                 let k = self.addr_in(key);
                 let r = self
@@ -4033,6 +4033,55 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
         self.kernel_apart(i, KFn::SetIntAt(code), dst, args);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
+    /// Whether the items of list `list` are copied as bytes (integers,
+    /// numbers, yes/no, choices): nothing to count when one is replaced.
+    fn plain_items(&self, list: Reg) -> bool {
+        match *self.kind(list) {
+            Kind::List { item } => self.l.get(item).pointers.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// `set item k of xs to v` for items copied as bytes (spec/typed.md
+    /// §6.85): `v` written over item `k` of `xs` in place when the list is
+    /// held once and `k` inside it, then `xs` (handed over) moved to
+    /// `dst`; otherwise by the kernel, which copies the list or says why
+    /// the number is outside it.
+    fn set_item(&mut self, i: &Inst, dst: Reg, list: Reg, at: Reg, v: Reg, args: u32) {
+        let size = self.size(v);
+        let b = self.get(list);
+        let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+        let k = self.get(at);
+        let k0 = self.b.ins().iadd_imm_s(k, -1);
+        let write = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        // Inside the list (none is inside the empty list, whose block is
+        // shared), which is held once (its count 1, or -1 shared between
+        // threads: read as an acquire, as `count::held_once` does).
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, k0, n);
+        let count = self.b.ins().atomic_load(I64, MemFlagsData::trusted(), b);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, count, 1);
+        let shared_one = self.b.ins().icmp_imm_s(IntCC::Equal, count, -1);
+        let once = self.b.ins().bor(one, shared_one);
+        let ok = self.b.ins().band(inside, once);
+        self.b.ins().brif(ok, write, &[], slow, &[]);
+        self.b.switch_to_block(write);
+        let off = self.b.ins().imul_imm_s(k0, size as i64);
+        let p = self.b.ins().iadd(b, off);
+        self.transfer(Loc::At(p, LIST_ITEMS as i32), Loc::Reg(v), size);
+        if dst != list {
+            self.set(dst, b);
+        }
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.kernel_apart(i, KFn::SetItem, dst, args);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
         self.counts.inline += 1;

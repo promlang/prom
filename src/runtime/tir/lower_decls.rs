@@ -52,7 +52,7 @@ pub fn type_name(t: &ast::TypeRef) -> TypeName {
         ast::TypeRef::OneOf(opts, _) => {
             TypeName::OneOf(opts.iter().map(|o| o.name.clone()).collect())
         }
-        ast::TypeRef::Table(i, _) => TypeName::Table(Box::new(type_name(i))),
+        ast::TypeRef::Table(i, keys, _) => TypeName::Table(Box::new(type_name(i)), *keys),
         ast::TypeRef::Outcome(i, _) => TypeName::Outcome(Box::new(type_name(i))),
     }
 }

@@ -1,0 +1,164 @@
+# Tables keyed by integers and items of a list set by position (spec/core.md
+# §5.2, §5.12, typed.md §6.85): made, read, changed, removed from, held
+# twice, in records and lists, as results; a number outside a list stops
+# the run (on purpose here: `tests/engines.rs` checks that every engine
+# fails alike, message included).
+
+entry has:
+    names: table of text by integer
+    counts: list of integer
+
+# Keys go back in the order of their integers, negative ones first.
+flow keyed n as integer, gives text:
+    set seen to table of text by integer
+    set seen[3] to "three"
+    set seen[-1] to "minus one"
+    set seen[n] to "n"
+    set seen[3] to "THREE"
+    set out to ""
+    for each k in keys of seen:
+        set out to out + (k as text) + "=" + (seen[k] otherwise "?") + " "
+    if seen has 3:
+        set out to out + "has 3, "
+    remove 3 from seen
+    remove 1000 from seen
+    if not (seen has 3):
+        set out to out + "not 3, "
+    finish with out + (count of seen as text)
+
+# A table held twice: changing one leaves the other.
+flow shared, gives list of integer:
+    set a to table of integer by integer
+    set a[1] to 10
+    set b to a
+    set b[2] to 20
+    remove 1 from b
+    set out to keys of a
+    for each k in keys of b:
+        add k to out
+    finish with out
+
+# Many keys, large and small: a table that grows.
+flow many n as integer, gives integer:
+    set squares to table of integer by integer
+    for each i from 1 to n:
+        set squares[i * 7919 - 50000] to i * i
+    set total to 0
+    for each i from 1 to n:
+        set total to total + (squares[i * 7919 - 50000] otherwise 0)
+    if squares has 0:
+        set total to -1
+    finish with total + count of keys of squares
+
+# A table of tables, keyed by text then by integers, in a record.
+flow nested, gives text:
+    set by_name to table of table of text by integer
+    set inner to table of text by integer
+    set inner[7] to "seven"
+    set by_name["a"] to inner
+    set e to entry { names: inner, counts: [1, 2] }
+    set got to by_name["a"]
+    set out to ""
+    if got is not missing:
+        set t to got otherwise inner
+        set out to t[7] otherwise "none"
+    finish with out + " " + ((names of e)[7] otherwise "none")
+
+# A table keyed by integers as the result: a JSON object.
+flow as_result, gives table of yes/no by integer:
+    set t to table of yes/no by integer
+    set t[2] to yes
+    set t[-5] to no
+    finish with t
+
+# Items set by position, in place and when the list is held twice.
+flow items n as integer, gives list of integer:
+    set xs to [1, 2, 3]
+    set item 2 of xs to n
+    set ys to xs
+    set item 3 of ys to 0
+    set item 1 of xs to item 3 of xs + 100
+    finish with xs + ys
+
+flow texts, gives list of text:
+    set xs to ["a", "b"]
+    set t to item 1 of xs
+    set item 1 of xs to item 2 of xs
+    set item 2 of xs to t + "!"
+    finish with xs
+
+flow numbers, gives list of number:
+    set xs to [1.5, 2.5]
+    set item 2 of xs to 3
+    finish with xs
+
+flow records, gives list of integer:
+    set es to [entry { names: table of text by integer, counts: [1] }]
+    set e to item 1 of es
+    set item 1 of es to e with counts: [4, 5]
+    finish with counts of item 1 of es
+
+# A loop that counts by position.
+flow tally n as integer, gives list of integer:
+    set counts to 0, 0, 0
+    for each i from 1 to n:
+        set k to i mod 3 + 1
+        set item k of counts to item k of counts + i
+    finish with counts
+
+flow outside i as integer, gives list of integer:
+    set xs to [1, 2, 3]
+    set item i of xs to 9
+    finish with xs
+
+test "keys in order" for keyed:
+    n: 10
+    expect result: "-1=minus one 3=THREE 10=n has 3, not 3, 2"
+
+test "a key met again" for keyed:
+    n: 3
+    expect result: "-1=minus one 3=THREE has 3, not 3, 1"
+
+test "held twice" for shared:
+    expect result: [1, 2]
+
+test "many keys" for many:
+    n: 300
+    expect result: 9045350
+
+test "nested" for nested:
+    expect result: "seven seven"
+
+# No record written out stands for a table keyed by integers: the failure
+# shows the table, alike on every engine.
+test "as a result (fails on purpose)" for as_result:
+    expect result: { }
+
+test "items" for items:
+    n: 10
+    expect result: [103, 10, 3, 1, 10, 0]
+
+test "texts" for texts:
+    expect result: ["b", "a!"]
+
+test "numbers" for numbers:
+    expect result: [1.5, 3]
+
+test "records" for records:
+    expect result: [4, 5]
+
+test "tally" for tally:
+    n: 10
+    expect result: [18, 22, 15]
+
+test "inside" for outside:
+    i: 3
+    expect result: [1, 2, 9]
+
+test "past the end (fails on purpose)" for outside:
+    i: 4
+    expect result: []
+
+test "zero (fails on purpose)" for outside:
+    i: 0
+    expect result: []

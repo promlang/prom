@@ -292,6 +292,21 @@ add line to booked
 
 - `set` creates a new variable or changes the value of an existing one. It cannot change the flow's inputs or the answers of `ask`.
 - `add x to list` appends an item to the end of a list.
+- `set item i of xs to x` replaces item number `i` of the list `xs`
+  (counted from 1, as `item i of xs` reads it). `x` must have the type of
+  the list's items (E0250); a number outside the list stops the run, as
+  `item i of xs` does. Like `add`, it works only on a list made in this flow
+  with `set` (E0243), and changes `xs` only: another variable set to the
+  same list keeps the old item. When nothing else holds the list, the item
+  is written where it is, so a loop that fills a list by position costs no
+  copies (advanced):
+
+  ```prom
+  set counts to 0, 0, 0
+  for each n in numbers:
+      set i to n mod 3 + 1
+      set item i of counts to item i of counts + 1
+  ```
 - A record can be added as a block (advanced), like `finish with reply:` (§4.5). `add to list:` takes the record type from the list; `add token to list:` names it:
 
   ```prom
@@ -698,8 +713,9 @@ repeat while col is at most length of line:
 ### 5.12. Tables (advanced)
 
 A table looks a value up by a name: the price of a product, the type of a
-variable, the number of times a word was seen. Its keys are always text;
-its values all have one type, given when it is made.
+variable, the number of times a word was seen. Its keys are text, or
+integers for a table made `by integer` (below); its values all have one
+type, given when it is made.
 
 ```prom
 set prices to table of number          # a new, empty table
@@ -731,8 +747,8 @@ set n to count of prices               # how many keys
   out, write `remove "k" from t`, which does nothing when the key is not
   there. Both lines work only on a table made in this flow with `set`, like
   `add` on a list (E0243: copy an input first, `set mine to given`). On
-  anything that is not a table they are an error (E0256): the items of a
-  list cannot be changed by position.
+  anything that is not a table they are an error (E0256): an item of a
+  list is changed with `set item i of xs to x` (§5.2).
 - **Questions.** `t has k` is a yes/no condition: whether `t` has the key
   `k`. It is a comparison like `is`: `if t has "a" and not (t has "b"):`.
   `has` needs a table (E0256); to look for a value in a list, use
@@ -752,6 +768,33 @@ set n to count of prices               # how many keys
   and in `run ... with`, a record written out stands for a table where the
   input is a table: `prices: { apple: 2, pear: 3 }`, or the block form, whose
   keys are names.
+- **Keyed by integers.** `table of X by integer` is a table whose keys are
+  integers: the line a name was declared on, the number of a type, an id.
+  It is written wherever a type or a new table is, and works as above with
+  integers where the keys were text:
+
+  ```prom
+  set names to table of text by integer
+  set names[42] to "answer"
+  set names[-1] to "none"
+  if names has 42:                       # yes
+      set name to names[42] otherwise ""
+  for each id in keys of names:          # -1, 42: a list of integer, rising
+      ...
+  remove 42 from names
+  ```
+
+  A key of the other kind is an error (E0250: `names["42"]`). Looking an
+  integer up builds no text, so such a table is the fast way to number
+  things. `by integer` belongs to the nearest `table of` before it:
+  `list of table of text by integer` is a list of tables keyed by integers,
+  `table of table of text by integer` a table keyed by text of such tables.
+  Anything else after `by` is an error (E0100). The two kinds of table are
+  different types: one is never given where the other is expected (E0250).
+  In JSON the keys are the integers' decimal text (`{"-1": "none", "42":
+  "answer"}`), and an input takes only keys written that way (`"042"` and
+  `"4.0"` stop the run). A record written out in a test cannot stand for
+  such a table, as its keys are names.
 - **Not an answer.** An `ask` cannot have a table as its answer, nor a list
   or record that holds one (E0257). The AI's answers are checked with
   structured outputs (§6.1), which need every key of an object written out in

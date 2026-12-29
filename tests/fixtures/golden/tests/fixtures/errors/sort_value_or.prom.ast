@@ -442,7 +442,8 @@
               "end_line": 16,
               "end_col": 29,
               "name": "number"
-            }
+            },
+            "by_integer": false
           }
         },
         {

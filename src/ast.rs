@@ -136,8 +136,9 @@ pub enum TypeRef {
     /// `one of a, b, c` (only after `answer is`). A quoted label
     /// (`"needs reply"`) is kept verbatim as the name.
     OneOf(Vec<Ident>, Span),
-    /// `table of X`: a lookup table from text keys to values of type X.
-    Table(Box<TypeRef>, Span),
+    /// `table of X`: a lookup table from text keys to values of type X;
+    /// `table of X by integer`, from integers.
+    Table(Box<TypeRef>, Keys, Span),
     /// `outcome of X` (spec/system.md §6.2): `done` with a value of type X,
     /// or `failed` with a `system problem`.
     Outcome(Box<TypeRef>, Span),
@@ -150,10 +151,18 @@ impl TypeRef {
             TypeRef::YesNo(s)
             | TypeRef::List(_, s)
             | TypeRef::OneOf(_, s)
-            | TypeRef::Table(_, s)
+            | TypeRef::Table(_, _, s)
             | TypeRef::Outcome(_, s) => *s,
         }
     }
+}
+
+/// What a table is keyed by (spec/core.md §5.12): text (`table of X`) or
+/// integers (`table of X by integer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Keys {
+    Text,
+    Integer,
 }
 
 /// `flow handle ticket and order, gives reply:`
@@ -389,8 +398,9 @@ pub enum ExprKind {
         negated: bool,
     },
     List(Vec<Expr>),
-    /// `table of number`: a new, empty table (advanced).
-    NewTable(TypeRef),
+    /// `table of number`: a new, empty table (advanced); `table of number
+    /// by integer`, keyed by integers.
+    NewTable(TypeRef, Keys),
     /// `prices has "apple"`: whether a table has a key (advanced).
     Has(Box<Expr>, Box<Expr>),
     /// `w with ends: yes, depth: d + 1`: a copy of a record with some
@@ -481,7 +491,7 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Bool(_)
             | ExprKind::Missing
-            | ExprKind::NewTable(_) => {}
+            | ExprKind::NewTable(..) => {}
         }
     }
 }

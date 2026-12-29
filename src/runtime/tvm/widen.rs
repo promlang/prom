@@ -27,8 +27,10 @@ fn fits(l: &Layouts, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> 
         (_, Kind::Optional { inner, .. }) => fits(l, a, *inner, seen),
         // A list of `nothing` (`[]` written in a record) is empty.
         (Kind::List { item: x }, Kind::List { .. }) if matches!(l.get(*x).kind, Kind::Unit) => true,
-        (Kind::List { item: x }, Kind::List { item: y })
-        | (Kind::Table { item: x }, Kind::Table { item: y }) => fits(l, *x, *y, seen),
+        (Kind::List { item: x }, Kind::List { item: y }) => fits(l, *x, *y, seen),
+        (Kind::Table { item: x, keys: kx }, Kind::Table { item: y, keys: ky }) => {
+            kx == ky && fits(l, *x, *y, seen)
+        }
         (Kind::Choice { options: x }, Kind::Choice { options: y }) => x == y,
         (Kind::Record { body: x, .. }, Kind::Record { body: y, .. }) => {
             y.fields.iter().all(|f| match x.field(f.name.as_str()) {
@@ -115,17 +117,21 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                 };
                 wr_ptr(dst, to);
             }
-            (Kind::Table { item: x }, Kind::Table { item: y }) => {
+            (Kind::Table { item: x, .. }, Kind::Table { item: y, .. }) => {
                 let from = block_of(src);
                 let to = Layouts::table_new();
                 wr_ptr(dst, to);
                 let mut room = vec![0u64; l.get(*y).size.div_ceil(8).max(1)];
-                for key in Layouts::table_key_texts(from) {
-                    let item = l
-                        .table_item(*x, from, key.as_str())
-                        .expect("a key of the table");
+                let mut copy = |key: TKey| {
+                    let item = l.table_item(*x, from, key).expect("a key of the table");
                     widen_copy(l, *x, *y, item, room.as_mut_ptr() as *mut u8);
-                    l.table_set(*y, to, &key, room.as_ptr() as *const u8);
+                    l.table_set(*y, to, key, room.as_ptr() as *const u8);
+                };
+                for key in Layouts::table_key_texts(from) {
+                    copy(TKey::Text(&key));
+                }
+                for key in Layouts::table_key_ints(from) {
+                    copy(TKey::Int(key));
                 }
             }
             (Kind::Choice { .. }, Kind::Choice { .. }) => l.copy(b, src, dst),

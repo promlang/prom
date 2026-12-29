@@ -42,7 +42,8 @@ pub enum TypeName {
     List(Box<TypeName>),
     /// The answers, a quoted label kept verbatim.
     OneOf(Vec<String>),
-    Table(Box<TypeName>),
+    /// `table of X`, `table of X by integer`.
+    Table(Box<TypeName>, crate::ast::Keys),
     /// `outcome of X` (spec/system.md §6.2).
     Outcome(Box<TypeName>),
 }

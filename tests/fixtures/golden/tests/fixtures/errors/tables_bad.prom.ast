@@ -56,7 +56,8 @@
               "end_line": 4,
               "end_col": 56,
               "name": "text"
-            }
+            },
+            "by_integer": false
           }
         }
       ],
@@ -219,7 +220,8 @@
               "end_line": 11,
               "end_col": 27,
               "name": "text"
-            }
+            },
+            "by_integer": false
           }
         },
         {

@@ -2465,19 +2465,39 @@ pub(super) fn decode(
                         None => slow(&mut ops, &mut unwind),
                     }
                 }
-                Inst::TableGet { dst, table, key } => push(
-                    &mut ops,
-                    &mut unwind,
-                    Op::TableGet {
-                        dst: at(dst),
-                        table: at(table),
-                        key: at(key),
-                        tty: ty(table),
-                        dty: ty(dst),
-                    },
-                ),
-                Inst::TableHas { dst, table, key } => {
-                    let Kind::Table { item } = l.get(ty(table)).kind else {
+                // A table keyed by integers takes the instruction's own
+                // way (`TableGet`, `TableHas` here read a text key).
+                Inst::TableGet { dst, table, key }
+                    if matches!(
+                        l.get(ty(table)).kind,
+                        Kind::Table {
+                            keys: Keys::Text,
+                            ..
+                        }
+                    ) =>
+                {
+                    push(
+                        &mut ops,
+                        &mut unwind,
+                        Op::TableGet {
+                            dst: at(dst),
+                            table: at(table),
+                            key: at(key),
+                            tty: ty(table),
+                            dty: ty(dst),
+                        },
+                    )
+                }
+                Inst::TableHas { dst, table, key }
+                    if matches!(
+                        l.get(ty(table)).kind,
+                        Kind::Table {
+                            keys: Keys::Text,
+                            ..
+                        }
+                    ) =>
+                {
+                    let Kind::Table { item, .. } = l.get(ty(table)).kind else {
                         unreachable!("a table")
                     };
                     push(

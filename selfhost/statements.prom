@@ -718,15 +718,17 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
     when s is set_entry:
         set now to run changed_table with scene: scene, w: now, table: s.table, line: line of s, col: col of s, what: "set ...[...] to"
         if ty of now is not "":
-            set inner to ty of now
-            set now to run values.check_expr with scene: scene, w: now, value: key of s, expected: "text"
+            set inner to run values.inner_of with ty: ty of now
+            set key_type to run values.table_key with ty: ty of now
+            set now to run values.check_expr with scene: scene, w: now, value: key of s, expected: key_type
             finish with run values.check_expr with scene: scene, w: now, value: value of s, expected: inner
         set now to run values.type_of with scene: scene, w: now, value: key of s
         finish with run values.type_of with scene: scene, w: now, value: value of s
     when s is remove:
         set now to run changed_table with scene: scene, w: now, table: s.table, line: line of s, col: col of s, what: "remove ... from"
         if ty of now is not "":
-            finish with run values.check_expr with scene: scene, w: now, value: key of s, expected: "text"
+            set key_type to run values.table_key with ty: ty of now
+            finish with run values.check_expr with scene: scene, w: now, value: key of s, expected: key_type
         finish with run values.type_of with scene: scene, w: now, value: key of s
     when s is "if":
         set now to run values.check_cond with scene: scene, w: now, value: condition of s
@@ -820,7 +822,7 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set item to "integer"
         else if it is not "unknown":
             set notes to an empty list
-            if it starts with "table of ":
+            if it starts with "table of " or it starts with "table by integer of ":
                 set arg_text to run values.arg_text with value: s.in
                 add "go through its keys: `for each key in keys(" + arg_text + ")`" to notes
             set span to run values.span_of with scene: scene, value: s.in
@@ -1078,26 +1080,26 @@ flow check_set scene as checker.scene and w as walk and s as statement, gives wa
         finish with w
 
 # The table a `set t[k] to` or `remove k from t` line changes (`what`
-# says which): the type of its values, in the walk's `ty`, or empty after
-# reporting why it cannot be changed (E0256, E0243) and when its type is not
-# known.
+# says which): its type, in the walk's `ty`, or empty after reporting why
+# it cannot be changed (E0256, E0243) and when its type is not known.
 flow changed_table scene as checker.scene and w as walk and table as text and line as integer and col as integer and what as text, gives walk:
     set v to run lookup with w: w, name: table
+    set key_type to run values.table_key with ty: ty of v
     # Where the table is named is worked out only for a problem: the word
     # after `set` (`set prices[...]`), or the last of a `remove` line.
-    if (kind of v is "set" and ty of v starts with "table of ") or (kind of v is "set" and ty of v is "unknown"):
-        if ty of v starts with "table of ":
-            finish with w with ty: characters 10 to (length of ty of v) of ty of v
+    if (kind of v is "set" and key_type is not "") or (kind of v is "set" and ty of v is "unknown"):
+        if key_type is not "":
+            finish with w with ty: ty of v
         finish with w with ty: ""
     set at to { line: 0, col: 0, end_line: 0, end_col: 0 }
     if what is "set ...[...] to":
         set at to run places.word_span with book: book of scene, line: line, col: col, steps: 1
     else:
         set at to run places.last_word_span with book: book of scene, line: line, col: col
-    if kind of v is not "" and not ty of v starts with "table of " and ty of v is not "unknown":
+    if kind of v is not "" and key_type is "" and ty of v is not "unknown":
         set notes to an empty list
-        if ty of v starts with "list of ":
-            add "the items of a list cannot be changed by position; build a new list with `add`, or keep the values in a `table of ...`" to notes
+        if ty of v starts with "list of " and what is "set ...[...] to":
+            add "an item of a list is changed with `set item i of " + table + " to x`" to notes
         set shown to run values.shown with ty: ty of v
         set now to run values.err with scene: scene, w: w, code: "E0256", at: at, message: "`" + what + "` needs a table, but `" + table + "` is " + shown, notes: notes
         finish with now with ty: ""
@@ -1107,8 +1109,8 @@ flow changed_table scene as checker.scene and w as walk and table as text and li
     if kind of v is not "set":
         set now to run values.err with scene: scene, w: w, code: "E0243", at: at, message: "`" + table + "` cannot be changed", notes: ["copy it first: `set my_table to " + table + "`"]
         finish with now with ty: ""
-    if ty of v starts with "table of ":
-        finish with w with ty: characters 10 to (length of ty of v) of ty of v
+    if key_type is not "":
+        finish with w with ty: ty of v
     finish with w with ty: ""
 
 # `ask name about ..., answer is type, using model, with ...:`

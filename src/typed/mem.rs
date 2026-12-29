@@ -70,19 +70,107 @@ struct TableData {
 /// [`SMALL_TABLE`] keys keeps them in a list, looked through in order: for
 /// so few short keys, comparing them is quicker than hashing one with
 /// SipHash (and no list is long enough for keys made to collide to cost
-/// anything). A larger table hashes its keys ([`TableHasher`]). Nothing
-/// depends on the order of either (the ways through a table's entries sort
-/// them, spec/typed.md §6.13).
+/// anything). A larger table hashes its keys ([`TableHasher`]). A table
+/// keyed by integers (`table of X by integer`) hashes them with
+/// [`IntHasher`], from its first key on: an empty table is `Small` until
+/// a key says which it is. Nothing depends on the order of any (the ways
+/// through a table's entries sort them, spec/typed.md §6.13).
 #[derive(Clone)]
 enum TableIndex {
     Small(Vec<(Text, u32)>),
     Hashed(HashMap<Text, u32, TableHasher>),
+    Ints(HashMap<i64, u32, IntHasher>),
 }
 
-/// The keys of a [`TableIndex`] and the places of their items.
+/// A key of a table: a text, or an integer for a table keyed by integers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TKey<'a> {
+    Text(&'a Text),
+    Int(i64),
+}
+
+impl TKey<'_> {
+    /// The key as a message shows it: a text in quotes, an integer as it
+    /// is written.
+    pub(crate) fn shown(self) -> String {
+        match self {
+            TKey::Text(t) => format!("\"{}\"", t.as_str()),
+            TKey::Int(n) => n.to_string(),
+        }
+    }
+}
+
+/// The hasher of tables keyed by integers: a multiply folded to 64 bits
+/// (the high and low halves of a 128-bit product xored), keyed with a
+/// secret drawn at random for each table (from the bits of std's
+/// `RandomState`, which the system gives), so that keys made to fall in
+/// one bucket cannot be chosen without knowing it. Much quicker than
+/// SipHash on one word.
+#[derive(Clone)]
+pub(crate) struct IntHasher {
+    seed: u64,
+}
+
+impl Default for IntHasher {
+    fn default() -> IntHasher {
+        use std::cell::Cell;
+        use std::hash::BuildHasher;
+        thread_local! {
+            static NEXT: Cell<u64> = Cell::new(std::hash::RandomState::new().hash_one(0x5eed_u64) | 1);
+        }
+        let seed = NEXT.with(|n| {
+            let s = n.get();
+            n.set(s.wrapping_add(0x9e37_79b9_7f4a_7c15));
+            s
+        });
+        IntHasher { seed }
+    }
+}
+
+impl std::hash::BuildHasher for IntHasher {
+    type Hasher = IntHash;
+
+    #[inline]
+    fn build_hasher(&self) -> IntHash {
+        IntHash {
+            seed: self.seed,
+            h: 0,
+        }
+    }
+}
+
+/// What [`IntHasher`] builds: it hashes one integer.
+pub(crate) struct IntHash {
+    seed: u64,
+    h: u64,
+}
+
+impl std::hash::Hasher for IntHash {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.h
+    }
+
+    #[inline]
+    fn write_i64(&mut self, k: i64) {
+        let p = u128::from((k as u64) ^ self.seed) * 0x2d35_8dcc_aa6c_78a5_u128;
+        self.h = (p as u64) ^ ((p >> 64) as u64);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // Only integers are hashed with it; anything else, slowly.
+        for &b in bytes {
+            self.write_i64(i64::from(b) ^ (self.h as i64));
+        }
+    }
+}
+
+/// The keys of a [`TableIndex`] keyed by text and the places of their
+/// items.
 enum TableIter<'a> {
     Small(std::slice::Iter<'a, (Text, u32)>),
     Hashed(std::collections::hash_map::Iter<'a, Text, u32>),
+    Ints,
 }
 
 impl<'a> Iterator for TableIter<'a> {
@@ -93,6 +181,7 @@ impl<'a> Iterator for TableIter<'a> {
         match self {
             TableIter::Small(it) => it.next().map(|(k, i)| (k, *i)),
             TableIter::Hashed(it) => it.next().map(|(k, i)| (k, *i)),
+            TableIter::Ints => None,
         }
     }
 }
@@ -113,26 +202,37 @@ impl TableIndex {
         }
     }
 
+    fn with_capacity_ints(n: usize) -> TableIndex {
+        TableIndex::Ints(HashMap::with_capacity_and_hasher(n, IntHasher::default()))
+    }
+
     fn len(&self) -> usize {
         match self {
             TableIndex::Small(v) => v.len(),
             TableIndex::Hashed(m) => m.len(),
+            TableIndex::Ints(m) => m.len(),
         }
     }
 
     #[inline]
-    fn get(&self, key: &str) -> Option<u32> {
-        match self {
-            TableIndex::Small(v) => v.iter().find(|(k, _)| k.is(key)).map(|&(_, i)| i),
-            TableIndex::Hashed(m) => m.get(key).copied(),
+    fn get(&self, key: TKey) -> Option<u32> {
+        match (self, key) {
+            (TableIndex::Small(v), TKey::Text(key)) => {
+                v.iter().find(|(k, _)| k.is(key.as_str())).map(|&(_, i)| i)
+            }
+            (TableIndex::Hashed(m), TKey::Text(key)) => m.get(key.as_str()).copied(),
+            (TableIndex::Ints(m), TKey::Int(key)) => m.get(&key).copied(),
+            // An empty table, or (never, the TIR being typed) a key of the
+            // other kind.
+            _ => None,
         }
     }
 
     /// The place of `key`, and whether it was there; a new key gets
     /// `next`.
-    fn find_or_insert(&mut self, key: &Text, next: u32) -> (u32, bool) {
-        match self {
-            TableIndex::Small(v) => {
+    fn find_or_insert(&mut self, key: TKey, next: u32) -> (u32, bool) {
+        match (&mut *self, key) {
+            (TableIndex::Small(v), TKey::Text(key)) => {
                 if let Some(&(_, i)) = v.iter().find(|(k, _)| k.same(key)) {
                     return (i, true);
                 }
@@ -147,10 +247,21 @@ impl TableIndex {
                 *self = TableIndex::Hashed(m);
                 (next, false)
             }
-            TableIndex::Hashed(m) => match m.entry(key.clone().compact()) {
+            (TableIndex::Hashed(m), TKey::Text(key)) => match m.entry(key.clone().compact()) {
                 std::collections::hash_map::Entry::Occupied(e) => (*e.get(), true),
                 std::collections::hash_map::Entry::Vacant(e) => (*e.insert(next), false),
             },
+            (TableIndex::Ints(m), TKey::Int(key)) => match m.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => (*e.get(), true),
+                std::collections::hash_map::Entry::Vacant(e) => (*e.insert(next), false),
+            },
+            (TableIndex::Small(v), TKey::Int(key)) if v.is_empty() => {
+                let mut m = HashMap::with_capacity_and_hasher(4, IntHasher::default());
+                m.insert(key, next);
+                *self = TableIndex::Ints(m);
+                (next, false)
+            }
+            _ => unreachable!("a key of the kind of the table's"),
         }
     }
 
@@ -168,36 +279,74 @@ impl TableIndex {
             TableIndex::Hashed(m) => {
                 m.insert(key, i);
             }
+            TableIndex::Ints(_) => unreachable!("a text key in a table keyed by integers"),
         }
     }
 
-    fn remove(&mut self, key: &str) {
-        match self {
-            TableIndex::Small(v) => {
-                if let Some(at) = v.iter().position(|(k, _)| k.is(key)) {
+    fn remove(&mut self, key: TKey) {
+        match (self, key) {
+            (TableIndex::Small(v), TKey::Text(key)) => {
+                if let Some(at) = v.iter().position(|(k, _)| k.is(key.as_str())) {
                     v.swap_remove(at);
                 }
             }
-            TableIndex::Hashed(m) => {
-                m.remove(key);
+            (TableIndex::Hashed(m), TKey::Text(key)) => {
+                m.remove(key.as_str());
             }
+            (TableIndex::Ints(m), TKey::Int(key)) => {
+                m.remove(&key);
+            }
+            _ => {}
         }
     }
 
-    /// Each key and the place of its item, in no order.
+    /// Each text key and the place of its item, in no order (none for a
+    /// table keyed by integers).
     fn iter(&self) -> TableIter<'_> {
         match self {
             TableIndex::Small(v) => TableIter::Small(v.iter()),
             TableIndex::Hashed(m) => TableIter::Hashed(m.iter()),
+            TableIndex::Ints(_) => TableIter::Ints,
         }
+    }
+
+    /// Each integer key and the place of its item, in no order (none for a
+    /// table keyed by text).
+    fn int_iter(&self) -> impl Iterator<Item = (i64, u32)> + '_ {
+        let m = match self {
+            TableIndex::Ints(m) => Some(m),
+            _ => None,
+        };
+        m.into_iter().flat_map(|m| m.iter().map(|(&k, &i)| (k, i)))
     }
 
     fn keys(&self) -> impl Iterator<Item = &Text> + '_ {
         self.iter().map(|(k, _)| k)
     }
 
-    fn values(&self) -> impl Iterator<Item = u32> + '_ {
-        self.iter().map(|(_, i)| i)
+    fn values(&self) -> TableValues<'_> {
+        match self {
+            TableIndex::Ints(m) => TableValues::Ints(m.values()),
+            _ => TableValues::Text(self.iter()),
+        }
+    }
+}
+
+/// The places of the items of a [`TableIndex`], in no order.
+enum TableValues<'a> {
+    Text(TableIter<'a>),
+    Ints(std::collections::hash_map::Values<'a, i64, u32>),
+}
+
+impl Iterator for TableValues<'_> {
+    type Item = u32;
+
+    #[inline]
+    fn next(&mut self) -> Option<u32> {
+        match self {
+            TableValues::Text(it) => it.next().map(|(_, i)| i),
+            TableValues::Ints(it) => it.next().copied(),
+        }
     }
 }
 
@@ -2267,7 +2416,7 @@ impl Layouts {
                     self.drop_items(here, &il.pointers, b.add(LIST_ITEMS), len, il.size);
                     free_block_in(here, b, LIST_ITEMS + cap * il.size);
                 }
-                Kind::Table { item } => {
+                Kind::Table { item, .. } => {
                     let mut table = unboxed::<TableData>(b);
                     let il = self.get(*item);
                     let items = table.data.items.as_mut_ptr() as *mut u8;
@@ -2371,7 +2520,7 @@ impl Layouts {
                         self.share_ptrs(&il.pointers, b.add(LIST_ITEMS + i * il.size));
                     }
                 }
-                Kind::Table { item } => {
+                Kind::Table { item, .. } => {
                     let table = &(*(b as *const Boxed<TableData>)).data;
                     for k in table.index.keys() {
                         k.share();
@@ -2784,25 +2933,43 @@ impl Layouts {
                             .collect(),
                     )
                 }
-                Kind::Table { item } => {
+                Kind::Table { item, keys } => {
                     let table = &*(rd_ptr(p) as *const Boxed<TableData>);
                     let size = self.get(*item).size;
                     let items = table.data.items.as_ptr() as *const u8;
-                    let entries: Entries = table
-                        .data
-                        .index
-                        .iter()
-                        .map(|(k, i)| {
-                            (
-                                k.clone(),
-                                self.to_dyn_in(
-                                    *item,
-                                    items.add(i as usize * size),
-                                    cx.as_deref_mut(),
-                                ),
-                            )
-                        })
-                        .collect();
+                    let entries: Entries = match keys {
+                        crate::types::Keys::Text => table
+                            .data
+                            .index
+                            .iter()
+                            .map(|(k, i)| {
+                                (
+                                    k.clone(),
+                                    self.to_dyn_in(
+                                        *item,
+                                        items.add(i as usize * size),
+                                        cx.as_deref_mut(),
+                                    ),
+                                )
+                            })
+                            .collect(),
+                        crate::types::Keys::Integer => table
+                            .data
+                            .index
+                            .int_iter()
+                            .map(|(k, i)| {
+                                (
+                                    Entries::int_key(k),
+                                    self.to_dyn_in(
+                                        *item,
+                                        items.add(i as usize * size),
+                                        cx.as_deref_mut(),
+                                    ),
+                                )
+                            })
+                            .collect::<Entries>()
+                            .keyed(true),
+                    };
                     Value::table_of(entries)
                 }
                 Kind::Optional { inner, niche } => {
@@ -3217,20 +3384,34 @@ impl Layouts {
                         self.adopt_in(*item, x, b.add(LIST_ITEMS + i * size), cx.as_deref_mut())?;
                     }
                 }
-                (Kind::Table { item }, Value::Table(entries)) => {
+                (Kind::Table { item, keys }, Value::Table(entries)) => {
                     let size = self.get(*item).size;
                     let words = (entries.len() * size).div_ceil(8);
+                    let ints = *keys == crate::types::Keys::Integer;
                     let table = boxed(Box::new(Boxed {
                         count: AtomicIsize::new(1),
                         data: TableData {
-                            index: TableIndex::with_capacity(entries.len()),
+                            index: match ints {
+                                true => TableIndex::with_capacity_ints(entries.len()),
+                                false => TableIndex::with_capacity(entries.len()),
+                            },
                             items: vec![0u64; words],
                         },
                     }));
                     wr_ptr(dst, table as *mut u8);
                     let items = (*table).data.items.as_mut_ptr() as *mut u8;
                     for (i, (k, x)) in entries.iter().enumerate() {
-                        (*table).data.index.insert_new(k.clone(), i as u32);
+                        match ints {
+                            true => {
+                                // Keys read from JSON were checked to be
+                                // integers ([`Schema::conform`]).
+                                let Some(n) = Entries::parse_int_key(k.as_str()) else {
+                                    return Err(format!("the key `{k}` is not an integer"));
+                                };
+                                (*table).data.index.find_or_insert(TKey::Int(n), i as u32);
+                            }
+                            false => (*table).data.index.insert_new(k.clone(), i as u32),
+                        }
                         self.adopt_in(*item, x, items.add(i * size), cx.as_deref_mut())?;
                     }
                 }
@@ -3603,21 +3784,27 @@ impl Layouts {
                             self.compare(*item, x.add(at), y.add(at), strict)
                         })
                 }
-                Kind::Table { item } => {
+                Kind::Table { item, .. } => {
                     let x = &(*(rd_ptr(a) as *const Boxed<TableData>)).data;
                     let y = &(*(rd_ptr(b) as *const Boxed<TableData>)).data;
                     let size = self.get(*item).size;
                     let (xi, yi) = (x.items.as_ptr() as *const u8, y.items.as_ptr() as *const u8);
+                    let same = |i: u32, j: Option<u32>| match j {
+                        Some(j) => self.compare(
+                            *item,
+                            xi.add(i as usize * size),
+                            yi.add(j as usize * size),
+                            strict,
+                        ),
+                        None => false,
+                    };
                     x.index.len() == y.index.len()
-                        && x.index.iter().all(|(k, i)| match y.index.get(k.as_str()) {
-                            Some(j) => self.compare(
-                                *item,
-                                xi.add(i as usize * size),
-                                yi.add(j as usize * size),
-                                strict,
-                            ),
-                            None => false,
-                        })
+                        && x.index
+                            .iter()
+                            .all(|(k, i)| same(i, y.index.get(TKey::Text(k))))
+                        && x.index
+                            .int_iter()
+                            .all(|(k, i)| same(i, y.index.get(TKey::Int(k))))
                 }
                 Kind::Optional { inner, niche } => {
                     let (ma, mb) = (self.is_missing(t, a), self.is_missing(t, b));

@@ -51,7 +51,7 @@ impl<'p> Runtime<'p, '_> {
             DynOp::Index => {
                 let v = match lent(0) {
                     Value::Table(t) => {
-                        let key = text_ref("table[...]", lent(1))?;
+                        let key = table_key_ref("table[...]", t, lent(1))?;
                         t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
                     }
                     base => item(base, lent(1))?,
@@ -59,9 +59,8 @@ impl<'p> Runtime<'p, '_> {
                 put(v);
             }
             DynOp::Has => {
-                let key = text_ref("has", lent(1))?;
                 let v = match lent(0) {
-                    Value::Table(t) => t.contains_key(key.as_str()),
+                    Value::Table(t) => t.contains_key(table_key_ref("has", t, lent(1))?.as_str()),
                     other => {
                         return Err(Halt::Error(says::works_on("has", "a table", other.kind())));
                     }
@@ -179,12 +178,16 @@ impl<'p> Runtime<'p, '_> {
                 let table = unsafe { std::ptr::read(out) };
                 let v = take(1);
                 let name = text(k);
-                let key = text_ref("set ...[...] to", lent(0))?.clone();
-                if matches!(v, Value::Missing) {
-                    return Err(Halt::Error(says::missing_in_table(name, &key)));
-                }
                 match table {
                     Value::Table(mut t) => {
+                        let key = table_key_ref("set ...[...] to", &t, lent(0))?;
+                        if matches!(v, Value::Missing) {
+                            let shown = match t.is_ints() {
+                                true => key.as_str().to_string(),
+                                false => format!("\"{}\"", key.as_str()),
+                            };
+                            return Err(Halt::Error(says::missing_in_table(name, &shown)));
+                        }
                         Arc::make_mut(&mut t).insert(key.compact(), v);
                         put(Value::Table(t));
                     }
@@ -221,9 +224,9 @@ impl<'p> Runtime<'p, '_> {
             DynOp::Remove(k) => {
                 // SAFETY: `dst` is given to `remove`: taken here.
                 let table = unsafe { std::ptr::read(out) };
-                let key = text_ref("remove ... from", lent(0))?.clone();
                 match table {
                     Value::Table(mut t) => {
+                        let key = table_key_ref("remove ... from", &t, lent(0))?;
                         if t.contains_key(key.as_str()) {
                             Arc::make_mut(&mut t).remove(key.as_str());
                         }
@@ -254,7 +257,30 @@ impl<'p> Runtime<'p, '_> {
                     other.kind(),
                 ))),
             },
+            // `set item i of xs to v` on a `dyn` list: a copy with item
+            // `i` replaced, which the statement sets `xs` to.
+            ("set item", [i, list, v]) => {
+                let Value::List(items) = list else {
+                    return Err(Halt::Error(says::works_on(
+                        "set item i of",
+                        "a list",
+                        list.kind(),
+                    )));
+                };
+                let i = crate::runtime::int_ref("set item i of", i)?;
+                if i < 1 || i as u64 > items.len() as u64 {
+                    return Err(Halt::Error(says::no_item(i, items.len())));
+                }
+                let mut items = items.clone();
+                Arc::make_mut(&mut items)[(i - 1) as usize] = (*v).clone();
+                Ok(Value::List(items))
+            }
             ("keys", [x]) => match x {
+                Value::Table(t) if t.is_ints() => Ok(Value::list(
+                    t.keys()
+                        .map(|k| Value::Int(crate::value::Entries::key_int(k)))
+                        .collect(),
+                )),
                 Value::Table(t) => Ok(Value::list(
                     t.keys().map(|k| Value::Text(k.clone())).collect(),
                 )),

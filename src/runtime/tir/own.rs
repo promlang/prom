@@ -482,10 +482,11 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
             fx.def = Some((dst, Def::Made));
         }
         // `add b to buf`, `set <kind> at i of buf to n` (spec/typed.md
-        // §6.77): `buf` given, as `add` gives its list, so that the bytes
-        // are changed in place when held once.
+        // §6.77), `set item i of xs to v` (§6.85): `buf` or `xs` given, as
+        // `add` gives its list, so that it is changed in place when held
+        // once.
         Inst::Kernel {
-            f: KFn::BytesConcat | KFn::SetIntAt(_),
+            f: KFn::BytesConcat | KFn::SetIntAt(_) | KFn::SetItem,
             dst,
             args,
         } => {

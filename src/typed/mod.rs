@@ -28,6 +28,7 @@ pub use layout::{Kind, Layout, Layouts, Niche, Ptr};
 #[cfg(prom_native)]
 pub(crate) use mem::Arena;
 pub(crate) use mem::Made;
+pub(crate) use mem::TKey;
 pub(crate) use mem::image;
 pub(crate) use mem::is_closed_error;
 pub use mem::track;
@@ -195,7 +196,7 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
         Type::YesNo => Schema::Bool,
         Type::Text => Schema::Text,
         Type::List(i) => Schema::List(Box::new(schema_of(rt, p, types, *i)?)),
-        Type::Table(i) => Schema::Table(Box::new(schema_of(rt, p, types, *i)?)),
+        Type::Table(i, keys) => Schema::Table(Box::new(schema_of(rt, p, types, *i)?), *keys),
         Type::Record { module, decl } => {
             let Decl::Record(r) = &p.modules[*module].decls().decls[*decl] else {
                 return None;

@@ -1,0 +1,18 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 5,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 3,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 35,
+      "name": "holder",
+      "fields": []
+    }
+  ]
+}
