@@ -15925,6 +15925,128 @@ front end's larger checker and parser. These were measured on main
 3f2cdc6; on b21e004 (with PROM-176's `lower.prom`) the seed is
 4 377 740 → 4 409 576 bytes (+0.7%).
 
+### 6.89. Lowering in prom: every flow (PROM-179)
+
+Step 7c of PROM-156. §6.87 left five things to the Rust lowering; with
+`PROM_LOWER=prom` or `compare`, `selfhost/lower.prom` now lowers them
+too, so no flow is left to Rust. The default (`PROM_LOWER` unset or
+`rust`) is unchanged: it runs none of `lower.prom`.
+
+**What lower.prom lowers now.**
+
+- *A record written out* (`L::record`): of a record type, a structural
+  record, an outcome, a system problem, a folder entry or a file's
+  details, its fields in the layout's order, the ones left out `missing`
+  (`Record`); of a choice with fields, the option's number and its
+  fields; of no known type, a `dyn` record (`Dyn` with op 11, its list of
+  field names kept as texts) with its option, when it names one.
+  `outcome.done { ... }` and `outcome.failed { ... }` are options of the
+  built-in outcome where the project declares no `outcome`.
+- *`with`* (`L::update`): each field set in the layout's place (`With`,
+  once when the record is held once), or a `dyn` update (`Dyn` op 13)
+  when the record or the type it is made into is not known.
+- *`when`* and *`ask`*: the switch on a choice's option or on an answer's
+  text (`Switch` and the blocks of each `when`), `otherwise`, the
+  question with its name, prompt, type of answer, model, documents, the
+  values it is asked about, whether a `when` with `otherwise` follows it,
+  and the check of the answer that follows (`Ask`, kept in the TIR's
+  `asks`). Where a question's answer is shaped and its documents' files
+  are made from the project when the TIR is read, as for a kept program
+  (`keep::asks_of_project`).
+- *`together`*: each branch's `run` in a block of its own (`Together`,
+  the pairs of register and block, the branches' reads left for Rust).
+- *A field read where a value is not one*: an option of a choice with
+  fields written without fields (`node.done`) is that option, its fields
+  unset, when all of them are optional; else a `dyn` record `{ kind }`,
+  as in Rust (`L::not_a_value`). A field of a choice with fields that
+  every option keeps in the same place is read there; whether they do is
+  worked out from the layout's rule (a field every option has, of the
+  same type, optional in all of them or in none), which Rust now uses too.
+
+The numbering of values and statements (§6.87) skips what a statement
+lowered elsewhere has: `when`'s `otherwise`, the branch of a `together`,
+the `ask` read with the `when` after it. `PROM_TYPED_STATS` says:
+
+```
+typed: 1020 flows lowered in 2117 us: 1020 by lower.prom
+```
+
+**Compared.** The sweep of §6.82 (every `.prom` file and folder of the
+repository and of v0.9.0, v0.12.0 and v0.15.0: 1,338 targets, 3,804
+commands, of which 750 lowered a project) lowered 29,097 flows in prom
+and left none to Rust; with `PROM_LOWER=compare` the TIRs were the same
+byte for byte on both engines (`native`, `vm`), and with
+`PROM_LOWER=prom`, no command failed.
+
+**Made faster.**
+
+- *Flows lowered at the same time.* `tirs_of` cuts the flows into eight
+  parts of about as many values each and lowers them in a `together`
+  (`tirs_part`): each flow is lowered on its own and the parts are joined
+  in order, so the bytes do not depend on which part ends first.
+- *A program with `together` is still linked whole.* A flow with
+  `together` runs typed, its branches on threads (§4.5), but it is not
+  compiled to native code; the program linked into `prom` counted it as
+  not typed, so `prom` read the selfhost programs from their trees at
+  every start (some 20 ms). A program is linked whole when every flow
+  runs typed, with `together` or without.
+- *Bytes written in place.* `byte n` is made in the generated code (the
+  one byte kept in the value, the kernel only for a number outside 0 to
+  255), and `add b to buf` calls the kernel's function for it directly,
+  `buf` handed over so that it grows in place when nothing else holds it
+  (`K::BytesConcat`), not through the general call of a kernel.
+
+**Measured.** Release builds on macOS arm64 (base b21e004), `run
+lexer.prom` on a copy of the base's `selfhost/`, empty caches, runs
+alternated at random, load average 4 to 7 on 10 cores.
+
+- *End to end*, ms: medians of 25 runs each, two series (CPU time of
+  the process in brackets, first series):
+
+  | | `PROM_LOWER` unset | `rust` | `prom` |
+  |---|---|---|---|
+  | base | 254.1, 252.0 (562) | 253.2, 253.1 (556) | 281.9, 283.6 (587) |
+  | this change | 253.2, 251.9 (561) | 253.2, 251.0 (561) | 275.0, 274.1 (625) |
+
+  The default path and `rust` are unchanged (quartiles some 6 ms
+  apart); `prom` is 7 to 9 ms faster than it was, and still 22 ms (9%)
+  slower than `rust`.
+- *Inside the run* (`PROM_TYPED_STATS`, 7 runs each, medians): the check
+  takes 83.7 ms alone and 114.9 ms with `lower.prom`; after it, Rust
+  makes the program in 59.9 ms with `prom` against 66.0 with `rust`
+  (it reads `lower.prom`'s types in 5.4 ms against 10.7 for its own, and
+  the TIR in 1.9 ms against 4.8 for lowering it).
+- *Where the 31 ms go* (a profile at 8,000 samples a second): on the
+  check's thread, after the checker, 17.5 ms working out each flow's
+  types (`flow_of`, one flow after the other, as before), then 15 ms
+  for the TIR: some 12 ms while the eight parts run, the rest to start
+  and join them.
+
+**Sizes.**
+
+| | Main b8eb455 | This change | Change |
+|---|---|---|---|
+| `prom` | 14,569,856 B | 14,735,232 B | +1.1% |
+| Seed | 4,409,576 B | 4,561,338 B | +3.4% |
+
+The playground leaves `lower.prom` out (§6.69): measured on b21e004,
+2,542,514 → 2,542,547 B after `wasm-opt -Oz` (brotli 756,280 →
+755,815 B).
+
+`lower.prom` grew from about 6,700 to 7,700 lines.
+
+**What is left.** The aim, `prom` no slower than `rust`, is not
+reached yet: the work `lower.prom` does is on the check's thread, which every command
+waits for, while what it saves Rust (its own types and lowering, 11 ms)
+comes after. After the check, the same thread turns the values the
+check gave into Rust's (some 30 ms) and the trees into Rust's (some 55
+ms); working out the types and the TIR needs neither, so it can run on a
+thread of its own at the same time, off the path every command waits
+for. Then step 8 (`prom` the default, `rust` kept as a way back) and
+step 9 (the Rust lowering, `src/prom_types.rs` and the Rust trees
+removed). The lowering with every value `dyn` (§6.74) is still Rust's
+alone; step 9 needs it in prom too.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
