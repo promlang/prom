@@ -73,13 +73,14 @@ struct TableData {
 /// anything). A larger table hashes its keys ([`TableHasher`]). A table
 /// keyed by integers (`table of X by integer`) hashes them with
 /// [`IntHasher`], from its first key on: an empty table is `Small` until
-/// a key says which it is. Nothing depends on the order of any (the ways
-/// through a table's entries sort them, spec/typed.md §6.13).
+/// a key says which it is. The maps are boxed, so that the index is three
+/// words and a table's block stays small. Nothing depends on the order of
+/// any (the ways through a table's entries sort them, spec/typed.md §6.13).
 #[derive(Clone)]
 enum TableIndex {
     Small(Vec<(Text, u32)>),
-    Hashed(HashMap<Text, u32, TableHasher>),
-    Ints(HashMap<i64, u32, IntHasher>),
+    Hashed(Box<HashMap<Text, u32, TableHasher>>),
+    Ints(Box<HashMap<i64, u32, IntHasher>>),
 }
 
 /// A key of a table: a text, or an integer for a table keyed by integers.
@@ -165,6 +166,9 @@ impl std::hash::Hasher for IntHash {
     }
 }
 
+// Three words: a table's block is its count, its index and its items.
+const _: () = assert!(std::mem::size_of::<TableIndex>() == 3 * std::mem::size_of::<usize>());
+
 /// The keys of a [`TableIndex`] keyed by text and the places of their
 /// items.
 enum TableIter<'a> {
@@ -198,12 +202,18 @@ impl TableIndex {
         if n <= SMALL_TABLE {
             TableIndex::Small(Vec::with_capacity(n))
         } else {
-            TableIndex::Hashed(HashMap::with_capacity_and_hasher(n, TableHasher::default()))
+            TableIndex::Hashed(Box::new(HashMap::with_capacity_and_hasher(
+                n,
+                TableHasher::default(),
+            )))
         }
     }
 
     fn with_capacity_ints(n: usize) -> TableIndex {
-        TableIndex::Ints(HashMap::with_capacity_and_hasher(n, IntHasher::default()))
+        TableIndex::Ints(Box::new(HashMap::with_capacity_and_hasher(
+            n,
+            IntHasher::default(),
+        )))
     }
 
     fn len(&self) -> usize {
@@ -230,6 +240,7 @@ impl TableIndex {
 
     /// The place of `key`, and whether it was there; a new key gets
     /// `next`.
+    #[inline]
     fn find_or_insert(&mut self, key: TKey, next: u32) -> (u32, bool) {
         match (&mut *self, key) {
             (TableIndex::Small(v), TKey::Text(key)) => {
@@ -244,7 +255,7 @@ impl TableIndex {
                     HashMap::with_capacity_and_hasher(2 * SMALL_TABLE, TableHasher::default());
                 m.extend(v.drain(..));
                 m.insert(key.clone().compact(), next);
-                *self = TableIndex::Hashed(m);
+                *self = TableIndex::Hashed(Box::new(m));
                 (next, false)
             }
             (TableIndex::Hashed(m), TKey::Text(key)) => match m.entry(key.clone().compact()) {
@@ -258,7 +269,7 @@ impl TableIndex {
             (TableIndex::Small(v), TKey::Int(key)) if v.is_empty() => {
                 let mut m = HashMap::with_capacity_and_hasher(4, IntHasher::default());
                 m.insert(key, next);
-                *self = TableIndex::Ints(m);
+                *self = TableIndex::Ints(Box::new(m));
                 (next, false)
             }
             _ => unreachable!("a key of the kind of the table's"),
@@ -274,7 +285,7 @@ impl TableIndex {
                     HashMap::with_capacity_and_hasher(2 * SMALL_TABLE, TableHasher::default());
                 m.extend(v.drain(..));
                 m.insert(key, i);
-                *self = TableIndex::Hashed(m);
+                *self = TableIndex::Hashed(Box::new(m));
             }
             TableIndex::Hashed(m) => {
                 m.insert(key, i);
@@ -2413,8 +2424,9 @@ impl Layouts {
                 Kind::List { item } => {
                     let (len, cap) = list_len_cap(b);
                     let il = self.get(*item);
+                    let bytes = LIST_ITEMS + cap * il.size;
                     self.drop_items(here, &il.pointers, b.add(LIST_ITEMS), len, il.size);
-                    free_block_in(here, b, LIST_ITEMS + cap * il.size);
+                    free_block_in(here, b, bytes);
                 }
                 Kind::Table { item, .. } => {
                     let mut table = unboxed::<TableData>(b);
