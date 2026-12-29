@@ -1100,6 +1100,46 @@ fn a_warm_run_does_not_sweep() {
     }
 }
 
+/// The store is written wherever `PROM_CACHE_DIR` names it before any of
+/// it is there: a relative path is taken from the folder prom was started
+/// in (not from the project's folder), and a path through a link is
+/// written all the same (writes are checked with their links followed:
+/// `/var` on macOS, Windows' short names like `RUNNER~1`).
+#[test]
+fn a_store_named_relatively_or_through_a_link_is_written() {
+    let dir = support();
+    let above = dir.parent().unwrap().to_path_buf();
+    let check = |cache: &Path| {
+        let out = command(&dir)
+            .current_dir(&above)
+            .env("PROM_CACHE_DIR", cache)
+            .args(["check", "support"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    check(Path::new("relative"));
+    let written = files_under(&above.join("relative/store"));
+    assert!(written.len() > 2, "relative: {written:?}");
+    assert!(
+        !dir.join("relative").exists(),
+        "not from the project's folder"
+    );
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(above.join("real")).unwrap();
+        std::os::unix::fs::symlink(above.join("real"), above.join("link")).unwrap();
+        check(&above.join("link/user"));
+        let written = files_under(&above.join("real/user/store"));
+        assert!(written.len() > 2, "through a link: {written:?}");
+    }
+}
+
 /// Over the size limit (`PROM_STORE_LIMIT`), a run that writes removes the
 /// entries used least recently, down to four fifths of the limit; the
 /// result is the same, and the entries it just wrote are kept.

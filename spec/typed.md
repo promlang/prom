@@ -15478,7 +15478,15 @@ PROM-173's.)
   `write ... to file ..., private` (a file of its own renamed into place,
   §6.83), making the folder with `make folder ..., private` only when
   the write finds none (most writes do not need one; each operation on a
-  path costs its checks of links and grants).
+  path costs its checks of links and grants). The store's folder handed
+  to it (and granted to it, `grant_store`) is made absolute, from the
+  folder prom was started in, with the links of the deepest part of it
+  that is there followed (`store::resolved`): S5 checks a write with its
+  links followed against the folder granted, which is not there before
+  the first write, so a link on the way (`/var` on macOS, a short name
+  like `RUNNER~1` in Windows' temporary folder) refused every write; and
+  a relative `PROM_CACHE_DIR` would have been taken from the project's
+  folder by `store.prom`, from the folder prom was started in by Rust.
 - *prom sweeps.* When the command ends (`gc::finish`; `prom serve` after
   each run), `store::flush` waits for the writers, then runs `settle`
   with the bytes written: it reads `.swept`, sweeps when due (`hold lock
@@ -15631,13 +15639,14 @@ maintainers' scratch folder).
   `prom build` prints (12.4 MB, now 12.5 MB: the runtime carries the
   store).
 
-- *Sizes* (against ae003ad, before PROM-173, but the seed).
+- *Sizes*, on main after PROM-173 (06f11d5), but the playground's,
+  measured before it (ae003ad).
 
   | | Base | This change | Change |
   |---|---|---|---|
-  | `prom` | 13,306,368 B | 13,400,832 B | +0.71% |
-  | `prom`, stripped | 12,061,296 B | 12,143,984 B | +0.69% |
-  | Seed (on main after PROM-173) | 3,572,343 B | 3,610,428 B | +1.07% |
+  | `prom` | 13,418,576 B | 13,511,600 B | +0.69% |
+  | `prom`, stripped | 12,160,488 B | 12,243,112 B | +0.68% |
+  | Seed | 3,572,343 B | 3,610,428 B | +1.07% |
   | Playground (`wasm-opt -Oz`) | 2,515,005 B | 2,515,395 B | +390 B |
   | Playground, brotli | 749,026 B | 749,005 B | -21 B |
 

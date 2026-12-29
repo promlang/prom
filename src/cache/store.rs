@@ -28,12 +28,53 @@ pub const DEFAULT_LIMIT: u64 = 1 << 30;
 
 /// The store's folder: `store/` in the user's cache of prom, `None`
 /// when there is none (`PROM_CACHE_DIR` set empty, no home folder,
-/// WebAssembly). Found once in a process.
+/// WebAssembly). Found once in a process, and made [`resolved`].
 pub fn dir() -> Option<&'static Path> {
     static DIR_FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR_FOUND
-        .get_or_init(|| super::user_dir().map(|d| d.join(DIR)))
+        .get_or_init(|| super::user_dir().map(|d| resolved(&d.join(DIR))))
         .as_deref()
+}
+
+/// `path` as `store.prom`'s writes check it (spec/system.md §17 S5): made
+/// absolute (a relative `PROM_CACHE_DIR` is taken from the folder prom was
+/// started in, where Rust reads entries, not from the project's folder,
+/// where `store.prom` would take it), with the links of the deepest
+/// folder of it that is there followed and the rest as it is. A write is
+/// checked with its links followed against the folder granted, which is
+/// not there before the first write: a link on the way (`/var` on macOS,
+/// a short name like `RUNNER~1` on Windows) would otherwise refuse every
+/// write. On Windows, without the `\\?\` that following links puts
+/// before a disk, after which `/` does not part folders.
+fn resolved(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = vec![];
+    let mut at = abs.as_path();
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            let mut out = without_verbatim(real);
+            out.extend(rest.iter().rev());
+            return out;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// `p` without `\\?\` before a disk (Windows): `C:\…` again.
+fn without_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return PathBuf::from(rest);
+    }
+    p
 }
 
 /// The size limit: `PROM_STORE_LIMIT` (`500MB`, `2GB`, a number of bytes,
