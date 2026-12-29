@@ -22,17 +22,18 @@
 # parser's trees and the Rust trees read from them have the same nodes, so
 # both sides count the same.
 #
-# What is known of each value of a flow is kept in bytes read and written
-# as integers of fixed width (`signed 32 bit little endian at`), 32 bytes
-# for each value at the place its number says (`walk`): where it starts
-# and ends, its type, where the values in it end, and how many values
-# before it may hold a hole. The bytes are written over in place (held
-# once, spec/system.md §5.4) and kept from flow to flow, so that a flow
-# makes no new ones. One walk of a flow numbers its values and works out
-# definite assignment; the checker's log is matched to the values by a
-# table of slots, hashed on where each starts and ends (`replay`); the
-# rounds of the joins look only into the values that may hold a hole
-# (`hot_values`). Spec/typed.md §6.84 has the measurements.
+# What is known of each value of a flow is kept in a list of integers,
+# five for each value at the place its number says (`walk`): where it
+# starts and ends, its type, where the values in it end, and how many
+# values before it may hold a hole. The list is written over in place
+# (`set item i of xs to x`, held once, spec/core.md §5.2) and kept from
+# flow to flow, so that a flow makes no new one. One walk of a flow
+# numbers its values and works out definite assignment; the checker's log
+# is matched to the values by a table of slots, hashed on where each
+# starts and ends (`replay`); the rounds of the joins look only into the
+# values that may hold a hole (`hot_values`). Types other than records and
+# choices are told apart by a number, in a table keyed by integers.
+# Spec/typed.md §6.84 and §6.85 have the measurements.
 #
 # `PROM_LOWER=prom` takes these types, `PROM_LOWER=compare` works them
 # out both ways and stops on the first difference; by default (`rust`)
@@ -94,11 +95,12 @@ loop_item has:
 # of the checker's types not filled yet).
 state has:
     types: list of ty
-    at: table of integer           "each type of `types`, by `key_of`, to its number"
+    at: table of integer           "each record type, choice and structural record of `types`, by `key_of`, to its number"
+    at_n: table of integer by integer  "each other type of `types`, by `number_key`, to its number"
     by_text: table of integer      "each type as the checker writes it, to its number"
-    fields: table of list of field_type     "the fields of each record type met, by its number"
+    fields: table of list of field_type by integer     "the fields of each record type met, by its number"
     records: list of integer       "the record types with fields, in the order they were first given some"
-    variants: table of list of variant_option  "the options of each choice with fields met, by its number"
+    variants: table of list of variant_option by integer  "the options of each choice with fields met, by its number"
     decls: table of text           "each record type and choice the checker names, to `<module> <declaration>`"
     modules: list of module_read
     typing: checker.typing
@@ -144,10 +146,11 @@ flow types_of modules as list of module_read and typing as checker.typing, gives
     set st to state:
         types: an empty list
         at: table of integer
+        at_n: table of integer by integer
         by_text: table of integer
-        fields: table of list of field_type
+        fields: table of list of field_type by integer
         records: an empty list
-        variants: table of list of variant_option
+        variants: table of list of variant_option by integer
         decls: table of text
         modules: modules
         typing: typing
@@ -164,8 +167,8 @@ flow types_of modules as list of module_read and typing as checker.typing, gives
     set st to st with ints: got of st
     set flows to an empty list
     set stamp to 0
-    set slots to empty bytes
-    set vals to empty bytes
+    set slots to an empty list
+    set vals to an empty list
     set n to 0
     set typed to flows of typing
     set m to 0
@@ -323,21 +326,21 @@ flow fields_of st as state and key as text and into as integer and option as tex
     if option is "":
         finish with run set_fields with st: now, t: into, fields: out
     set variants to variants of now
-    set now to now with variants: table of list of variant_option
-    set options to variants[into as text] otherwise an empty list
-    remove into as text from variants
+    set now to now with variants: table of list of variant_option by integer
+    set options to variants[into] otherwise an empty list
+    remove into from variants
     add variant_option { name: option, fields: out } to options
-    set variants[into as text] to options
+    set variants[into] to options
     finish with now with variants: variants
 
 # The fields of record type `t`, set (src/types.rs, `Types::set_fields`).
 flow set_fields st as state and t as integer and fields as list of field_type, gives state:
     set all to fields of st
     set records to records of st
-    set now to st with fields: table of list of field_type, records: an empty list
-    if not (all has t as text):
+    set now to st with fields: table of list of field_type by integer, records: an empty list
+    if not (all has t):
         add t to records
-    set all[t as text] to fields
+    set all[t] to fields
     finish with now with fields: all, records: records
 
 # `system problem` (spec/system.md §6.2), with its fields
@@ -345,7 +348,7 @@ flow set_fields st as state and t as integer and fields as list of field_type, g
 flow problem st as state, gives state:
     set now to run interned_of with st: st, kind: "problem", inner: 0
     set id to got of now
-    if fields of now has id as text:
+    if fields of now has id:
         finish with now
     set kinds to "not found", "not allowed", "already exists", "not a folder", "is a folder", "not empty", "not valid", "timed out", "closed", "interrupted", "no room", "too large", "refused", "not available" and "other"
     set now to run intern with st: now, t: ty { kind: "choice", inner: 0, module: -1, decl: -1, names: kinds, ids: an empty list }
@@ -367,7 +370,7 @@ flow problem st as state, gives state:
 flow builtin st as state and kind as text, gives state:
     set now to run interned_of with st: st, kind: kind, inner: 0
     set id to got of now
-    if fields of now has id as text:
+    if fields of now has id:
         finish with now
     set kinds to "file", "folder", "link" and "other"
     set now to run intern with st: now, t: ty { kind: "choice", inner: 0, module: -1, decl: -1, names: kinds, ids: an empty list }
@@ -389,7 +392,7 @@ flow builtin st as state and kind as text, gives state:
 flow outcome st as state and value as integer, gives state:
     set now to run interned_of with st: st, kind: "outcome", inner: value
     set id to got of now
-    if variants of now has id as text:
+    if variants of now has id:
         finish with now
     set now to run problem with st: now
     # The plain `outcome`, of an operation that gives nothing: `done` has
@@ -399,8 +402,8 @@ flow outcome st as state and value as integer, gives state:
         set done to an empty list
     set options to variant_option { name: "done", fields: done }, variant_option { name: "failed", fields: [field_type { name: "problem", ty: got of now, optional: no }] }
     set variants to variants of now
-    set now to now with variants: table of list of variant_option
-    set variants[id as text] to options
+    set now to now with variants: table of list of variant_option by integer
+    set variants[id] to options
     finish with now with variants: variants, got: id
 
 # A record type, with its fields (`Replay::record`).
@@ -436,11 +439,11 @@ flow choice_of st as state and symbol as text, gives state:
     set now to now with by_text: by_text
     set all_variants to variants of typing of st
     set variant to all_variants[symbol] otherwise no
-    if variant and not (variants of now has id as text):
+    if variant and not (variants of now has id):
         # Marked first, so that an option holding the choice stops here.
         set variants to variants of now
-        set now to now with variants: table of list of variant_option
-        set variants[id as text] to an empty list
+        set now to now with variants: table of list of variant_option by integer
+        set variants[id] to an empty list
         set now to now with variants: variants
         for each o in options:
             set now to run fields_of with st: now, key: symbol + "\u{1}" + o, into: id, option: o
@@ -449,11 +452,44 @@ flow choice_of st as state and symbol as text, gives state:
 
 # ----- the table -----
 
-# What tells a type from every other one.
+# What tells a type of kind `k` holding `inner` from every other one, when
+# it is neither a record type, nor a choice, nor a structural record: a
+# number (`intern`'s table `at_n`); -1 for those three.
+flow number_key k as text and inner as integer, gives integer:
+    if k is "list":
+        finish with inner * 16 + 1
+    if k is "optional":
+        finish with inner * 16 + 2
+    if k is "integer":
+        finish with inner * 16 + 3
+    if k is "text":
+        finish with inner * 16 + 4
+    if k is "table":
+        finish with inner * 16 + 5
+    if k is "int table":
+        finish with inner * 16 + 6
+    if k is "outcome":
+        finish with inner * 16 + 7
+    if k is "dyn":
+        finish with inner * 16 + 8
+    if k is "number":
+        finish with inner * 16 + 9
+    if k is "yes/no":
+        finish with inner * 16 + 10
+    if k is "missing":
+        finish with inner * 16 + 11
+    if k is "nothing":
+        finish with inner * 16 + 12
+    if k is "bytes":
+        finish with inner * 16 + 13
+    if k is "problem":
+        finish with inner * 16 + 14
+    finish with -1
+
+# What tells a record type, a choice or a structural record from every
+# other one.
 flow key_of t as ty, gives text:
     set k to kind of t
-    if k is one of "list", "table", "int table", "optional", "outcome":
-        finish with k + " " + (inner of t as text)
     if k is "record":
         finish with "record " + (module of t as text) + " " + (decl of t as text)
     if k is "choice":
@@ -470,10 +506,17 @@ flow key_of t as ty, gives text:
 # `t` in the table, added when it is not there (`Types::intern`); its
 # number in `got`.
 flow intern st as state and t as ty, gives state:
-    set k to run key_of with t: t
-    set found to st.at[k]
-    if found is not missing:
-        finish with st with got: found otherwise 0
+    set n to run number_key with k: kind of t, inner: inner of t
+    set k to ""
+    if n is -1:
+        set k to run key_of with t: t
+        set found to st.at[k]
+        if found is not missing:
+            finish with st with got: found otherwise 0
+    else:
+        set found_n to st.at_n[n]
+        if found_n is not missing:
+            finish with st with got: found_n otherwise 0
     set id to count of types of st
     set k_t to kind of t
     set holds to k_t is "dyn"
@@ -484,13 +527,20 @@ flow intern st as state and t as ty, gives state:
             if item (i + 1) of dyn_in of st:
                 set holds to yes
     set types to types of st
-    set at to at of st
     set dyn_in to dyn_in of st
-    set now to st with types: an empty list, at: table of integer, dyn_in: an empty list
+    if n is -1:
+        set at to at of st
+        set now to st with types: an empty list, at: table of integer, dyn_in: an empty list
+        add t to types
+        set at[k] to id
+        add holds to dyn_in
+        finish with now with types: types, at: at, dyn_in: dyn_in, got: id
+    set at_n to at_n of st
+    set now to st with types: an empty list, at_n: table of integer by integer, dyn_in: an empty list
     add t to types
-    set at[k] to id
+    set at_n[n] to id
     add holds to dyn_in
-    finish with now with types: types, at: at, dyn_in: dyn_in, got: id
+    finish with now with types: types, at_n: at_n, dyn_in: dyn_in, got: id
 
 # The kind of type `t`.
 flow kind_at st as state and t as integer, gives text:
@@ -499,7 +549,7 @@ flow kind_at st as state and t as integer, gives text:
 # The number of `list of t` when the table has it, else -1: without
 # changing the table, so that it is read where it is shared.
 flow list_known st as state and inner as integer, gives integer:
-    set found to st.at["list " + (inner as text)]
+    set found to st.at_n[inner * 16 + 1]
     if found is missing:
         finish with -1
     finish with found otherwise -1
@@ -569,7 +619,7 @@ flow fits st as state and a as integer and b as integer and seen as list of text
     if xk is "choice" and yk is "choice":
         finish with run same_texts with a: names of x, b: names of y
     if xk is "structural" and (yk is "record" or yk is one of "problem", "entry", "details"):
-        set want to st.fields[b as text]
+        set want to st.fields[b]
         if want is missing:
             finish with no
         set wanted to want otherwise an empty list
@@ -628,14 +678,14 @@ flow widens st as state and a as integer and b as integer and seen as list of te
     if yk is "optional":
         finish with run widens with st: st, a: a, b: inner of y, seen: seen
     if (xk is "structural" or xk is "record" or xk is one of "problem", "entry", "details") and (yk is "record" or yk is one of "problem", "entry", "details"):
-        set want to st.fields[b as text]
+        set want to st.fields[b]
         if want is missing:
             finish with no
         set have to an empty list
         if xk is "structural":
             set have to run fields_named with st: st, t: a
         else:
-            set own to st.fields[a as text]
+            set own to st.fields[a]
             if own is missing:
                 finish with no
             for each f in own otherwise an empty list:
@@ -731,7 +781,7 @@ flow common_record st as state and a as integer and b as integer, gives integer:
         if wa:
             set wb to run widens with st: st, a: b, b: r, seen: an empty list
             if wb:
-                set n to count of (st.fields[r as text] otherwise an empty list)
+                set n to count of (st.fields[r] otherwise an empty list)
                 if best is -1 or n is more than best_n or (n is best_n and r is less than best):
                     set best to r
                     set best_n to n
@@ -767,7 +817,7 @@ flow same_record st as state and s as integer, gives integer:
     set have to names of item (s + 1) of types of st
     set found to -1
     for each r in records of st:
-        set fs to st.fields[r as text] otherwise an empty list
+        set fs to st.fields[r] otherwise an empty list
         set ok to count of fs is count of have
         if ok:
             for each f in fs:
@@ -801,13 +851,13 @@ flow_done has:
     st: state
     out: list of integer
     stamp: integer    "one more for each flow: what a flow wrote in `slots` is told from what earlier ones did by it"
-    slots: bytes      "where each value is, by where it starts and ends (`replay`): 8 bytes a slot, `stamp * 2^32` plus the value's number plus 1, plus 2^31 for a slot found by where it starts only"
-    vals: bytes       "32 bytes for each value of the flow, by its number (`walk`)"
+    slots: list of integer  "where each value is, by where it starts and ends (`replay`): `stamp * 2^32` plus the value's number plus 1, plus 2^31 for a slot found by where it starts only"
+    vals: list of integer   "five integers for each value of the flow, by its number (`walk`)"
 
 # The types of flow `decl` (module `m`, declaration `d`) from what the
 # checker wrote down of it (`Replay::flow`), then its variables
 # (`Types::finish_flow`), added to `out` (spec/tir-codec.md, "Flow types").
-flow flow_of st as state and stamp as integer and slots as bytes and vals as bytes and out as list of integer and m as integer and d as integer and decl as checker.declaration and typed as checker.typed_flow, gives flow_done:
+flow flow_of st as state and stamp as integer and slots as list of integer and vals as list of integer and out as list of integer and m as integer and d as integer and decl as checker.declaration and typed as checker.typed_flow, gives flow_done:
     when decl is "flow":
         set input_names to an empty list
         for each i in inputs of decl:
@@ -828,7 +878,7 @@ flow flow_of st as state and stamp as integer and slots as bytes and vals as byt
             asks: an empty list
         set w to run a_block with w: w, sc: sc, body: body of decl
         set walked to vals of w
-        set w to w with vals: empty bytes
+        set w to w with vals: an empty list
         set rp to run replay with st: st, old_stamp: stamp, old_slots: slots, walked: walked, w: w, name: name of decl, inputs: inputs of decl, typed: typed
         set info to info of rp
         set rf to run refine with st: st of rp, vals: vals of rp, info: info, w: w, sc: sc, body: body of decl
@@ -871,19 +921,16 @@ flow flow_of st as state and stamp as integer and slots as bytes and vals as byt
     otherwise:
         finish with flow_done { st: st, out: out, stamp: stamp, slots: slots, vals: vals }
 
-# `b`, at least `size` bytes long; what is past its end is not set.
-flow grown b as bytes and size as integer, gives bytes:
+# `b`, at least `size` items long; what is past its end is not set.
+flow grown b as list of integer and size as integer, gives list of integer:
     set out to b
-    if count of out is less than 16:
-        set out to [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as bytes
     repeat while count of out is less than size:
-        set more to out
-        add more to out
+        add 0 to out
     finish with out
 
 # The type of value `at` (-1: none), as `vals` keeps it.
-flow type_at vals as bytes and at as integer, gives integer:
-    finish with signed 32 bit little endian at (at * 32 + 17) of vals - 1
+flow type_at vals as list of integer and at as integer, gives integer:
+    finish with item (at * 5 + 3) of vals - 1
 
 
 # ----- the walk of a flow: its values numbered, and definite assignment -----
@@ -901,7 +948,7 @@ walk has:
     unset: list of integer          "the reads of a variable that may find it without a value, by the number of the value, rising"
     targets: list of integer        "the `add`, `set t[k] to` and `remove` lines whose list or table may have no value, by their number, rising"
     runs: list of run_set
-    vals: bytes                     "for each value, 32 bytes: where it starts (`line * 2^24 + column`, 8 bytes), where it ends (the same way, times 32, plus its kind, `values.kind_code`: 8), its type plus 1 (0: none, 4), the number after the last value in it (4), and how many values before it may hold a hole (`hot_values`, 4)"
+    vals: list of integer           "for each value, five integers from its number times 5 plus 1: where it starts (`line * 2^24 + column`), where it ends (the same way, times 32, plus its kind, `values.kind_code`), its type plus 1 (0: none), the number after the last value in it, and how many values before it may hold a hole (`hot_values`)"
     untyped: list of untyped_record "the records written out without a type"
     asks: list of ask_line          "the first `ask` of each line that has one"
 
@@ -928,33 +975,35 @@ ask_line has:
 flow opened w as walk and e as values.expr and kind as integer, gives walk:
     set at to xi of w
     set vals to vals of w
-    set now to w with xi: at + 1, vals: empty bytes
-    if count of vals is less than at * 32 + 32:
-        set vals to run grown with b: vals, size: at * 64 + 64
-    set p to at * 32 + 1
-    set signed 64 bit little endian at p of vals to line of e * 16777216 + col of e
-    set signed 64 bit little endian at (p + 8) of vals to (end_line of e * 16777216 + end_col of e) * 32 + kind
-    set signed 64 bit little endian at (p + 16) of vals to 0
+    set now to w with xi: at + 1, vals: an empty list
+    if count of vals is less than at * 5 + 5:
+        set vals to run grown with b: vals, size: at * 10 + 10
+    set p to at * 5 + 1
+    set item p of vals to line of e * 16777216 + col of e
+    set item (p + 1) of vals to (end_line of e * 16777216 + end_col of e) * 32 + kind
+    set item (p + 2) of vals to 0
+    set item (p + 3) of vals to 0
     finish with now with vals: vals
 
 # Value `at` walked past: the values in it are those up to `xi`.
 flow closed w as walk and at as integer, gives walk:
     set vals to vals of w
-    set now to w with vals: empty bytes
-    set signed 32 bit little endian at (at * 32 + 21) of vals to xi of now
+    set now to w with vals: an empty list
+    set item (at * 5 + 4) of vals to xi of now
     finish with now with vals: vals
 
 # Value `e`, which holds no other, met and walked past.
 flow leaf w as walk and e as values.expr and kind as integer, gives walk:
     set at to xi of w
     set vals to vals of w
-    set now to w with xi: at + 1, vals: empty bytes
-    if count of vals is less than at * 32 + 32:
-        set vals to run grown with b: vals, size: at * 64 + 64
-    set p to at * 32 + 1
-    set signed 64 bit little endian at p of vals to line of e * 16777216 + col of e
-    set signed 64 bit little endian at (p + 8) of vals to (end_line of e * 16777216 + end_col of e) * 32 + kind
-    set signed 64 bit little endian at (p + 16) of vals to (at + 1) shifted left by 32
+    set now to w with xi: at + 1, vals: an empty list
+    if count of vals is less than at * 5 + 5:
+        set vals to run grown with b: vals, size: at * 10 + 10
+    set p to at * 5 + 1
+    set item p of vals to line of e * 16777216 + col of e
+    set item (p + 1) of vals to (end_line of e * 16777216 + end_col of e) * 32 + kind
+    set item (p + 2) of vals to 0
+    set item (p + 3) of vals to at + 1
     finish with now with vals: vals
 
 # An `ask` on line `line`, the walk's line `at`: kept when it is the first
@@ -976,7 +1025,7 @@ flow untyped_met w as walk and at as integer and fields as list of values.field_
     set k to at + 1
     for each f in fields:
         add named_type { name: name of f, ty: k } to out
-        set k to signed 32 bit little endian at (k * 32 + 21) of vals of w
+        set k to item (k * 5 + 4) of vals of w
     set untyped to untyped of w
     set now to w with untyped: an empty list
     add untyped_record { at: at, fields: out } to untyped
@@ -1402,14 +1451,14 @@ flow a_expr w as walk and sc as scope and e as values.expr, gives walk:
 # (of 10 words at most, so that its fields are taken out of it).
 replayed has:
     st: state
-    vals: bytes
+    vals: list of integer
     info: replay_info
 
 # The answer of each `ask`, the flow's inputs and what it gives, and the
 # slots of its values (`flow_done`).
 replay_info has:
     stamp: integer
-    slots: bytes
+    slots: list of integer
     asks: list of ask_type        "the answer of each `ask`, in the order of the log"
     in_names: list of text
     in_types: list of integer
@@ -1425,7 +1474,7 @@ ask_type has:
 # starts and ends: the first value of the flow so placed is the one
 # (`slots`, a table of them made first). For a record written out, where
 # it starts is enough.
-flow replay st as state and old_stamp as integer and old_slots as bytes and walked as bytes and w as walk and name as text and inputs as list of checker.input and typed as checker.typed_flow, gives replayed:
+flow replay st as state and old_stamp as integer and old_slots as list of integer and walked as list of integer and w as walk and name as text and inputs as list of checker.input and typed as checker.typed_flow, gives replayed:
     set log to log of typed
     set texts to type_texts of typed
     if count of log mod 3 is not 0:
@@ -1442,24 +1491,24 @@ flow replay st as state and old_stamp as integer and old_slots as bytes and walk
     # starts only) is looked for from slot `h`, a hash of the two, then
     # in the slots after it.
     set shift to 64 - bits
-    set slots to run grown with b: old_slots, size: (mask + 1) * 8
+    set slots to run grown with b: old_slots, size: mask + 1
     # Room for the counts of `hot_values` too.
-    set vals to run grown with b: walked, size: values * 32 + 32
+    set vals to run grown with b: walked, size: values * 5 + 5
     # Each value, by where it starts and ends, and a record by where it
     # starts too: the first so placed kept.
     for each i from 1 to values:
-        set start to signed 64 bit little endian at (i * 32 - 31) of vals
-        set close to signed 64 bit little endian at (i * 32 - 23) of vals
+        set start to item (i * 5 - 4) of vals
+        set close to item (i * 5 - 3) of vals
         set h to (((start wrapping times -7046029254386353131) bit xor close) wrapping times -7046029254386353131) shifted right by shift
         set going to yes
         repeat while going:
-            set e to signed 64 bit little endian at (h * 8 + 1) of slots
+            set e to item (h + 1) of slots
             if e shifted right by 32 is not stamp:
-                set signed 64 bit little endian at (h * 8 + 1) of slots to tag + i
+                set item (h + 1) of slots to tag + i
                 set going to no
             else:
                 set j to e bit and 2147483647
-                if e bit and 2147483648 is 0 and signed 64 bit little endian at (j * 32 - 31) of vals is start and signed 64 bit little endian at (j * 32 - 23) of vals is close:
+                if e bit and 2147483648 is 0 and item (j * 5 - 4) of vals is start and item (j * 5 - 3) of vals is close:
                     set going to no
                 else:
                     set h to (h + 1) bit and mask
@@ -1467,13 +1516,13 @@ flow replay st as state and old_stamp as integer and old_slots as bytes and walk
             set h to (((start wrapping times -7046029254386353131) bit xor -1) wrapping times -7046029254386353131) shifted right by shift
             set going to yes
             repeat while going:
-                set e to signed 64 bit little endian at (h * 8 + 1) of slots
+                set e to item (h + 1) of slots
                 if e shifted right by 32 is not stamp:
-                    set signed 64 bit little endian at (h * 8 + 1) of slots to tag + 2147483648 + i
+                    set item (h + 1) of slots to tag + 2147483648 + i
                     set going to no
                 else:
                     set j to e bit and 2147483647
-                    if e bit and 2147483648 is not 0 and signed 64 bit little endian at (j * 32 - 31) of vals is start:
+                    if e bit and 2147483648 is not 0 and item (j * 5 - 4) of vals is start:
                         set going to no
                     else:
                         set h to (h + 1) bit and mask
@@ -1506,12 +1555,12 @@ flow replay st as state and old_stamp as integer and old_slots as bytes and walk
             set at to -1
             set going to yes
             repeat while going:
-                set e to signed 64 bit little endian at (h * 8 + 1) of slots
+                set e to item (h + 1) of slots
                 if e shifted right by 32 is not stamp:
                     set going to no
                 else:
                     set j to e bit and 2147483647
-                    if signed 64 bit little endian at (j * 32 - 31) of vals is start_at and ((close is -1 and e bit and 2147483648 is not 0) or (close is not -1 and e bit and 2147483648 is 0 and signed 64 bit little endian at (j * 32 - 23) of vals is close)):
+                    if item (j * 5 - 4) of vals is start_at and ((close is -1 and e bit and 2147483648 is not 0) or (close is not -1 and e bit and 2147483648 is 0 and item (j * 5 - 3) of vals is close)):
                         set at to j - 1
                         set going to no
                     else:
@@ -1524,7 +1573,7 @@ flow replay st as state and old_stamp as integer and old_slots as bytes and walk
                     if at of u is at:
                         set now to run structural_at with st: now, vals: vals, fields: fields of u
                         set id to got of now
-            set signed 32 bit little endian at (at * 32 + 17) of vals to id + 1
+            set item (at * 5 + 3) of vals to id + 1
         else if how is 2:
             set line to start_at div 16777216
             set found_ask to -1
@@ -1555,7 +1604,7 @@ flow replay st as state and old_stamp as integer and old_slots as bytes and walk
 # one from context (`Replay::structural`), whose fields are `fields` (each
 # with the number of its value), of the types of its fields' values as the
 # log typed them so far.
-flow structural_at st as state and vals as bytes and fields as list of named_type, gives state:
+flow structural_at st as state and vals as list of integer and fields as list of named_type, gives state:
     set out to an empty list
     for each f in fields:
         set t to run type_at with vals: vals, at: ty of f
@@ -1707,7 +1756,7 @@ refining has:
 
 # What a round reads.
 refine_scope has:
-    vals: bytes                 "for each value, its type and where it ends (`walk`), and how many values before it may hold a hole (`hot_values`)"
+    vals: list of integer       "for each value, its type and where it ends (`walk`), and how many values before it may hold a hole (`hot_values`)"
     asks: list of ask_type
     unset: list of integer
     vars: list of integer       "what is known of each variable: its type, -1 for nothing yet"
@@ -1718,7 +1767,7 @@ refine_scope has:
 # filled), and of each variable.
 refined has:
     st: state
-    vals: bytes
+    vals: list of integer
     vars: list of integer
 
 # For each value of the flow walked by `w` and for the one after the last,
@@ -1726,7 +1775,7 @@ refined has:
 # `dyn`, or a record written out without a type. The values from `a` to
 # before `b` hold none when the counts at `a` and `b` are the same: a
 # round need not look into them (spec/typed.md §6.84). In `vals`.
-flow hot_values st as state and vals as bytes and w as walk, gives bytes:
+flow hot_values st as state and vals as list of integer and w as walk, gives list of integer:
     set values to xi of w
     set records to an empty list
     for each u in untyped of w:
@@ -1737,22 +1786,22 @@ flow hot_values st as state and vals as bytes and w as walk, gives bytes:
     set n to 0
     set r to 1
     for each i from 0 to values - 1:
-        set p to i * 32 + 1
-        set signed 32 bit little endian at (p + 24) of out to n
-        set t to signed 32 bit little endian at (p + 16) of out
+        set p to i * 5 + 1
+        set item (p + 4) of out to n
+        set t to item (p + 2) of out
         if t is not 0 and item t of dyn_in:
             set n to n + 1
         else if r is at most count of records and item r of records is i:
             set n to n + 1
         repeat while r is at most count of records and item r of records is at most i:
             set r to r + 1
-    set signed 32 bit little endian at (values * 32 + 25) of out to n
+    set item (values * 5 + 5) of out to n
     finish with out
 
 # The join of what each variable is given, the holes of the checker's
 # types filled where the types around them say what they are, as a least
 # fixed point: at most 16 rounds.
-flow refine st as state and vals as bytes and info as replay_info and w as walk and sc as scope and body as list of statements.statement, gives refined:
+flow refine st as state and vals as list of integer and info as replay_info and w as walk and sc as scope and body as list of statements.statement, gives refined:
     set none to an empty list
     for each n in names of sc:
         add -1 to none
@@ -1791,7 +1840,7 @@ flow refine st as state and vals as bytes and info as replay_info and w as walk 
     finish with run r_result with st: st of j, vals: vals of cx, vars: vars of j
 
 # The types of the variables, the ones not known `dyn`.
-flow r_result st as state and vals as bytes and vars as list of integer, gives refined:
+flow r_result st as state and vals as list of integer and vars as list of integer, gives refined:
     set out to an empty list
     for each t in vars:
         if t is -1:
@@ -1811,11 +1860,11 @@ flow written_in cx as refine_scope and rs as refining, gives refine_scope:
     if count of written_at of rs is 0:
         finish with cx
     set vals to vals of cx
-    set now to cx with vals: empty bytes
+    set now to cx with vals: an empty list
     set nth to 0
     for each at in written_at of rs:
         set nth to nth + 1
-        set signed 32 bit little endian at (at * 32 + 17) of vals to item nth of written of rs + 1
+        set item (at * 5 + 3) of vals to item nth of written of rs + 1
     finish with now with vals: vals
 
 # What the joins of a round give.
@@ -2014,9 +2063,9 @@ flow r_expr rs as refining and cx as refine_scope and e as values.expr, gives re
     set here to xi of rs
     # Nothing in it may hold a hole: its type, as the checker has it.
     set vals to vals of cx
-    set end to signed 32 bit little endian at (here * 32 + 21) of vals
-    if signed 32 bit little endian at (end * 32 + 25) of vals is signed 32 bit little endian at (here * 32 + 25) of vals:
-        set id to signed 32 bit little endian at (here * 32 + 17) of vals - 1
+    set end to item (here * 5 + 4) of vals
+    if item (end * 5 + 5) of vals is item (here * 5 + 5) of vals:
+        set id to item (here * 5 + 3) of vals - 1
         if id is -1:
             finish with rs with xi: end, got: dyn of st of rs
         finish with rs with xi: end, got: id
@@ -2031,7 +2080,7 @@ flow r_expr rs as refining and cx as refine_scope and e as values.expr, gives re
         set k0 to got of now
     when e is call:
         # The function is not worked out: past its values.
-        set now to now with xi: signed 32 bit little endian at (here * 32 + 53) of vals of cx
+        set now to now with xi: item (here * 5 + 9) of vals of cx
         set k to 0
         for each a in arguments of e:
             set now to run r_expr with rs: now, cx: cx, e: a
@@ -2218,7 +2267,7 @@ flow r_structural rs as refining and cx as refine_scope and e as values.expr and
     # `[]` written for a field (the checker's `list of dyn`): a list of no
     # items, which fits a list of any type.
     set table_now to st of now
-    set list_of_dyn to table_now.at["list " + (dyn as text)]
+    set list_of_dyn to table_now.at_n[dyn * 16 + 1]
     if list_of_dyn is not missing:
         set lod to list_of_dyn otherwise 0
         set any to no
@@ -2323,7 +2372,7 @@ flow hole rs as refining and cx as refine_scope and e as values.expr and at as i
                     finish with rs with got: item nth of ids of b
             finish with rs with got: dyn
         if kind of b is "record" or kind of b is one of "problem", "entry", "details":
-            for each f in st.fields[k0 as text] otherwise an empty list:
+            for each f in st.fields[k0] otherwise an empty list:
                 if name of f is name of e:
                     finish with rs with got: ty of f
             finish with rs with got: dyn
@@ -2434,21 +2483,17 @@ flow table_bytes st as state, gives list of integer:
     for each t in types of st:
         set out to run type_bytes with out: out, t: t
     set fields to fields of st
-    set ids to an empty list
-    for each k in keys of fields:
-        add k as integer otherwise 0 to ids
+    set ids to keys of fields
     set out to run put with out: out, n: count of ids
-    for each id in ids sorted:
+    for each id in ids:
         set out to run put with out: out, n: id
-        set out to run fields_bytes with out: out, fs: fields[id as text] otherwise an empty list
+        set out to run fields_bytes with out: out, fs: fields[id] otherwise an empty list
     set variants to variants of st
-    set ids to an empty list
-    for each k in keys of variants:
-        add k as integer otherwise 0 to ids
+    set ids to keys of variants
     set out to run put with out: out, n: count of ids
-    for each id in ids sorted:
+    for each id in ids:
         set out to run put with out: out, n: id
-        set os to variants[id as text] otherwise an empty list
+        set os to variants[id] otherwise an empty list
         set out to run put with out: out, n: count of os
         for each o in os:
             set out to run put_text with out: out, t: name of o
@@ -2498,14 +2543,14 @@ flow type_bytes out as list of integer and t as ty, gives list of integer:
 
 # The type of each value typed, by number: how many, then each number with
 # its type, numbers rising (of the `values` values of `vals`).
-flow numbered out as list of integer and vals as bytes and values as integer, gives list of integer:
+flow numbered out as list of integer and vals as list of integer and values as integer, gives list of integer:
     set n to 0
     for each i from 0 to values - 1:
-        if signed 32 bit little endian at (i * 32 + 17) of vals is not 0:
+        if item (i * 5 + 3) of vals is not 0:
             set n to n + 1
     set now to run put with out: out, n: n
     for each i from 0 to values - 1:
-        set t to signed 32 bit little endian at (i * 32 + 17) of vals
+        set t to item (i * 5 + 3) of vals
         if t is not 0:
             set now to run put with out: now, n: i
             set now to run put with out: now, n: t - 1

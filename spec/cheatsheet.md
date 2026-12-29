@@ -59,6 +59,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `set found to missing` | a variable with no value yet; the first value set later gives its type, and it stays optional |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |
+| `set item 2 of booked to line` | replaces item number 2 of a list, in place when nothing else holds it (advanced) |
 | `set prices to table of number` | a new, empty lookup table (advanced) |
 | `set prices["apple"] to 30000` | adds a key to a table, or replaces its value |
 | `remove "apple" from prices` | takes a key out of a table; nothing happens if it is not there |
@@ -106,6 +107,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `yes/no` | `yes`, `no` |
 | `list of X` | `"a", "b" and "c"` as the whole value of a line, `["a", "b"]` anywhere, `an empty list` |
 | `table of X` | `table of X` makes an empty one; text keys, values of type `X` (advanced) |
+| `table of X by integer` | the same, keyed by integers: `names[42]`, `keys of names` gives a list of integer, rising (advanced) |
 | empty | `missing` |
 | record | an indented block under the type name, `{ a: 1, b: "x" }`, or `reply { a: 1, b: "x" }` |
 | a field | `vendor of invoice`, `name of customer of order` (`invoice.vendor` also works). A field named like a phrase word (`lines`, `count`, `first`, ...) is read with a dot: `invoice.lines` |

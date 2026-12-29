@@ -302,7 +302,7 @@ Example: `use /support/billing as b`
 | `yes_no_type` | `yes/no` | (none) |
 | `list_type` | `list of text` | `item`: *type* |
 | `one_of_type` | `one of billing, refund, "needs reply"` (only after `answer is`) | `options`: list of the answers, a quoted answer as the text it holds (`needs reply`) |
-| `table_type` | `table of number` | `item`: *type* (the type of the values) |
+| `table_type` | `table of number` | `item`: *type* (the type of the values); `by_integer`: bool (`table of number by integer`: keyed by integers) |
 | `outcome_type` | `outcome of text` | `item`: *type* (the type of the value when it is `done`; spec/system.md §6.2) |
 
 Built-in types (`text`, `number`, `integer`, and the two-word `system problem`
@@ -467,7 +467,7 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 | `binary` | `a + b`, `x is not y` | `op`: see below; `left`: *expr*; `right`: *expr* |
 | `one_of` | `c is one of "(", "["`, `c is not one of blanks` | `value`: *expr*; `items`: list of *expr*; `negated`: boolean (`true` for `is not one of`) |
 | `list` | `1, 2 and 3`, `[1, 2]`, `an empty list` | `items`: list of *expr* |
-| `new_table` | `table of number` | `item`: *type* |
+| `new_table` | `table of number` | `item`: *type*; `by_integer`: bool, as for `table_type` |
 | `has` | `prices has "apple"` | `value`: *expr* (the table); `key`: *expr* |
 | `record` | `{k: 1}`, `reply {k: 1}`, `node.ask {k: 1}`, or a block of `field: value` lines | `type`: dotted name or `null`; `fields`: list of `field_value` |
 | `field_value` | `k: 1` in a record or after `with` | `name`; `value`: *expr* |
@@ -505,7 +505,9 @@ Notes:
   `add` whose value is a call of `"byte"` or of the kind's words on `n`;
   `set unsigned 16 bit big endian at i of buf to n` is a `set` of `buf`
   whose value is a call of `"set unsigned 16 bit big endian at"` with `i`,
-  the name `buf` and `n`.
+  the name `buf` and `n`. In the same way `set item i of xs to x`
+  (core.md §5.2) is a `set` of `xs` whose value is a call of `"set item"`
+  with `i`, the name `xs` and `x`.
   Failure as a value (spec/system.md §6, §8) too: `read text of file p`
   calls `"read text of file"`, `read bytes of file p` calls `"read bytes
   of file"`, `file p exists` calls `"file exists"` (the path read at the

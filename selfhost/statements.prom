@@ -1100,6 +1100,8 @@ flow changed_table scene as checker.scene and w as walk and table as text and li
         set notes to an empty list
         if ty of v starts with "list of " and what is "set ...[...] to":
             add "an item of a list is changed with `set item i of " + table + " to x`" to notes
+        else if ty of v starts with "list of ":
+            add "an item cannot be taken out of a list; build a new list with `add`, or keep the values in a `table of ...`" to notes
         set shown to run values.shown with ty: ty of v
         set now to run values.err with scene: scene, w: w, code: "E0256", at: at, message: "`" + what + "` needs a table, but `" + table + "` is " + shown, notes: notes
         finish with now with ty: ""

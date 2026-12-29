@@ -35,6 +35,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   reads its project's files only (E0421 for the rest), with the browser's
   clock and random numbers. A relative path still starts at the project
   root, for every operation. No word became a keyword.
+- Tables keyed by integers and items set by position (PROM-173;
+  spec/core.md §5.2 and §5.12, spec/typed.md §6.85). `table of X by
+  integer` is a table whose keys are integers, written wherever a type or a
+  new table is: `names[42]`, `set names[-1] to "none"`, `remove 42 from
+  names`, `names has 42`, `count of names`, and `keys of names`, a list of
+  integer, rising. Looking a key up builds no text and hashes one word.
+  `set item i of xs to x` replaces item `i` of a list (from 1, as `item i of
+  xs` reads it), in place when nothing else holds the list, inline in
+  native code for items of integers, numbers and yes/no. A key of the other
+  kind, or a value of another type, is E0250; anything but `integer` after
+  `by` is E0100. In JSON the keys are the integers' decimal text. The
+  types worked out in prom for lowering (`PROM_LOWER=prom`) use both. The
+  AST's `table_type` and `new_table` gain `by_integer`.
 - Failure as a value and permissions (PROM-168, M12 S4; spec/core.md
   §5.17, spec/system.md §6 and §7, spec/typed.md §6.81). `read text of file
   p`, `read bytes of file p` and `file p exists` read files; `try` before
