@@ -103,13 +103,25 @@ fn main() -> ExitCode {
 /// playground, spec/typed.md §6.59), its files are read into memory and
 /// checked as the playground checks them ([`prom::selfhost::load_memory`]).
 fn load(path: &Path) -> Option<Project> {
+    load_leaving(path, &[])
+}
+
+/// [`load`], the files of the project named in `left_out` left out in
+/// WebAssembly, as the playground leaves them out of its project
+/// (`selfhost/`: the tools it never runs, among them `store.prom`, which
+/// writes files and which the playground's check refuses, E0421).
+fn load_leaving(path: &Path, left_out: &[&str]) -> Option<Project> {
     #[cfg(not(target_arch = "wasm32"))]
-    let (p, doc) = prom::selfhost::load_cached(path, |_| ".".to_string(), false);
+    let (p, doc) = {
+        let _ = left_out;
+        prom::selfhost::load_cached(path, |_| ".".to_string(), false)
+    };
     #[cfg(target_arch = "wasm32")]
     let (p, doc) = {
         let (root, files) = project_files(path);
         let mut files: Vec<(&str, &str)> = files
             .iter()
+            .filter(|(n, _)| !left_out.contains(&n.as_str()))
             .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
         // The file given is the entry, first, as the playground gives its
@@ -282,7 +294,7 @@ fn hash(s: &str) -> u64 {
 
 fn selfhost(dir: &str, files: &[String], full: bool) -> bool {
     step(format_args!("the project {dir}, read and checked"));
-    let Some(p) = load(Path::new(dir)) else {
+    let Some(p) = load_leaving(Path::new(dir), prom::selfhost::linking::PLAYGROUND_LEFT_OUT) else {
         return false;
     };
     let module = |name: &str| p.modules.iter().position(|m| m.short == name);
