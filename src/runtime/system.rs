@@ -13,8 +13,8 @@ use crate::project::Project;
 use crate::runtime::Halt;
 use crate::types::{ENTRY_KINDS, OUTCOME_OPTIONS, PROBLEM_KINDS};
 use crate::value::{
-    Bytes, FieldSchema, OptionSchema, Schema, Standard, Stream, StreamState, Text, Value, name,
-    name_kind,
+    Bytes, FieldSchema, OptionSchema, Schema, Sink, Source, Standard, Stream, StreamState, Text,
+    Value, name, name_kind,
 };
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// The operations, in the order of their numbers ([`Op::code`]): what the
 /// parser names each, how many values it takes, and whether `try` may go
 /// before it.
-const OPS: [(Op, &str, usize, bool); 52] = [
+const OPS: [(Op, &str, usize, bool); 58] = [
     (Op::ReadFile, "read_file", 1, true),
     (Op::ReadText, "read text of file", 1, true),
     (Op::ReadBytes, "read bytes of file", 1, true),
@@ -76,6 +76,17 @@ const OPS: [(Op, &str, usize, bool); 52] = [
     (Op::StandardError, "standard error", 0, false),
     (Op::IsTerminal, "is a terminal", 1, false),
     (Op::Exit, "exit with code", 1, false),
+    (Op::RunCommand, "run command", 1, true),
+    (
+        Op::RunCommandWaiting,
+        "run command, waiting at most",
+        2,
+        true,
+    ),
+    (Op::StartCommand, "start command", 1, true),
+    (Op::WaitFor, "wait for", 1, true),
+    (Op::WaitForWaiting, "wait for, waiting at most", 2, true),
+    (Op::EndProcess, "end process", 1, false),
 ];
 
 /// An operation of the system layer.
@@ -185,6 +196,18 @@ pub enum Op {
     IsTerminal,
     /// `exit with code n` (spec/system.md §9.1).
     Exit,
+    /// `run command c` (spec/system.md §10.1).
+    RunCommand,
+    /// `run command c, waiting at most d`.
+    RunCommandWaiting,
+    /// `start command c` (spec/system.md §10.2).
+    StartCommand,
+    /// `wait for p`.
+    WaitFor,
+    /// `wait for p, waiting at most d`.
+    WaitForWaiting,
+    /// `end process p`.
+    EndProcess,
 }
 
 /// What an operation gives, for the types of lowering (`kernel_result`).
@@ -206,6 +229,10 @@ pub enum Gives {
     Stream,
     /// `table of text`.
     TextTable,
+    /// `finished command`.
+    Finished,
+    /// A process: a `dyn` value.
+    Process,
     Nothing,
 }
 
@@ -263,9 +290,11 @@ impl Op {
             ReadLine | EnvironmentVariable => Gives::MaybeText,
             OpenReading | OpenWriting | OpenAppending | StandardInput | StandardOutput
             | StandardError => Gives::Stream,
+            RunCommand | RunCommandWaiting | WaitFor | WaitForWaiting => Gives::Finished,
+            StartCommand => Gives::Process,
             Write | WritePrivate | Append | MakeFolder | MakeFolderPrivate | MoveFile
             | MoveFolder | CopyFile | DeleteFile | DeleteFolder | DeleteAll | Touch | Unlock
-            | WriteTo | Flush | Close | Exit => Gives::Nothing,
+            | WriteTo | Flush | Close | Exit | EndProcess => Gives::Nothing,
         }
     }
 
@@ -276,7 +305,8 @@ impl Op {
         match self {
             Write | WritePrivate | Append => i == 1,
             RandomBytes | WriteTo | ReadLine | ReadUpTo | ReadAll | Flush | Close | IsTerminal
-            | Exit => false,
+            | Exit | RunCommand | RunCommandWaiting | StartCommand | WaitFor | WaitForWaiting
+            | EndProcess => false,
             _ => true,
         }
     }
@@ -285,7 +315,12 @@ impl Op {
     fn written(self, args: &[Value]) -> String {
         let q = |i: usize| match args.get(i) {
             Some(Value::Text(t)) => format!("\"{}\"", t.as_str()),
-            Some(Value::Stream(s)) if s.is_standard() => s.path().to_string(),
+            Some(Value::Stream(s)) if s.is_standard() || s.is_pipe() => s.path().to_string(),
+            Some(Value::Process(p)) => format!("the process of \"{}\"", p.program()),
+            Some(Value::Record(r)) => match r.get("program") {
+                Some(Value::Text(t)) => format!("{{ program: \"{}\", ... }}", t.as_str()),
+                _ => "?".into(),
+            },
             Some(Value::Stream(s)) => format!("the stream of \"{}\"", s.path()),
             Some(Value::Int(n)) => n.to_string(),
             _ => "?".into(),
@@ -310,6 +345,12 @@ impl Op {
             EnvironmentVariable => format!("environment variable {}", q(0)),
             IsTerminal => format!("{} is a terminal", q(0)),
             Exit => format!("exit with code {}", q(0)),
+            RunCommand => format!("run command {}", q(0)),
+            RunCommandWaiting => format!("run command {}, waiting at most {}", q(0), q(1)),
+            StartCommand => format!("start command {}", q(0)),
+            WaitFor => format!("wait for {}", q(0)),
+            WaitForWaiting => format!("wait for {}, waiting at most {}", q(0), q(1)),
+            EndProcess => format!("end process {}", q(0)),
             RandomBytes => format!("{} random bytes", q(0)),
             Write => format!("write to file {}", q(1)),
             WritePrivate => format!("write to file {}, private", q(1)),
@@ -348,7 +389,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(kind: &'static str, message: impl Into<String>, path: &str) -> Problem {
+    pub(crate) fn new(kind: &'static str, message: impl Into<String>, path: &str) -> Problem {
         debug_assert!(PROBLEM_KINDS.contains(&kind));
         Problem {
             kind,
@@ -359,7 +400,7 @@ impl Problem {
     }
 
     /// A problem about no path.
-    fn bare(kind: &'static str, message: impl Into<String>) -> Problem {
+    pub(crate) fn bare(kind: &'static str, message: impl Into<String>) -> Problem {
         Problem {
             kind,
             message: message.into(),
@@ -369,7 +410,7 @@ impl Problem {
     }
 
     /// The kind of a problem from what the system said.
-    fn kind_of(e: &std::io::Error) -> &'static str {
+    pub(crate) fn kind_of(e: &std::io::Error) -> &'static str {
         use std::io::ErrorKind as E;
         match e.kind() {
             E::NotFound => "not found",
@@ -402,7 +443,7 @@ impl Problem {
 
     /// From what the system said doing something with `path`, in words
     /// that are the same on every system (the system's own are in `code`).
-    fn system(e: &std::io::Error, path: &str) -> Problem {
+    pub(crate) fn system(e: &std::io::Error, path: &str) -> Problem {
         let kind = Problem::kind_of(e);
         let message = match kind {
             "not found" => "no such file or folder".to_string(),
@@ -441,7 +482,7 @@ impl Problem {
 }
 
 /// A record of fields given in the order of their names.
-fn record(fields: Vec<(&str, Value)>) -> Value {
+pub(crate) fn record(fields: Vec<(&str, Value)>) -> Value {
     Value::sorted_record(fields.into_iter().map(|(n, v)| (name(n), v)).collect())
 }
 
@@ -515,7 +556,7 @@ pub fn is_done(outcome: &Value) -> bool {
 }
 
 /// A choice of the built-in answers `options` named `name`.
-fn choice_schema(name: &str, options: &[&str]) -> Schema {
+pub(crate) fn choice_schema(name: &str, options: &[&str]) -> Schema {
     Schema::Choice {
         name: Some(name.into()),
         options: options.iter().map(|k| (k.to_string(), None)).collect(),
@@ -1429,7 +1470,7 @@ fn open(p: &Project, rel: &str, op: Op) -> Result<Value, Problem> {
         Op::OpenReading => {
             need_file(&real, rel)?;
             let f = std::fs::File::open(&real).map_err(|e| Problem::system(&e, rel))?;
-            StreamState::Reading(std::io::BufReader::new(f))
+            StreamState::Reading(std::io::BufReader::new(Source::File(f)))
         }
         _ => {
             if real.is_dir() {
@@ -1446,7 +1487,7 @@ fn open(p: &Project, rel: &str, op: Op) -> Result<Value, Problem> {
                 o.write(true).create(true).truncate(true);
             }
             let f = o.open(&real).map_err(|e| Problem::system(&e, rel))?;
-            StreamState::Writing(std::io::BufWriter::new(f))
+            StreamState::Writing(std::io::BufWriter::new(Sink::File(f)))
         }
     };
     Ok(Value::Stream(Stream::new(rel, state)))
@@ -1478,7 +1519,7 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
         _ => 0,
     };
     let mut state = s.state();
-    Ok(match (&mut *state, op) {
+    let done = match (&mut *state, op) {
         (StreamState::Standard(which), _) => on_standard(*which, op, data, wanted),
         (StreamState::Closed, Op::Close) => Ok(Value::Missing),
         (StreamState::Closed, _) => problem("closed", "the stream is closed"),
@@ -1519,7 +1560,15 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
         // Flushing what is read sends nothing.
         (StreamState::Reading(_), _) => Ok(Value::Missing),
         (StreamState::Writing(_), _) => Ok(Value::Missing),
-    })
+    };
+    // The problems of a pipe are about no path.
+    Ok(done.map_err(|e| {
+        if s.is_pipe() {
+            Problem { path: None, ..e }
+        } else {
+            e
+        }
+    }))
 }
 
 /// The next line of `r`, without its `\n` (and a `\r` before it):
@@ -1795,7 +1844,7 @@ pub fn in_browser(b: Browser) {
 }
 
 /// Whether this is WebAssembly without a system (the playground).
-const BARE_WASM: bool = cfg!(all(target_arch = "wasm32", not(target_os = "wasi")));
+pub(crate) const BARE_WASM: bool = cfg!(all(target_arch = "wasm32", not(target_os = "wasi")));
 
 /// `time now`.
 fn time_now() -> Option<i64> {
@@ -2093,6 +2142,16 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
             args.first().unwrap_or(&Value::Missing),
         )?)),
         Op::Exit => Ok(exit(args.first().unwrap_or(&Value::Missing))?),
+        Op::RunCommand | Op::RunCommandWaiting => {
+            let limit = crate::runtime::process::limit(op.name(), args.get(1))?;
+            crate::runtime::process::run_command(p, op.name(), &args[0], limit)?
+        }
+        Op::StartCommand => crate::runtime::process::start_command(p, op.name(), &args[0])?,
+        Op::WaitFor | Op::WaitForWaiting => {
+            let limit = crate::runtime::process::limit(op.name(), args.get(1))?;
+            crate::runtime::process::wait_for(op.name(), &args[0], limit)?
+        }
+        Op::EndProcess => crate::runtime::process::end_process(op.name(), &args[0])?,
     })
 }
 

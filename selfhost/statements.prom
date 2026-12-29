@@ -30,6 +30,7 @@ held has:
     moved: list of text                    "the handles given away so far: each the name, `\u{1}`, and how it was given away, as a message says it"
     outer_vars: table of variable          "inside a loop, the names of the flow made before the innermost one: a handle among them cannot be given away in it (E0412)"
     outer_loops: list of table of variable "inside a loop, the items of the loops around the innermost one, as `outer_vars`"
+    body: list of statement                "the body of the flow, to tell a name that only ever holds a standard stream (shared) from one that may hold another"
 
 # What the walk through a flow knows.
 walk has:
@@ -232,7 +233,57 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         log: an empty list
         type_at: table of integer
         type_texts: an empty list
-        held: held { moved: an empty list, outer_vars: table of variable, outer_loops: an empty list }
+        held: held { moved: an empty list, outer_vars: table of variable, outer_loops: an empty list, body: an empty list }
+
+# Whether every `set` of `name` in `statements` (and the blocks inside
+# them) sets it to a standard stream written out (`set out to standard
+# output`): such a name holds a shared handle (spec/system.md §11.1).
+flow standard_only statements as list of statement and name as text, gives yes/no:
+    set found to run standard_sets with statements: statements, name: name
+    finish with found is "standard"
+
+# What the `set` lines of `name` in `statements` set it to: "standard"
+# when each sets a standard stream, "other" when one sets anything else,
+# "" when there is none.
+flow standard_sets statements as list of statement and name as text, gives text:
+    set out to ""
+    for each s in statements:
+        set got to ""
+        when s is "set":
+            if name of s is name:
+                set got to "other"
+                set standard to run calls.standard_stream with value: value of s
+                if standard is not "":
+                    set got to "standard"
+        when s is "if":
+            set got to run standard_sets with statements: body of s, name: name
+            if got is not "other" and else_body of s is not missing:
+                set got_2 to run standard_sets with statements: else_body of s otherwise an empty list, name: name
+                if got_2 is not "":
+                    set got to got_2
+        when s is "when":
+            for each arm in arms of s:
+                if got is not "other":
+                    set got_3 to run standard_sets with statements: body of arm, name: name
+                    if got_3 is not "":
+                        set got to got_3
+            if got is not "other" and otherwise_body of s is not missing:
+                set got_4 to run standard_sets with statements: otherwise_body of s otherwise an empty list, name: name
+                if got_4 is not "":
+                    set got to got_4
+        when s is for_each:
+            set got to run standard_sets with statements: body of s, name: name
+        when s is for_range:
+            set got to run standard_sets with statements: body of s, name: name
+        when s is repeat_while:
+            set got to run standard_sets with statements: body of s, name: name
+        otherwise:
+            set got to ""
+        if got is "other":
+            finish with "other"
+        if got is "standard":
+            set out to "standard"
+    finish with out
 
 # Walk through a flow: its result type, its inputs, and its body.
 flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
@@ -244,7 +295,7 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
         # there with nothing unknown and no `one of` has no problem to
         # report, and is not resolved again.
         set flows_here to scene.symbols.flows[module of scene] otherwise table of checker.flow_info
-        set info to flows_here[name of f] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0 }
+        set info to flows_here[name of f] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0, takes: an empty list }
         set known to line of info is line of f and count of input_types of info is count of inputs of f
         set gives to ""
         if gives of f is not missing:
@@ -275,10 +326,15 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
             if vars has name of i:
                 set at to run places.word_span with book: book, line: line of i, col: col of i, steps: 0
                 add run checker.problem with book: book, code: "E0241", at: at, message: "input `" + name of i + "` is listed twice", notes: an empty list to found
-            set vars[name of i] to { kind: "input", ty: ty }
+            # An input the flow gives away is taken from its caller (spec/
+            # system.md §11.2): the flow holds it as its own.
+            set input_kind to "input"
+            if name of i is one of takes of info:
+                set input_kind to "taken"
+            set vars[name of i] to { kind: input_kind, ty: ty }
             add ty to input_types
         set blank_walk to run blank_walk with scene: scene, gives: gives
-        set w to blank_walk with vars: vars, diagnostics: found
+        set w to blank_walk with vars: vars, diagnostics: found, held: (blank_walk.held with body: body of f)
         if typing of w:
             for each ty in input_types:
                 set w to run values.logged with w: w, how: 3, line: 0, col: 0, end_line: 0, end_col: 0, t: ty
@@ -660,7 +716,7 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
             set now to run check_set with scene: scene, w: (now with ends: no), s: s
             # `set b to a` moves a handle (spec/system.md §11.2): `a` is
             # gone after, and `b` holds it, whatever it held before.
-            when value of s is "name":
+            when value of s is "name" or "field":
                 set now to run values.give_away with scene: scene, w: now, value: value of s, how: "given to `" + name of s + "`"
             otherwise:
                 set now to now
@@ -669,7 +725,7 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
         # A handle added to a list is given away (spec/system.md §11.2).
         when s is "add":
             set now to run check_statement with scene: scene, w: now, s: s
-            when value of s is "name":
+            when value of s is "name" or "field":
                 set now to run values.give_away with scene: scene, w: now, value: value of s, how: "added to `" + list of s + "`"
             otherwise:
                 set now to now
@@ -1051,7 +1107,7 @@ flow check_set scene as checker.scene and w as walk and s as statement, gives wa
             finish with run made_again with scene: scene, w: now, name: name of s, var: { kind: "set", ty: ty of now }, line: line of s, col: col of s
         if kind is not "set":
             set what to "the item of a `for each` loop"
-            if kind is "input":
+            if kind is "input" or kind is "taken":
                 set what to "an input of the flow"
             else if kind is "ask":
                 set what to "the answer of an `ask`"

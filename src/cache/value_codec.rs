@@ -92,7 +92,7 @@ impl Enc {
                 self.w.raw(b.as_slice());
             }
             // An open file is not data: what holds one is not kept.
-            Value::Stream(_) => return false,
+            Value::Stream(_) | Value::Process(_) => return false,
             // A table keyed by integers (its keys their decimal texts) has
             // a tag of its own.
             Value::Table(entries) => {

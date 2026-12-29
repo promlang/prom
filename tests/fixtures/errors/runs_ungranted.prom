@@ -1,0 +1,9 @@
+# expect: E0420
+# No program runs without `run` under `[permissions]` (spec/system.md
+# §7.2, §10): with none, running a program is an error at its line,
+# whether its name is written out or worked out while running.
+flow runs name as text, gives integer:
+    set a to run command { program: "git", arguments: ["status"] }
+    set c to command { program: name }
+    set b to run command c
+    finish with (exit_code of a otherwise 0) + (exit_code of b otherwise 0)

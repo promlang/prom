@@ -38,10 +38,11 @@ all=()
 while IFS= read -r f; do
     all+=("$f")
     # A project granted a folder to write tests files, folders and locks,
-    # and one granted environment variables tests them and the standard
-    # streams, which the playground does not have (spec/system.md §16.3):
-    # the checker refuses it there (E0421), and only there.
-    if grep -qs '^\(write\|environment\) *=' "$(dirname "$f")/prom.toml"; then continue; fi
+    # one granted environment variables tests them and the standard
+    # streams, and one granted programs to run runs them, which the
+    # playground does not have (spec/system.md §16.3): the checker refuses
+    # it there (E0421), and only there.
+    if grep -qs '^\(write\|environment\|run\) *=' "$(dirname "$f")/prom.toml"; then continue; fi
     if grep -q '^test ' "$f"; then tested+=("$f"); fi
 done < <(git ls-files '*.prom' | grep -v '^editors/' | sort)
 runs=()

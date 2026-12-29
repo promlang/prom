@@ -9,10 +9,12 @@ use std::sync::{Arc, OnceLock, Weak};
 
 mod bytes;
 pub(crate) mod count;
+mod process;
 mod stream;
 mod text;
 pub use bytes::{Bytes, hex_of};
-pub use stream::{Standard, State as StreamState, Stream};
+pub use process::{Core as ProcessCore, Process, Run as ProcessRun};
+pub use stream::{Sink, Source, Standard, State as StreamState, Stream};
 pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
@@ -53,6 +55,9 @@ pub enum Value {
     /// An open file (spec/system.md §8.5): a handle, never written as
     /// data; its JSON form only names it.
     Stream(Stream),
+    /// A program started by `start command` (spec/system.md §10.2): a
+    /// handle, as a stream is.
+    Process(Process),
 }
 
 // A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
@@ -1414,6 +1419,7 @@ impl Value {
             Value::Table(_) => "table",
             Value::Bytes(_) => "bytes",
             Value::Stream(_) => "stream",
+            Value::Process(_) => "process",
         }
     }
 
@@ -1439,6 +1445,7 @@ impl Value {
             ),
             Value::Bytes(b) => Json::Array(b.as_slice().iter().map(|&x| json!(x)).collect()),
             Value::Stream(s) => Json::String(format!("<stream of {}>", s.path())),
+            Value::Process(p) => Json::String(format!("<process of {}>", p.program())),
         }
     }
 
@@ -1537,6 +1544,7 @@ impl PartialEq for Value {
             (Table(a), Table(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
             (Stream(a), Stream(b)) => crate::value::Stream::same(a, b),
+            (Process(a), Process(b)) => crate::value::Process::same(a, b),
             _ => false,
         }
     }

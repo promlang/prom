@@ -86,6 +86,7 @@ permissions has:
     reads: list of text   "the folders it may read: whole, without `.` or `..`; `*` for every folder"
     writes: list of text  "the folders it may write, make and delete in, as `reads`"
     environment: list of text "the environment variables it may read, as written (`HOME`, `INVOICE_*`)"
+    programs: list of text "the programs it may run, as written (`git`, `tools/build.sh`, `*`)"
     root: text            "the project's folder, whole"
     home: text            "the home folder (`~`), whole; empty when it is not known"
     drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"
@@ -168,6 +169,7 @@ symbols has:
     files: table of yes/no               "every file under the root"
     fields: table of list of values.typed_field "for each record symbol, and each choice symbol and option (`<symbol>\u{1}<option>`), its fields with their types"
     variants: table of yes/no            "the choices whose options carry fields"
+    owned: table of yes/no               "the record and choice symbols that hold a handle, a stream or a process (spec/system.md §11.1)"
     choice_order: list of text           "every choice symbol, in the order of the files and the declarations"
     models: list of text                 "the names of the models"
     typing: yes/no                       "whether the types of the values of each flow are written down for lowering (`project.typing`)"
@@ -190,6 +192,7 @@ flow_info has:
     gives_type: text            "the type of its result, `optional ...` when it may give none; empty when it gives nothing"
     input_at: table of integer  "for each input name, its place in `inputs` (the first one, for a name listed twice)"
     line: integer               "the line of the flow, to tell it from another one of the same name"
+    takes: list of text         "the inputs, handles, that it gives away and so takes from its caller (spec/system.md §11.2)"
 
 # The declarations of a module, and where the checker is in it.
 unit has:
@@ -857,7 +860,7 @@ flow collect project as project and books as list of places.book, gives collecti
                     set inputs to an empty list
                     for each i in inputs of d:
                         add name of i to inputs
-                    set local_flows[name of d] to { inputs: inputs, input_types: an empty list, gives_type: "", input_at: table of integer, line: line of d }
+                    set local_flows[name of d] to { inputs: inputs, input_types: an empty list, gives_type: "", input_at: table of integer, line: line of d, takes: an empty list }
             if type_name is not "":
                 if type_name is one of "text", "number", "integer":
                     set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 0
@@ -890,6 +893,7 @@ flow collect project as project and books as list of places.book, gives collecti
         files: files
         fields: table of list of values.typed_field
         variants: table of yes/no
+        owned: table of yes/no
         choice_order: choice_order
         models: models of project
         typing: typing of project otherwise no
@@ -946,9 +950,167 @@ flow resolve_declared project as project and symbols as symbols, gives symbols:
                         set gives_type to ty of resolve_type
                         if gives_optional of d:
                             set gives_type to "optional " + gives_type
-                    set local_flows[name of d] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: line of d }
+                    set local_flows[name of d] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: line of d, takes: an empty list }
         set flows[name of m] to local_flows
-    finish with symbols with fields: fields, variants: variants, flows: flows
+    # The records and choices that hold a handle (spec/system.md §11.1),
+    # through each other.
+    set owned to table of yes/no
+    set changed to yes
+    repeat while changed:
+        set changed to no
+        for each key in keys of fields:
+            set sym to first of (key split by "\u{1}")
+            if not (owned has sym):
+                for each f in fields[key] otherwise an empty list:
+                    if not (owned has sym):
+                        set holds to run values.holds_handle with owned: owned, ty: ty of f
+                        if holds:
+                            set owned[sym] to yes
+                            set changed to yes
+    set now to symbols with fields: fields, variants: variants, flows: flows, owned: owned
+    finish with run find_takes with project: project, symbols: now
+
+# Which inputs each flow takes (spec/system.md §11.2): the handles among
+# them that it gives away, directly or by giving them to a flow that takes
+# them; worked out again until nothing changes, as flows run each other.
+flow find_takes project as project and symbols as symbols, gives symbols:
+    set flows to flows of symbols
+    set changed to yes
+    repeat while changed:
+        set changed to no
+        for each m in modules of project:
+            set local_flows to flows[name of m] otherwise table of flow_info
+            for each d in declarations of tree of m:
+                if d is "flow":
+                    set info to local_flows[name of d] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0, takes: an empty list }
+                    if line of info is line of d:
+                        set handles to an empty list
+                        set nth to 0
+                        for each t in input_types of info:
+                            set nth to nth + 1
+                            set owned to run values.is_owned with symbols: symbols, ty: t
+                            if owned and not (item nth of inputs of info is one of takes of info):
+                                add item nth of inputs of info to handles
+                        if count of handles is more than 0:
+                            set given to run given_away with symbols: (symbols with flows: flows), module: name of m, statements: body of d, names: handles
+                            if count of given is more than 0:
+                                set local_flows[name of d] to info with takes: takes of info + given
+                                set flows[name of m] to local_flows
+                                set changed to yes
+    finish with symbols with flows: flows
+
+# Which of `names`, the inputs of a flow that are handles, `statements`
+# give away (spec/system.md §11.2): given to a name by `set`, added to a
+# list, put in a list or a record written out, closed, or given to a flow
+# that takes it. What `values.give_away` gives away, by the names alone.
+flow given_away symbols as symbols and module as text and statements as list of statements.statement and names as list of text, gives list of text:
+    set out to an empty list
+    for each s in statements:
+        set found to an empty list
+        when s is "set":
+            set found to run away_in with value: value of s, whole: yes
+        when s is "add":
+            set found to run away_in with value: value of s, whole: yes
+        when s is "finish":
+            set v to value of s
+            if v is not missing:
+                set found to run away_in with value: v, whole: no
+        when s is expression:
+            set found to run away_in with value: value of s, whole: no
+        when s is "if":
+            set found to run given_away with statements: body of s
+            if else_body of s is not missing:
+                set in_else to run given_away with statements: else_body of s otherwise an empty list
+                set found to found + in_else
+        when s is "when":
+            for each arm in arms of s:
+                set in_arm to run given_away with statements: body of arm
+                set found to found + in_arm
+            if otherwise_body of s is not missing:
+                set in_otherwise to run given_away with statements: otherwise_body of s otherwise an empty list
+                set found to found + in_otherwise
+        when s is for_each:
+            set found to run given_away with statements: body of s
+        when s is for_range:
+            set found to run given_away with statements: body of s
+        when s is repeat_while:
+            set found to run given_away with statements: body of s
+        when s is hand_over:
+            set found to run run_takes with target: target of s, arguments: arguments of s
+        otherwise:
+            set found to an empty list
+        for each n in found:
+            if not (n is one of out):
+                add n to out
+    finish with out
+
+# Which of `names` the value `value` gives away: with `whole`, the value
+# itself (`set b to s`); put in a list or a record written out; closed; or
+# given to a flow that takes it.
+flow away_in symbols as symbols and module as text and value as values.expr and names as list of text and whole as yes/no, gives list of text:
+    when value is "name":
+        if whole and name of value is one of names:
+            finish with [name of value]
+        finish with an empty list
+    when value is "list":
+        set out to an empty list
+        for each item in items of value:
+            set in_item to run away_in with value: item, whole: yes
+            set out to out + in_item
+        finish with out
+    when value is "record":
+        set out_2 to an empty list
+        for each f in fields of value:
+            set in_field to run away_in with value: value of f, whole: yes
+            set out_2 to out_2 + in_field
+        finish with out_2
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is "close" and count of arguments of value is 1:
+                finish with run away_in with value: first of arguments of value, whole: yes
+            finish with an empty list
+        otherwise:
+            finish with an empty list
+    when value is "run":
+        finish with run run_takes with target: target of value, arguments: arguments of value
+    otherwise:
+        finish with an empty list
+
+# Which of `names` a `run` of `target` (or `hand over to`) gives away: the
+# inputs the flow takes, given by those names, written out or passed by
+# their own name.
+flow run_takes symbols as symbols and module as text and target as text and arguments as list of argument and names as list of text, gives list of text:
+    set parts to target split by "."
+    set home to module
+    if count of parts is 2:
+        set m to run resolve_module with symbols: symbols, module: module, name: item 1 of parts
+        set home to ""
+        if kind of m is "found":
+            set home to value of m
+    else if count of parts is not 1:
+        finish with an empty list
+    set info to (symbols.flows[home] otherwise table of flow_info)[last of parts]
+    if info is missing:
+        finish with an empty list
+    set takes to takes of info
+    if count of takes is 0:
+        finish with an empty list
+    set out to an empty list
+    set passed to an empty list
+    for each a in arguments:
+        add name of a to passed
+        if name of a is one of takes:
+            set given to value of a
+            when given is "name":
+                if name of given is one of names:
+                    add name of given to out
+            otherwise:
+                set out to out
+    for each t in takes:
+        if not (t is one of passed) and t is one of names:
+            add t to out
+    finish with out
 
 # Fields of a record or an option, with their types resolved quietly.
 flow typed_fields scene as scene and fields as list of field_decl, gives list of values.typed_field:
@@ -1191,6 +1353,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         if name of type is "entry kind":
             set entry_kind to run values.entry_kind_type
             finish with { ty: entry_kind, diagnostics: an empty list }
+        # Child processes (spec/system.md §10).
+        if name of type is "finished command":
+            finish with { ty: "finished command", diagnostics: an empty list }
+        if name of type is "stream use":
+            set stream_use to run values.stream_use_type
+            finish with { ty: stream_use, diagnostics: an empty list }
         set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
         if kind of r is "found":
             finish with { ty: value of r, diagnostics: an empty list }
@@ -1200,8 +1368,8 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             finish with { ty: "bytes", diagnostics: an empty list }
         # An open file (spec/system.md §8.5) and the plain `outcome` of an
         # operation that gives nothing (§6.2), likewise.
-        if name of type is "stream" and kind of r is not "ambiguous":
-            finish with { ty: "stream", diagnostics: an empty list }
+        if (name of type is one of "stream", "process", "command") and kind of r is not "ambiguous":
+            finish with { ty: name of type, diagnostics: an empty list }
         if name of type is "outcome" and kind of r is not "ambiguous":
             finish with { ty: "outcome of nothing", diagnostics: an empty list }
         if quiet:
@@ -1376,7 +1544,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
         set w to blank_walk with comparing: yes, typing: no
 
         # Inputs.
-        set info to flows[tested] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0 }
+        set info to flows[tested] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0, takes: an empty list }
         set names to inputs of info
         set given to an empty list
         for each i in inputs of t:

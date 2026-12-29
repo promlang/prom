@@ -1266,9 +1266,11 @@ copied (spec/system.md §11). The checker holds a flow to that:
 - `set b to s`, putting `s` in a list or a record, `add s to l` and `close
   s` give it away: using `s` after is an error (E0410), on any path that
   gets there. `set s to ...` makes `s` a new one.
-- Reading from it, writing to it and giving it to a flow with `run` only
-  lend it. A flow is lent the streams it is given and cannot give them
-  away (E0410).
+- Reading from it and writing to it only lend it. Giving it to a flow with
+  `run` lends it too, unless that flow gives it away (keeps it in a name
+  or a list, closes it): such a flow *takes* it, and `s` is gone after the
+  `run` (E0410 when used).
+- A record or list that holds a stream is held to the same rules (§5.20).
 - A stream is not compared (E0411).
 - A stream made before a loop is not given away inside it (E0412).
 
@@ -1360,6 +1362,77 @@ entry flow with its own arguments (`--flow` still builds one flow).
   program file or early exit (E0421). It uses standard output and error
   only written out as such (`write v to standard output`), not held in a
   name.
+
+### 5.20. Running other programs (advanced)
+
+A program can run other programs (spec/system.md §10): a compiler, `git`,
+a converter. No shell is used: the program and its arguments are given
+apart, so nothing in them is read as shell syntax.
+
+```prom
+flow version, gives text:
+    set r to run command:
+        program: "git"
+        arguments: ["--version"]
+    if exit_code of r is not 0:
+        stop with "git failed: " + (errors of r as text otherwise "")
+    finish with output of r as text otherwise ""
+```
+
+`command` and `finished command` are built-in records:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `program` | text | a name found on `PATH`, or a path from the project root |
+| `arguments` | list of text, optional | its arguments |
+| `folder` | text, optional | the folder it runs in, from the project root (the project root by default) |
+| `environment` | table of text, optional | variables added to prom's own, which it inherits |
+| `input` | bytes, optional | written to its standard input, which is then closed |
+| `output_to`, `errors_to` | `"piped"`, `"inherited"`, `"discarded"`, optional | where its standard output and error go (`"piped"`: read into the result) |
+| `exit_code` | integer, optional | of a `finished command`; missing when a signal ended it |
+| `output`, `errors` | bytes | of a `finished command`: what it wrote, when piped |
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `run command c` | finished command | runs `c` to its end |
+| `run command c, waiting at most 500` | finished command | the same, ending it after 500 ms (kind `"timed out"`) |
+| `run command c with input: data` | finished command | runs a copy of `c` with those fields |
+| `start command c` | process | starts it and goes on |
+| `input of p`, `output of p`, `errors of p` | stream | its standard streams, to write to and read from (§5.18) |
+| `wait for p` (`, waiting at most n`) | finished command | waits for it to end; what is left in its pipes is in `output` and `errors` |
+| `end process p` | | ends it now |
+
+`run command` and `start command` take a command, or its fields on the
+next lines (`run command:`), like `finish with reply:`. A program that
+runs and exits with 1 did not fail: read `exit_code`. `try` before them
+gives an outcome that fails with kind `"not found"` (no such program, or
+no such folder), `"not allowed"`, `refused` (not granted) or `"timed
+out"`.
+
+```prom
+flow numbered lines as text, gives text:
+    set p to start command { program: "cat", arguments: ["-n"] }
+    write lines to input of p
+    close input of p
+    set ended to wait for p
+    finish with output of ended as text otherwise ""
+```
+
+- **A program needs a grant**: `run = ["git", "tools/build.sh"]` under
+  `[permissions]` (a name, a path from the project root, or `"*"` for
+  any), or `prom run --allow run=git` for a single file. Without any, every
+  `run command` and `start command` is an error (E0420), and so is a name
+  written out that no grant has. A path, or a name worked out while
+  running, is checked when it runs: not granted, it fails with kind
+  `refused`.
+- **A process is a handle**, like a stream: one owner at a time (E0410 to
+  E0412). So is a record or list that holds a stream or a process: `set
+  b to job` gives the whole record away, and so does taking a stream out
+  of it (`set o to output of p`); reading through it (`read all of output
+  of p`) only lends it. A process whose last owner lets go of it without
+  `wait for` is ended and waited for.
+- `prom check` shows `runs programs` after `system`. The playground runs
+  no program (E0421).
 
 ## 6. Execution semantics
 

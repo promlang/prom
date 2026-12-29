@@ -428,6 +428,8 @@ impl<'p> Replay<'p, '_> {
             // An open file (spec/system.md §8.5), a handle: held as a
             // `dyn` value.
             "stream" => Type::Dyn,
+            // A child process (spec/system.md §10.2), a handle too.
+            "process" => Type::Dyn,
             _ => {
                 if let Some(inner) = text.strip_prefix("list of ") {
                     Type::List(self.ty(inner)?)
@@ -447,6 +449,10 @@ impl<'p> Replay<'p, '_> {
                     return Ok(self.types.builtin(crate::types::Builtin::Entry));
                 } else if text == "file details" {
                     return Ok(self.types.builtin(crate::types::Builtin::Details));
+                } else if text == "command" {
+                    return Ok(self.types.builtin(crate::types::Builtin::Command));
+                } else if text == "finished command" {
+                    return Ok(self.types.builtin(crate::types::Builtin::Finished));
                 } else if text.starts_with("record ") {
                     return self.record(text);
                 } else if text.starts_with("choice ") {

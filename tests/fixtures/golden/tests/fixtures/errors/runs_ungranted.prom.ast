@@ -1,0 +1,287 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 10,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 76,
+      "name": "runs",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 11,
+          "end_line": 5,
+          "end_col": 23,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 19,
+            "end_line": 5,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 31,
+        "end_line": 5,
+        "end_col": 38,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 67,
+          "name": "a",
+          "value": {
+            "kind": "call",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 67,
+            "function": {
+              "kind": "name",
+              "line": 6,
+              "col": 14,
+              "end_line": 6,
+              "end_col": 17,
+              "name": "run command"
+            },
+            "arguments": [
+              {
+                "kind": "record",
+                "line": 6,
+                "col": 26,
+                "end_line": 6,
+                "end_col": 67,
+                "type": null,
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 6,
+                    "col": 28,
+                    "end_line": 6,
+                    "end_col": 42,
+                    "name": "program",
+                    "value": {
+                      "kind": "text",
+                      "line": 6,
+                      "col": 37,
+                      "end_line": 6,
+                      "end_col": 42,
+                      "value": "git"
+                    }
+                  },
+                  {
+                    "kind": "field_value",
+                    "line": 6,
+                    "col": 44,
+                    "end_line": 6,
+                    "end_col": 65,
+                    "name": "arguments",
+                    "value": {
+                      "kind": "list",
+                      "line": 6,
+                      "col": 55,
+                      "end_line": 6,
+                      "end_col": 65,
+                      "items": [
+                        {
+                          "kind": "text",
+                          "line": 6,
+                          "col": 56,
+                          "end_line": 6,
+                          "end_col": 64,
+                          "value": "status"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 39,
+          "name": "c",
+          "value": {
+            "kind": "record",
+            "line": 7,
+            "col": 14,
+            "end_line": 7,
+            "end_col": 39,
+            "type": "command",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 7,
+                "col": 24,
+                "end_line": 7,
+                "end_col": 37,
+                "name": "program",
+                "value": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 33,
+                  "end_line": 7,
+                  "end_col": 37,
+                  "name": "name"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 27,
+          "name": "b",
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 14,
+            "end_line": 8,
+            "end_col": 27,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 14,
+              "end_line": 8,
+              "end_col": 17,
+              "name": "run command"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 8,
+                "col": 26,
+                "end_line": 8,
+                "end_col": 27,
+                "name": "c"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 75,
+          "value": {
+            "kind": "binary",
+            "line": 9,
+            "col": 18,
+            "end_line": 9,
+            "end_col": 75,
+            "op": "+",
+            "left": {
+              "kind": "call",
+              "line": 9,
+              "col": 18,
+              "end_line": 9,
+              "end_col": 44,
+              "function": {
+                "kind": "name",
+                "line": 9,
+                "col": 33,
+                "end_line": 9,
+                "end_col": 42,
+                "name": "value_or"
+              },
+              "arguments": [
+                {
+                  "kind": "field",
+                  "line": 9,
+                  "col": 18,
+                  "end_line": 9,
+                  "end_col": 32,
+                  "value": {
+                    "kind": "name",
+                    "line": 9,
+                    "col": 31,
+                    "end_line": 9,
+                    "end_col": 32,
+                    "name": "a"
+                  },
+                  "name": "exit_code"
+                },
+                {
+                  "kind": "integer",
+                  "line": 9,
+                  "col": 43,
+                  "end_line": 9,
+                  "end_col": 44,
+                  "value": 0
+                }
+              ]
+            },
+            "right": {
+              "kind": "call",
+              "line": 9,
+              "col": 49,
+              "end_line": 9,
+              "end_col": 75,
+              "function": {
+                "kind": "name",
+                "line": 9,
+                "col": 64,
+                "end_line": 9,
+                "end_col": 73,
+                "name": "value_or"
+              },
+              "arguments": [
+                {
+                  "kind": "field",
+                  "line": 9,
+                  "col": 49,
+                  "end_line": 9,
+                  "end_col": 63,
+                  "value": {
+                    "kind": "name",
+                    "line": 9,
+                    "col": 62,
+                    "end_line": 9,
+                    "end_col": 63,
+                    "name": "b"
+                  },
+                  "name": "exit_code"
+                },
+                {
+                  "kind": "integer",
+                  "line": 9,
+                  "col": 74,
+                  "end_line": 9,
+                  "end_col": 75,
+                  "value": 0
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

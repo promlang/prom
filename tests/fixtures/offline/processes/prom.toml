@@ -1,0 +1,10 @@
+[project]
+name = "processes"
+
+# The tests run `prom` itself, found where it runs (`program path`), which
+# no name or folder written here could grant on every machine: `*` grants
+# every program (spec/system.md §7.2, §10). The variables are for the
+# child, which reads them with the same grants.
+[permissions]
+run = ["*"]
+environment = ["PROM_FIXTURE_*"]

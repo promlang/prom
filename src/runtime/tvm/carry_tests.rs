@@ -106,6 +106,13 @@ fn program() -> Vec<(String, String)> {
     fixture("program", &["main.prom", "prom.toml"])
 }
 
+/// The offline tests of child processes (spec/system.md §10): commands,
+/// finished commands and processes. Carried, not run here: they run `prom`
+/// itself.
+fn processes() -> Vec<(String, String)> {
+    fixture("processes", &["main.prom", "prom.toml", "child.prom"])
+}
+
 /// The folder of the offline fixture `name`.
 fn fixture_dir(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -289,6 +296,7 @@ fn a_carried_program_is_the_program_made() {
         outcomes(),
         files(),
         program(),
+        processes(),
     ] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
@@ -494,6 +502,7 @@ fn bytes_that_are_not_a_lowered_program_are_refused() {
         outcomes(),
         files(),
         program(),
+        processes(),
     ] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);

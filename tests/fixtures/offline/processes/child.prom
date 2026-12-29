@@ -1,0 +1,43 @@
+# The program the tests of main.prom run, with `prom run child.prom
+# --program -- <what> ...`: it does what its first argument says, so that
+# the tests need no program but `prom` itself, on every system.
+
+flow main, gives integer:
+    set args to program arguments
+    if count of args is 0:
+        write "usage: child <what>\n" to standard error
+        finish with 2
+    set what to first of args
+    if what is "echo":
+        # Standard input to standard output, the other arguments after it;
+        # the exit code is their count.
+        set got to read all of standard input
+        write got to standard output
+        for each a in items 2 to (count of args) of args:
+            write a + "\n" to standard output
+        write "echoed\n" to standard error
+        finish with count of args - 1
+    if what is "variable":
+        write environment variable "PROM_FIXTURE_CHILD" otherwise "unset" to standard output
+        finish with 0
+    if what is "folder":
+        write name part of current folder to standard output
+        finish with 0
+    if what is "lines":
+        # Each line of standard input back, numbered, until it ends.
+        set n to 0
+        set line to read line from standard input
+        repeat while line is not missing:
+            set n to n + 1
+            write n as text + ": " + (line otherwise "") + "\n" to standard output
+            set line to read line from standard input
+        finish with 0
+    if what is "spin":
+        # Never ends by itself: it is ended when its time runs out.
+        set n to 0
+        for each i from 1 to 1000000:
+            for each j from 1 to 1000000:
+                set n to (n + i * j) mod 1000
+        finish with n
+    write "unknown: " + what + "\n" to standard error
+    finish with 3

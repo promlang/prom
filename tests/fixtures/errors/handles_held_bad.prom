@@ -1,0 +1,69 @@
+# expect: E0410 E0411 E0412
+# Every handle (spec/system.md §11), a stream or a process, and every
+# record or list that holds one, has one owner at a time: giving the
+# record to another name gives the handle with it, and taking a handle out
+# of a field gives the whole record away (E0410). A flow that keeps an
+# input it is given takes it: the caller's name is gone after the call
+# (E0410), and a flow that only lends it does not. Two processes are never compared (E0411), and a record that
+# holds a handle, made before a loop, is not given away inside it (E0412).
+job has:
+    name: text
+    log: stream
+
+flow record_moved:
+    set s to open file "notes.txt" for reading
+    set j to job { name: "a", log: s }
+    set l to read line from s
+    set other to j
+    set m to read line from log of j
+
+flow field_taken:
+    set s to open file "notes.txt" for reading
+    set j to job { name: "a", log: s }
+    set l to log of j
+    set m to read line from log of j
+
+flow keep s as stream:
+    set kept to s
+    close kept
+
+flow taken_by_a_flow:
+    set s to open file "notes.txt" for reading
+    run keep with s: s
+    set l to read line from s
+
+flow ends p as process:
+    end process p
+
+flow keeps p as process:
+    set all to [p]
+
+flow process_taken p as process:
+    run ends with p: p
+    run keeps with p: p
+    end process p
+
+flow compared p as process and q as process, gives yes/no:
+    finish with p is q
+
+flow in_a_loop:
+    set s to open file "notes.txt" for reading
+    set j to job { name: "a", log: s }
+    for each i from 1 to 3:
+        set all to [j]
+
+# Fine: a record that holds a stream used through it, lent to a flow, then
+# given away once; the standard streams, shared.
+flow fine:
+    set s to open file "notes.txt" for reading
+    set j to job { name: "a", log: s }
+    set l to read line from log of j
+    run lend with j: j
+    set all to [j]
+    set out to standard output
+    set copy to out
+    write "a" to out
+    write "b" to copy
+
+flow lend j as job:
+    set l to read line from log of j

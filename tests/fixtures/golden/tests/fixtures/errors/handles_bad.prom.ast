@@ -2,7 +2,7 @@
   "kind": "file",
   "line": 1,
   "col": 1,
-  "end_line": 53,
+  "end_line": 58,
   "end_col": 1,
   "declarations": [
     {
@@ -477,15 +477,16 @@
       "line": 28,
       "col": 1,
       "end_line": 31,
-      "end_col": 23,
-      "name": "compared",
+      "end_col": 30,
+      "name": "taken",
       "inputs": [],
       "gives": {
-        "kind": "yes_no_type",
+        "kind": "named_type",
         "line": 28,
-        "col": 22,
+        "col": 19,
         "end_line": 28,
-        "end_col": 28
+        "end_col": 24,
+        "name": "bytes"
       },
       "gives_optional": false,
       "has_syntax_errors": false,
@@ -524,34 +525,34 @@
           }
         },
         {
-          "kind": "set",
+          "kind": "expression",
           "line": 30,
           "col": 5,
           "end_line": 30,
-          "end_col": 47,
-          "name": "t",
+          "end_col": 23,
           "value": {
-            "kind": "call",
+            "kind": "run",
             "line": 30,
-            "col": 14,
+            "col": 5,
             "end_line": 30,
-            "end_col": 47,
-            "function": {
-              "kind": "name",
-              "line": 30,
-              "col": 14,
-              "end_line": 30,
-              "end_col": 18,
-              "name": "open file for reading"
-            },
+            "end_col": 23,
+            "target": "lent",
             "arguments": [
               {
-                "kind": "text",
+                "kind": "argument",
                 "line": 30,
-                "col": 24,
+                "col": 19,
                 "end_line": 30,
-                "end_col": 35,
-                "value": "notes.txt"
+                "end_col": 23,
+                "name": "s",
+                "value": {
+                  "kind": "name",
+                  "line": 30,
+                  "col": 22,
+                  "end_line": 30,
+                  "end_col": 23,
+                  "name": "s"
+                }
               }
             ]
           }
@@ -561,30 +562,31 @@
           "line": 31,
           "col": 5,
           "end_line": 31,
-          "end_col": 23,
+          "end_col": 30,
           "value": {
-            "kind": "binary",
+            "kind": "call",
             "line": 31,
             "col": 17,
             "end_line": 31,
-            "end_col": 23,
-            "op": "==",
-            "left": {
+            "end_col": 30,
+            "function": {
               "kind": "name",
               "line": 31,
               "col": 17,
               "end_line": 31,
-              "end_col": 18,
-              "name": "s"
+              "end_col": 21,
+              "name": "read all of"
             },
-            "right": {
-              "kind": "name",
-              "line": 31,
-              "col": 22,
-              "end_line": 31,
-              "end_col": 23,
-              "name": "t"
-            }
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 31,
+                "col": 29,
+                "end_line": 31,
+                "end_col": 30,
+                "name": "s"
+              }
+            ]
           }
         }
       ]
@@ -594,10 +596,16 @@
       "line": 33,
       "col": 1,
       "end_line": 36,
-      "end_col": 16,
-      "name": "in_a_loop",
+      "end_col": 23,
+      "name": "compared",
       "inputs": [],
-      "gives": null,
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 33,
+        "col": 22,
+        "end_line": 33,
+        "end_col": 28
+      },
       "gives_optional": false,
       "has_syntax_errors": false,
       "body": [
@@ -635,55 +643,166 @@
           }
         },
         {
-          "kind": "for_range",
+          "kind": "set",
           "line": 35,
           "col": 5,
+          "end_line": 35,
+          "end_col": 47,
+          "name": "t",
+          "value": {
+            "kind": "call",
+            "line": 35,
+            "col": 14,
+            "end_line": 35,
+            "end_col": 47,
+            "function": {
+              "kind": "name",
+              "line": 35,
+              "col": 14,
+              "end_line": 35,
+              "end_col": 18,
+              "name": "open file for reading"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 35,
+                "col": 24,
+                "end_line": 35,
+                "end_col": 35,
+                "value": "notes.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 36,
+          "col": 5,
           "end_line": 36,
+          "end_col": 23,
+          "value": {
+            "kind": "binary",
+            "line": 36,
+            "col": 17,
+            "end_line": 36,
+            "end_col": 23,
+            "op": "==",
+            "left": {
+              "kind": "name",
+              "line": 36,
+              "col": 17,
+              "end_line": 36,
+              "end_col": 18,
+              "name": "s"
+            },
+            "right": {
+              "kind": "name",
+              "line": 36,
+              "col": 22,
+              "end_line": 36,
+              "end_col": 23,
+              "name": "t"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 38,
+      "col": 1,
+      "end_line": 41,
+      "end_col": 16,
+      "name": "in_a_loop",
+      "inputs": [],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 39,
+          "col": 5,
+          "end_line": 39,
+          "end_col": 47,
+          "name": "s",
+          "value": {
+            "kind": "call",
+            "line": 39,
+            "col": 14,
+            "end_line": 39,
+            "end_col": 47,
+            "function": {
+              "kind": "name",
+              "line": 39,
+              "col": 14,
+              "end_line": 39,
+              "end_col": 18,
+              "name": "open file for reading"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 39,
+                "col": 24,
+                "end_line": 39,
+                "end_col": 35,
+                "value": "notes.txt"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "for_range",
+          "line": 40,
+          "col": 5,
+          "end_line": 41,
           "end_col": 16,
           "variable": "i",
           "from": {
             "kind": "integer",
-            "line": 35,
+            "line": 40,
             "col": 21,
-            "end_line": 35,
+            "end_line": 40,
             "end_col": 22,
             "value": 1
           },
           "to": {
             "kind": "integer",
-            "line": 35,
+            "line": 40,
             "col": 26,
-            "end_line": 35,
+            "end_line": 40,
             "end_col": 27,
             "value": 3
           },
           "body": [
             {
               "kind": "expression",
-              "line": 36,
+              "line": 41,
               "col": 9,
-              "end_line": 36,
+              "end_line": 41,
               "end_col": 16,
               "value": {
                 "kind": "call",
-                "line": 36,
+                "line": 41,
                 "col": 9,
-                "end_line": 36,
+                "end_line": 41,
                 "end_col": 16,
                 "function": {
                   "kind": "name",
-                  "line": 36,
+                  "line": 41,
                   "col": 9,
-                  "end_line": 36,
+                  "end_line": 41,
                   "end_col": 14,
                   "name": "close"
                 },
                 "arguments": [
                   {
                     "kind": "name",
-                    "line": 36,
+                    "line": 41,
                     "col": 15,
-                    "end_line": 36,
+                    "end_line": 41,
                     "end_col": 16,
                     "name": "s"
                   }
@@ -696,17 +815,17 @@
     },
     {
       "kind": "flow",
-      "line": 40,
+      "line": 45,
       "col": 1,
-      "end_line": 49,
+      "end_line": 54,
       "end_col": 31,
       "name": "fine",
       "inputs": [],
       "gives": {
         "kind": "named_type",
-        "line": 40,
+        "line": 45,
         "col": 18,
-        "end_line": 40,
+        "end_line": 45,
         "end_col": 22,
         "name": "text"
       },
@@ -715,31 +834,31 @@
       "body": [
         {
           "kind": "set",
-          "line": 41,
+          "line": 46,
           "col": 5,
-          "end_line": 41,
+          "end_line": 46,
           "end_col": 47,
           "name": "s",
           "value": {
             "kind": "call",
-            "line": 41,
+            "line": 46,
             "col": 14,
-            "end_line": 41,
+            "end_line": 46,
             "end_col": 47,
             "function": {
               "kind": "name",
-              "line": 41,
+              "line": 46,
               "col": 14,
-              "end_line": 41,
+              "end_line": 46,
               "end_col": 18,
               "name": "open file for reading"
             },
             "arguments": [
               {
                 "kind": "text",
-                "line": 41,
+                "line": 46,
                 "col": 24,
-                "end_line": 41,
+                "end_line": 46,
                 "end_col": 35,
                 "value": "notes.txt"
               }
@@ -748,188 +867,24 @@
         },
         {
           "kind": "set",
-          "line": 42,
-          "col": 5,
-          "end_line": 42,
-          "end_col": 30,
-          "name": "l",
-          "value": {
-            "kind": "call",
-            "line": 42,
-            "col": 14,
-            "end_line": 42,
-            "end_col": 30,
-            "function": {
-              "kind": "name",
-              "line": 42,
-              "col": 14,
-              "end_line": 42,
-              "end_col": 18,
-              "name": "read line from"
-            },
-            "arguments": [
-              {
-                "kind": "name",
-                "line": 42,
-                "col": 29,
-                "end_line": 42,
-                "end_col": 30,
-                "name": "s"
-              }
-            ]
-          }
-        },
-        {
-          "kind": "expression",
-          "line": 43,
-          "col": 5,
-          "end_line": 43,
-          "end_col": 28,
-          "value": {
-            "kind": "run",
-            "line": 43,
-            "col": 5,
-            "end_line": 43,
-            "end_col": 28,
-            "target": "lent_fine",
-            "arguments": [
-              {
-                "kind": "argument",
-                "line": 43,
-                "col": 24,
-                "end_line": 43,
-                "end_col": 28,
-                "name": "s",
-                "value": {
-                  "kind": "name",
-                  "line": 43,
-                  "col": 27,
-                  "end_line": 43,
-                  "end_col": 28,
-                  "name": "s"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "kind": "if",
-          "line": 44,
-          "col": 5,
-          "end_line": 46,
-          "end_col": 51,
-          "condition": {
-            "kind": "binary",
-            "line": 44,
-            "col": 8,
-            "end_line": 44,
-            "end_col": 20,
-            "op": "==",
-            "left": {
-              "kind": "name",
-              "line": 44,
-              "col": 8,
-              "end_line": 44,
-              "end_col": 9,
-              "name": "l"
-            },
-            "right": {
-              "kind": "missing",
-              "line": 44,
-              "col": 13,
-              "end_line": 44,
-              "end_col": 20
-            }
-          },
-          "body": [
-            {
-              "kind": "expression",
-              "line": 45,
-              "col": 9,
-              "end_line": 45,
-              "end_col": 16,
-              "value": {
-                "kind": "call",
-                "line": 45,
-                "col": 9,
-                "end_line": 45,
-                "end_col": 16,
-                "function": {
-                  "kind": "name",
-                  "line": 45,
-                  "col": 9,
-                  "end_line": 45,
-                  "end_col": 14,
-                  "name": "close"
-                },
-                "arguments": [
-                  {
-                    "kind": "name",
-                    "line": 45,
-                    "col": 15,
-                    "end_line": 45,
-                    "end_col": 16,
-                    "name": "s"
-                  }
-                ]
-              }
-            },
-            {
-              "kind": "set",
-              "line": 46,
-              "col": 9,
-              "end_line": 46,
-              "end_col": 51,
-              "name": "s",
-              "value": {
-                "kind": "call",
-                "line": 46,
-                "col": 18,
-                "end_line": 46,
-                "end_col": 51,
-                "function": {
-                  "kind": "name",
-                  "line": 46,
-                  "col": 18,
-                  "end_line": 46,
-                  "end_col": 22,
-                  "name": "open file for reading"
-                },
-                "arguments": [
-                  {
-                    "kind": "text",
-                    "line": 46,
-                    "col": 28,
-                    "end_line": 46,
-                    "end_col": 39,
-                    "value": "notes.txt"
-                  }
-                ]
-              }
-            }
-          ],
-          "else_body": null
-        },
-        {
-          "kind": "set",
           "line": 47,
           "col": 5,
           "end_line": 47,
           "end_col": 30,
-          "name": "rest",
+          "name": "l",
           "value": {
             "kind": "call",
             "line": 47,
-            "col": 17,
+            "col": 14,
             "end_line": 47,
             "end_col": 30,
             "function": {
               "kind": "name",
               "line": 47,
-              "col": 17,
+              "col": 14,
               "end_line": 47,
-              "end_col": 21,
-              "name": "read all of"
+              "end_col": 18,
+              "name": "read line from"
             },
             "arguments": [
               {
@@ -948,27 +903,191 @@
           "line": 48,
           "col": 5,
           "end_line": 48,
-          "end_col": 12,
+          "end_col": 28,
           "value": {
-            "kind": "call",
+            "kind": "run",
             "line": 48,
             "col": 5,
             "end_line": 48,
+            "end_col": 28,
+            "target": "lent_fine",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 48,
+                "col": 24,
+                "end_line": 48,
+                "end_col": 28,
+                "name": "s",
+                "value": {
+                  "kind": "name",
+                  "line": 48,
+                  "col": 27,
+                  "end_line": 48,
+                  "end_col": 28,
+                  "name": "s"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "if",
+          "line": 49,
+          "col": 5,
+          "end_line": 51,
+          "end_col": 51,
+          "condition": {
+            "kind": "binary",
+            "line": 49,
+            "col": 8,
+            "end_line": 49,
+            "end_col": 20,
+            "op": "==",
+            "left": {
+              "kind": "name",
+              "line": 49,
+              "col": 8,
+              "end_line": 49,
+              "end_col": 9,
+              "name": "l"
+            },
+            "right": {
+              "kind": "missing",
+              "line": 49,
+              "col": 13,
+              "end_line": 49,
+              "end_col": 20
+            }
+          },
+          "body": [
+            {
+              "kind": "expression",
+              "line": 50,
+              "col": 9,
+              "end_line": 50,
+              "end_col": 16,
+              "value": {
+                "kind": "call",
+                "line": 50,
+                "col": 9,
+                "end_line": 50,
+                "end_col": 16,
+                "function": {
+                  "kind": "name",
+                  "line": 50,
+                  "col": 9,
+                  "end_line": 50,
+                  "end_col": 14,
+                  "name": "close"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 50,
+                    "col": 15,
+                    "end_line": 50,
+                    "end_col": 16,
+                    "name": "s"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "set",
+              "line": 51,
+              "col": 9,
+              "end_line": 51,
+              "end_col": 51,
+              "name": "s",
+              "value": {
+                "kind": "call",
+                "line": 51,
+                "col": 18,
+                "end_line": 51,
+                "end_col": 51,
+                "function": {
+                  "kind": "name",
+                  "line": 51,
+                  "col": 18,
+                  "end_line": 51,
+                  "end_col": 22,
+                  "name": "open file for reading"
+                },
+                "arguments": [
+                  {
+                    "kind": "text",
+                    "line": 51,
+                    "col": 28,
+                    "end_line": 51,
+                    "end_col": 39,
+                    "value": "notes.txt"
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "set",
+          "line": 52,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 30,
+          "name": "rest",
+          "value": {
+            "kind": "call",
+            "line": 52,
+            "col": 17,
+            "end_line": 52,
+            "end_col": 30,
+            "function": {
+              "kind": "name",
+              "line": 52,
+              "col": 17,
+              "end_line": 52,
+              "end_col": 21,
+              "name": "read all of"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 52,
+                "col": 29,
+                "end_line": 52,
+                "end_col": 30,
+                "name": "s"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 53,
+          "col": 5,
+          "end_line": 53,
+          "end_col": 12,
+          "value": {
+            "kind": "call",
+            "line": 53,
+            "col": 5,
+            "end_line": 53,
             "end_col": 12,
             "function": {
               "kind": "name",
-              "line": 48,
+              "line": 53,
               "col": 5,
-              "end_line": 48,
+              "end_line": 53,
               "end_col": 10,
               "name": "close"
             },
             "arguments": [
               {
                 "kind": "name",
-                "line": 48,
+                "line": 53,
                 "col": 11,
-                "end_line": 48,
+                "end_line": 53,
                 "end_col": 12,
                 "name": "s"
               }
@@ -977,38 +1096,38 @@
         },
         {
           "kind": "finish",
-          "line": 49,
+          "line": 54,
           "col": 5,
-          "end_line": 49,
+          "end_line": 54,
           "end_col": 31,
           "value": {
             "kind": "call",
-            "line": 49,
+            "line": 54,
             "col": 17,
-            "end_line": 49,
+            "end_line": 54,
             "end_col": 31,
             "function": {
               "kind": "name",
-              "line": 49,
+              "line": 54,
               "col": 19,
-              "end_line": 49,
+              "end_line": 54,
               "end_col": 28,
               "name": "value_or"
             },
             "arguments": [
               {
                 "kind": "name",
-                "line": 49,
+                "line": 54,
                 "col": 17,
-                "end_line": 49,
+                "end_line": 54,
                 "end_col": 18,
                 "name": "l"
               },
               {
                 "kind": "text",
-                "line": 49,
+                "line": 54,
                 "col": 29,
-                "end_line": 49,
+                "end_line": 54,
                 "end_col": 31,
                 "value": ""
               }
@@ -1019,24 +1138,24 @@
     },
     {
       "kind": "flow",
-      "line": 51,
+      "line": 56,
       "col": 1,
-      "end_line": 52,
+      "end_line": 57,
       "end_col": 39,
       "name": "lent_fine",
       "inputs": [
         {
           "kind": "input",
-          "line": 51,
+          "line": 56,
           "col": 16,
-          "end_line": 51,
+          "end_line": 56,
           "end_col": 27,
           "name": "s",
           "type": {
             "kind": "named_type",
-            "line": 51,
+            "line": 56,
             "col": 21,
-            "end_line": 51,
+            "end_line": 56,
             "end_col": 27,
             "name": "stream"
           }
@@ -1048,39 +1167,39 @@
       "body": [
         {
           "kind": "set",
-          "line": 52,
+          "line": 57,
           "col": 5,
-          "end_line": 52,
+          "end_line": 57,
           "end_col": 39,
           "name": "n",
           "value": {
             "kind": "call",
-            "line": 52,
+            "line": 57,
             "col": 14,
-            "end_line": 52,
+            "end_line": 57,
             "end_col": 39,
             "function": {
               "kind": "name",
-              "line": 52,
+              "line": 57,
               "col": 14,
-              "end_line": 52,
+              "end_line": 57,
               "end_col": 18,
               "name": "read up to bytes from"
             },
             "arguments": [
               {
                 "kind": "integer",
-                "line": 52,
+                "line": 57,
                 "col": 25,
-                "end_line": 52,
+                "end_line": 57,
                 "end_col": 26,
                 "value": 4
               },
               {
                 "kind": "name",
-                "line": 52,
+                "line": 57,
                 "col": 38,
-                "end_line": 52,
+                "end_line": 57,
                 "end_col": 39,
                 "name": "s"
               }

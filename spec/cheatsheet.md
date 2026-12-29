@@ -26,6 +26,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | Folders written | `prom.toml`, `[permissions]` `write = ["out"]` (needed even inside the project); a single file: `prom run f.prom --allow write=out` |
 | Environment variables read | `prom.toml`, `[permissions]` `environment = ["HOME", "INVOICE_*"]`; a single file: `prom run f.prom --allow environment=HOME` |
 | A program's entry flow | `prom.toml`, `[program]` `main = "/cli/main.main"`: `flow main, gives integer:`, the exit code |
+| Programs run | `prom.toml`, `[permissions]` `run = ["git", "tools/build.sh"]` (`"*"`: any); a single file: `prom run f.prom --allow run=git` |
 
 ## Declarations
 
@@ -172,6 +173,8 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `environment variable "HOME"`, `environment variables` | a variable (text, optional), or all the project may read (table of text); needs `environment` under `[permissions]` |
 | `write v to standard output`, `read line from standard input`, `standard error is a terminal` | the standard streams, streams like open files |
 | `exit with code 2` | ends a program at once with that exit code |
+| `set r to run command { program: "git", arguments: ["status"] }` | runs a program to its end (no shell): `exit_code of r`, `output of r`, `errors of r`; `, waiting at most 500` ends it after 500 ms (core.md §5.20) |
+| `set p to start command c`, `wait for p`, `end process p` | a program that keeps running: `write v to input of p`, `read all of output of p`; one owner at a time |
 | `hold lock on file p:` (`, if free`) | the block runs holding a lock other processes wait for (or skip it); let go when the block ends |
 | `set r to try write v to file p` | an `outcome`: `done`, or `failed` with its `problem` |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |

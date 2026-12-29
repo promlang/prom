@@ -2033,6 +2033,10 @@ fn permissions_record(p: &Project) -> Value {
                     .collect(),
             ),
         ),
+        (
+            "programs",
+            Value::list(grants.run.iter().map(|n| Value::text(n.as_str())).collect()),
+        ),
         ("root", Value::text(crate::permissions::slashed(&p.root))),
         ("home", Value::text(home)),
         ("drive", Value::text(crate::permissions::drive(&p.root))),

@@ -1,0 +1,139 @@
+# Child processes (spec/system.md §10): programs run to their end, or
+# started and waited for, their standard streams piped, given or not; the
+# `run` permission; and handles (§11) held in records and lists. The
+# program run is `prom` itself (`program path`), running child.prom, so
+# that the tests are the same on every system.
+
+# The command that runs child.prom with `args`.
+flow child args as list of text, gives command:
+    finish with command:
+        program: program path
+        arguments: ["run", "child.prom", "--program", "--"] + args
+
+# A program run to its end: what it wrote, and its exit code.
+flow ran, gives list of text:
+    set c to run child with args: ["echo", "a", "b"]
+    set r to run command c with input: "in\n" as bytes
+    set errors to errors of r as text otherwise "?"
+    # What `prom` itself may say on standard error before (with
+    # PROM_TYPED_STATS, say) is not the program's.
+    set got to output of r as text otherwise "?", (errors ends with "echoed\n") as text
+    add (exit_code of r otherwise -1) as text to got
+    finish with got
+
+# The same, lowered whole by lower.prom: no record written out, no `when`;
+# a program that does not start stops it.
+flow version c as command, gives text:
+    set r to try run command c or stop
+    finish with output of r as text otherwise "?"
+
+# A variable given to the child, and the folder it runs in: the project's,
+# by default.
+flow given, gives list of text:
+    set c to run child with args: ["variable"]
+    set table to table of text
+    set table["PROM_FIXTURE_CHILD"] to "given"
+    set r to run command c with environment: table
+    set f to run child with args: ["folder"]
+    set in_project to run command f
+    set folder to output of in_project as text otherwise "?"
+    set got to output of r as text otherwise "?", (folder is name part of project folder) as text
+    finish with got
+
+# A program started, written to and read from while it runs, then waited
+# for.
+flow started, gives list of text:
+    set c to run child with args: ["lines"]
+    set p to start command c
+    write "one\n" to input of p
+    write "two\n" to input of p
+    close input of p
+    set first_line to read line from output of p
+    set ended to wait for p
+    finish with first_line otherwise "?", output of ended as text otherwise "?" and (exit_code of ended otherwise -1) as text
+
+# A time limit reached ends the program, a failure of kind `timed out`;
+# `end process` ends one at once.
+flow limits, gives list of text:
+    set got to an empty list
+    set spin to run child with args: ["spin"]
+    set r to try run command spin, waiting at most 300
+    when r is failed:
+        add kind of problem of r as text to got
+    otherwise:
+        add "ended" to got
+    set p to start command spin
+    set w to try wait for p, waiting at most 300
+    when w is failed:
+        add kind of problem of w as text to got
+    otherwise:
+        add "ended" to got
+    set q to start command spin
+    end process q
+    set e to wait for q
+    add ((exit_code of e otherwise -1) is not 0) as text to got
+    finish with got
+
+# What does not start: no such program, a folder that is not there.
+flow not_started, gives list of text:
+    set got to an empty list
+    set r to try run command { program: "prom-fixture-no-such-program" }
+    when r is failed:
+        add kind of problem of r as text to got
+    otherwise:
+        add "ran" to got
+    set c to run child with args: ["folder"]
+    set f to try run command c with folder: "no-such-folder"
+    when f is failed:
+        add kind of problem of f as text to got
+    otherwise:
+        add "ran" to got
+    finish with got
+
+# Standard output discarded, standard error inherited: neither is read.
+flow not_piped, gives list of text:
+    set c to run child with args: ["echo"]
+    set r to run command c with output_to: "discarded", errors_to: "discarded"
+    finish with output of r as text otherwise "?", errors of r as text otherwise "?" and (exit_code of r otherwise -1) as text
+
+job has:
+    name: text
+    process: process
+
+# Handles held in a record and a list, used through them, and taken out
+# (spec/system.md §11): the record is given away whole.
+flow held, gives list of text:
+    set c to run child with args: ["echo", "x"]
+    set j to job { name: "echo", process: start command c }
+    close input of process of j
+    set jobs to [j]
+    set got to an empty list
+    for each k in jobs:
+        set r to wait for process of k
+        add name of k + ": " + (output of r as text otherwise "?") to got
+    finish with got
+
+test "a program run to its end" for ran:
+    expect result: "in\na\nb\n", "yes" and "2"
+
+test "run command, lowered whole" for version:
+    c: command { program: "prom-fixture-no-such-program" }
+    expect stop: "no program named \"prom-fixture-no-such-program\" was found on PATH"
+
+test "a variable and a folder given" for given:
+    expect result: "given", "yes"
+
+test "a program started and waited for" for started:
+    expect result: "1: one", "2: two\n" and "0"
+
+test "time limits and ending a program" for limits:
+    expect result: "timed out", "timed out" and "yes"
+
+test "what does not start" for not_started:
+    expect result: "not found", "not found"
+
+test "streams not piped" for not_piped:
+    expect result: "", "" and "0"
+
+test "handles in a record and a list" for held:
+    expect result: ["echo: x\n"]

@@ -221,8 +221,9 @@ flow ty_new st as state and text as text, gives state:
     set simple to ""
     if text is one of "text", "bytes", "number", "integer", "yes/no", "missing", "nothing":
         set simple to text
-    # A stream (spec/system.md §8.5), a handle, is held as a `dyn` value.
-    if text is one of "unknown", "stream":
+    # A stream (spec/system.md §8.5) and a process (§10.2), handles, are
+    # held as `dyn` values.
+    if text is one of "unknown", "stream", "process":
         set simple to "dyn"
     if simple is not "":
         finish with run interned_of with st: st, kind: simple, inner: 0
@@ -247,6 +248,10 @@ flow ty_new st as state and text as text, gives state:
         finish with run builtin with st: st, kind: "entry"
     if text is "file details":
         finish with run builtin with st: st, kind: "details"
+    if text is "command":
+        finish with run command_builtin with st: st, kind: "command"
+    if text is "finished command":
+        finish with run command_builtin with st: st, kind: "finished"
     if text starts with "record ":
         finish with run record_of with st: st, symbol: text
     if text starts with "choice ":
@@ -390,6 +395,46 @@ flow builtin st as state and kind as text, gives state:
     if kind is "entry":
         set fields to field_type { name: "name", ty: text, optional: no }, field_type { name: "kind", ty: kind_type, optional: no }, field_type { name: "size", ty: int, optional: no } and field_type { name: "modified", ty: int, optional: no }
     set now to run set_fields with st: now, t: id, fields: fields
+    finish with now with got: id
+
+# `command` (`kind` "command") or `finished command` (`kind` "finished"),
+# with their fields (spec/system.md §10.1, `Types::command_fields`).
+flow command_builtin st as state and kind as text, gives state:
+    set now to run interned_of with st: st, kind: kind, inner: 0
+    set id to got of now
+    if fields of now has id:
+        finish with now
+    set now to run interned_of with st: now, kind: "text", inner: 0
+    set text to got of now
+    set now to run interned_of with st: now, kind: "integer", inner: 0
+    set int to got of now
+    set now to run interned_of with st: now, kind: "bytes", inner: 0
+    set bytes to got of now
+    if kind is "finished":
+        set now to run interned_of with st: now, kind: "optional", inner: int
+        set code to got of now
+        set fields to field_type { name: "exit_code", ty: code, optional: yes }, field_type { name: "output", ty: bytes, optional: no } and field_type { name: "errors", ty: bytes, optional: no }
+        set now to run set_fields with st: now, t: id, fields: fields
+        finish with now with got: id
+    set uses_names to "piped", "inherited" and "discarded"
+    set now to run intern with st: now, t: ty { kind: "choice", inner: 0, module: -1, decl: -1, names: uses_names, ids: an empty list }
+    set uses_choice to got of now
+    set now to run interned_of with st: now, kind: "list", inner: text
+    set texts to got of now
+    set now to run interned_of with st: now, kind: "table", inner: text
+    set table to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: texts
+    set arguments to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: text
+    set folder to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: table
+    set environment to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: bytes
+    set input to got of now
+    set now to run interned_of with st: now, kind: "optional", inner: uses_choice
+    set uses to got of now
+    set fields_2 to field_type { name: "program", ty: text, optional: no }, field_type { name: "arguments", ty: arguments, optional: yes }, field_type { name: "folder", ty: folder, optional: yes }, field_type { name: "environment", ty: environment, optional: yes }, field_type { name: "input", ty: input, optional: yes }, field_type { name: "output_to", ty: uses, optional: yes } and field_type { name: "errors_to", ty: uses, optional: yes }
+    set now to run set_fields with st: now, t: id, fields: fields_2
     finish with now with got: id
 
 # `outcome of value` (spec/system.md §6.2), with its options `done` and
@@ -623,7 +668,7 @@ flow fits st as state and a as integer and b as integer and seen as list of text
         finish with run fits with st: st, a: inner of x, b: inner of y, seen: seen
     if xk is "choice" and yk is "choice":
         finish with run same_texts with a: names of x, b: names of y
-    if xk is "structural" and (yk is "record" or yk is one of "problem", "entry", "details"):
+    if xk is "structural" and (yk is "record" or yk is one of "problem", "entry", "details", "command", "finished"):
         set want to st.fields[b]
         if want is missing:
             finish with no
@@ -682,7 +727,7 @@ flow widens st as state and a as integer and b as integer and seen as list of te
         finish with yes
     if yk is "optional":
         finish with run widens with st: st, a: a, b: inner of y, seen: seen
-    if (xk is "structural" or xk is "record" or xk is one of "problem", "entry", "details") and (yk is "record" or yk is one of "problem", "entry", "details"):
+    if (xk is "structural" or xk is "record" or xk is one of "problem", "entry", "details", "command", "finished") and (yk is "record" or yk is one of "problem", "entry", "details", "command", "finished"):
         set want to st.fields[b]
         if want is missing:
             finish with no
@@ -767,8 +812,8 @@ flow join st as state and a as integer and b as integer, gives state:
                 set now to run join with st: now, a: item nth of ids of x, b: item nth of ids of y
                 add named_type { name: n, ty: got of now } to out
             finish with run structural_type with st: now, fields: out
-    set x_record to xk is "structural" or xk is "record" or xk is one of "problem", "entry", "details"
-    set y_record to yk is "structural" or yk is "record" or yk is one of "problem", "entry", "details"
+    set x_record to xk is "structural" or xk is "record" or xk is one of "problem", "entry", "details", "command", "finished"
+    set y_record to yk is "structural" or yk is "record" or yk is one of "problem", "entry", "details", "command", "finished"
     if x_record and y_record:
         set r to run common_record with st: st, a: a, b: b
         if r is not -1:
@@ -2392,7 +2437,7 @@ flow hole rs as refining and cx as refine_scope and e as values.expr and at as i
                 if fname is name of e:
                     finish with rs with got: item nth of ids of b
             finish with rs with got: dyn
-        if kind of b is "record" or kind of b is one of "problem", "entry", "details":
+        if kind of b is "record" or kind of b is one of "problem", "entry", "details", "command", "finished":
             for each f in st.fields[k0] otherwise an empty list:
                 if name of f is name of e:
                     finish with rs with got: ty of f
@@ -2424,7 +2469,7 @@ flow hole rs as refining and cx as refine_scope and e as values.expr and at as i
         if k0 is -1:
             finish with rs with got: -1
         set b to item (k0 + 1) of types of st
-        if kind of b is "record" or kind of b is one of "problem", "entry", "details":
+        if kind of b is "record" or kind of b is one of "problem", "entry", "details", "command", "finished":
             finish with rs with got: k0
         if kind of b is not "structural":
             finish with rs with got: dyn
@@ -2532,7 +2577,7 @@ flow fields_bytes out as list of integer and fs as list of field_type, gives lis
 
 flow type_bytes out as list of integer and t as ty, gives list of integer:
     set k to kind of t
-    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural", "bytes", "outcome", "problem", "entry", "details" and "int table"
+    set codes to "dyn", "integer", "number", "yes/no", "text", "missing", "nothing", "list", "table", "optional", "record", "choice", "structural", "bytes", "outcome", "problem", "entry", "details", "int table", "command" and "finished"
     set code to 0
     set nth to 0
     for each c in codes:
@@ -3037,7 +3082,7 @@ flow fields_at cx as lcx and t as integer, gives list of field_type:
             set nth to nth + 1
             add field_type { name: n, ty: item nth of ids of x, optional: no } to out
         finish with out
-    if k is one of "record", "problem", "entry", "details":
+    if k is one of "record", "problem", "entry", "details", "command", "finished":
         set fs to fields of st of cx
         finish with fs[t] otherwise an empty list
     finish with an empty list
@@ -3064,7 +3109,7 @@ flow never_widens cx as lcx and a as integer and b as integer, gives yes/no:
     set x to kind of item (a + 1) of types of st of cx
     set y to kind of item (b + 1) of types of st of cx
     set scalars to "integer", "number", "yes/no", "text", "bytes" and "missing"
-    set holders to "record", "problem", "entry", "details", "list", "table" and "int table"
+    set holders to "record", "problem", "entry", "details", "command", "finished", "list", "table" and "int table"
     if x is "dyn" or y is "dyn":
         finish with no
     if x is one of "choice", "outcome" or y is one of "choice", "outcome":
@@ -3079,7 +3124,7 @@ flow never_widens cx as lcx and a as integer and b as integer, gives yes/no:
         finish with yes
     if x is one of holders and y is one of scalars:
         finish with yes
-    if x is "structural" and y is one of "record", "problem", "entry", "details":
+    if x is "structural" and y is one of "record", "problem", "entry", "details", "command", "finished":
         set fs to fields of st of cx
         set want to fs[b]
         if want is missing:
@@ -4757,7 +4802,7 @@ flow r_field, gives text:
 flow field l as lo and cx as lcx and b as integer and name as text, gives lo:
     set t to item (b * 3 + 1) of regs of l
     set k to kind of item (t + 1) of types of st of cx
-    if k is one of "record", "structural", "problem", "entry", "details":
+    if k is one of "record", "structural", "problem", "entry", "details", "command", "finished":
         set fs to run fields_at with cx: cx, t: t
         set i to run field_place with fs: fs, name: name
         if i is not -1:
@@ -5116,14 +5161,14 @@ flow int_kind_of words as text, gives integer:
 # The system operations (`system::OPS`): name, how many values, whether
 # `try` may go before it; an operation's number is its place, from 0.
 flow op_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal" and "exit with code"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most" and "end process"
 
 flow op_arity op as integer, gives integer:
-    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1 and 1
+    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2 and 1
     finish with item (op + 1) of a
 
 flow op_tryable op as integer, gives yes/no:
-    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51:
+    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51, 57:
         finish with no
     finish with yes
 
@@ -5140,7 +5185,7 @@ flow op_of name as text, gives integer:
 flow op_takes_text op as integer and i as integer, gives yes/no:
     if op is one of 19, 20, 21:
         finish with i is 1
-    if op is one of 18, 37, 38, 39, 40, 41, 42, 50, 51:
+    if op is one of 18, 37, 38, 39, 40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57:
         finish with no
     finish with yes
 
@@ -5168,8 +5213,10 @@ flow op_gives cx as lcx and op as integer, gives integer:
         finish with run find_builtin with cx: cx, k: "details"
     if op is one of 38, 45:
         finish with run find_k with cx: cx, k: "optional", inner: text of cx
-    if op is one of 34, 35, 36, 47, 48, 49:
+    if op is one of 34, 35, 36, 47, 48, 49, 54:
         finish with dyn of cx
+    if op is one of 52, 53, 55, 56:
+        finish with run find_builtin with cx: cx, k: "finished"
     finish with nothing of cx
 
 # The type kernel function `f` (with `arg`) gives on values of types
@@ -5203,7 +5250,7 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         set it to li0
         if it is -1:
             finish with -1
-        if not (kind of item (it + 1) of types of st of cx is one of "record", "structural", "problem", "entry", "details"):
+        if not (kind of item (it + 1) of types of st of cx is one of "record", "structural", "problem", "entry", "details", "command", "finished"):
             finish with -1
         set t to run field_ty with cx: cx, item: it, i: arg
         if t is -1:
@@ -5306,7 +5353,7 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         finish with -1
     if f is 52:
         set op to arg div 2
-        if op is at least 52:
+        if op is at least 58:
             finish with -1
         set tried to arg mod 2 is 1
         set tryable to run op_tryable with op: op
@@ -5561,7 +5608,7 @@ flow call l as lo and cx as lcx and e as values.expr and at as integer, gives lo
             set at_t to item (a * 3 + 1) of regs of now
             if kind of item (at_t + 1) of types of st of cx is "list":
                 set it to inner of item (at_t + 1) of types of st of cx
-                if kind of item (it + 1) of types of st of cx is one of "record", "structural", "problem", "entry", "details":
+                if kind of item (it + 1) of types of st of cx is one of "record", "structural", "problem", "entry", "details", "command", "finished":
                     set ifs to run fields_at with cx: cx, t: it
                     set i to run field_place with fs: ifs, name: nm
                     if i is not -1:

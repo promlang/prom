@@ -80,6 +80,11 @@ pub enum Builtin {
     Entry,
     /// `file details`.
     Details,
+    /// `command` (spec/system.md §10.1): what `run command` and `start
+    /// command` run.
+    Command,
+    /// `finished command`: how a program ended, and what it wrote.
+    Finished,
 }
 
 impl Builtin {
@@ -89,6 +94,8 @@ impl Builtin {
             Builtin::Problem => "system problem",
             Builtin::Entry => "folder entry",
             Builtin::Details => "file details",
+            Builtin::Command => "command",
+            Builtin::Finished => "finished command",
         }
     }
 }
@@ -119,6 +126,10 @@ pub const PROBLEM_KINDS: [&str; 15] = [
 /// The kinds of a `folder entry` and of `file details` (`entry kind`,
 /// spec/system.md §8.3), in order.
 pub const ENTRY_KINDS: [&str; 4] = ["file", "folder", "link", "other"];
+
+/// What a command does with its standard output or error (`stream use`,
+/// spec/system.md §10.1), in order.
+pub const STREAM_USES: [&str; 3] = ["piped", "inherited", "discarded"];
 
 /// A field of a declared record type: its name, type and whether it is
 /// optional (its type is then `Optional`).
@@ -322,6 +333,10 @@ impl Types {
             return self.problem();
         }
         let id = self.intern(Type::Builtin(b));
+        if !self.has_fields(id) && matches!(b, Builtin::Command | Builtin::Finished) {
+            let fields = self.command_fields(b);
+            self.set_fields(id, fields);
+        }
         if !self.has_fields(id) {
             let kinds = ENTRY_KINDS.iter().map(|k| k.to_string()).collect();
             let kind = self.intern(Type::Choice {
@@ -348,6 +363,43 @@ impl Types {
             self.set_fields(id, fields);
         }
         id
+    }
+
+    /// The fields of `command` or `finished command` (spec/system.md
+    /// §10.1), in the order the design lists them.
+    fn command_fields(&mut self, b: Builtin) -> Vec<FieldType> {
+        let text = self.intern(Type::Text);
+        let int = self.intern(Type::Integer);
+        let bytes = self.intern(Type::Bytes);
+        if b == Builtin::Finished {
+            let code = self.intern(Type::Optional(int));
+            return vec![
+                ("exit_code".into(), code, true),
+                ("output".into(), bytes, false),
+                ("errors".into(), bytes, false),
+            ];
+        }
+        let uses = self.intern(Type::Choice {
+            decl: None,
+            options: STREAM_USES.iter().map(|k| k.to_string()).collect(),
+        });
+        let texts = self.intern(Type::List(text));
+        let table = self.intern(Type::Table(text, crate::ast::Keys::Text));
+        let opt = |t: &mut Types, x: TypeId| t.intern(Type::Optional(x));
+        let arguments = opt(self, texts);
+        let folder = opt(self, text);
+        let environment = opt(self, table);
+        let input = opt(self, bytes);
+        let uses = opt(self, uses);
+        vec![
+            ("program".into(), text, false),
+            ("arguments".into(), arguments, true),
+            ("folder".into(), folder, true),
+            ("environment".into(), environment, true),
+            ("input".into(), input, true),
+            ("output_to".into(), uses, true),
+            ("errors_to".into(), uses, true),
+        ]
     }
 
     /// `outcome of value` (spec/system.md §6.2), with its options.

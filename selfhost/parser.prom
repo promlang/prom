@@ -1206,10 +1206,14 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
             set two to run word_is with at: at of after + 1, word: "entry"
         else if w is "file":
             set two to run word_is with at: at of after + 1, word: "details"
+        else if w is "finished":
+            set two to run word_is with at: at of after + 1, word: "command"
+        else if w is "stream":
+            set two to run word_is with at: at of after + 1, word: "use"
         if two:
             # The built-in types `system problem`, `problem kind`, `folder
-            # entry`, `file details` and `entry kind`: one name of two
-            # words.
+            # entry`, `file details`, `entry kind`, `finished command` and
+            # `stream use`: one name of two words.
             set e_2 to run end_of with at: at of after + 1
             set second to run text_at with at: at of after + 1
             finish with run read_type with n: { kind: "named_type", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, name: w + " " + second }, after: { at: at of after + 2, errors: errors of after }
@@ -1365,6 +1369,11 @@ flow expression_statement cur as cursor and after as spot, gives statement_read:
     set value to run expression with whole: "value", in_list: no
     if not ok of value:
         finish with run statement_failed with after: next of value
+    set v_2 to value of value
+    set before to run peek with at: at of next of value - 1
+    if before is "dedent":
+        # `run command:` and its block (spec/system.md §10.1).
+        finish with run statement_of with n: { kind: "expression", line: line of v_2, col: col of v_2, end_line: end_line of v_2, end_col: end_col of v_2, value: v_2 }, after: next of value
     set ended to run end_of_line with after: next of value
     if not ok of ended:
         finish with run statement_failed with after: next of ended
@@ -1923,6 +1932,10 @@ flow value_line cur as cursor and after as spot, gives value_read:
     set value to run list_or_expression
     if not ok of value:
         finish with value
+    # `run command:` and its block (spec/system.md §10.1) ends the line.
+    set before to run peek with at: at of next of value - 1
+    if before is "dedent":
+        finish with value
     set ended to run end_of_line with after: next of value
     if not ok of ended:
         finish with run value_failed with after: next of ended
@@ -2212,6 +2225,8 @@ flow expression cur as cursor and after as spot and whole as text and in_list as
     # `set n to run size + 1` is not clear.
     if not ok of value or k is not "run" or whole is not one of "value", "condition" or value of value is "run" or lenient of cur:
         finish with value
+    if run is_command_call with value: value of value:
+        finish with value
     set target to run peek with at: at of after + 1
     set is_name to run is_name with code: target
     if not is_name:
@@ -2269,6 +2284,8 @@ flow list_or_expression cur as cursor and after as spot, gives value_read:
         set value to run or_after with first: value
     # A `run` at the start must be all of the value (E0117).
     if not ok of value or k is not "run" or value of value is "run" or lenient of cur:
+        finish with value
+    if run is_command_call with value: value of value:
         finish with value
     set target to run peek with at: at of after + 1
     set is_name to run is_name with code: target
@@ -2781,7 +2798,7 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
     # Only `of`, a number, a text, `(` or a name can come after the first
     # word of a phrase: anything else after a name is read at once.
     set k_2 to run peek with at: at + 1
-    if k_2 is not one of "of", "name", "integer", "(", "text", "number":
+    if k_2 is not one of "of", "name", "integer", "(", "text", "number", "wait":
         set name_2 to run is_name with code: k_2
         if not name_2:
             finish with run postfix
@@ -2905,6 +2922,9 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
     if name is "" and w is "try" and k_2 is not "of":
         # `try` before an operation (spec/system.md §6): an outcome.
         set starts_4 to run value_starts with at: at + 1
+        if k_2 is "wait":
+            # `try wait for p` (§10.2).
+            set starts_4 to yes
         if starts_4:
             finish with run try_phrase
     if name is "":
@@ -2971,7 +2991,7 @@ flow try_phrase cur as cursor and after as spot and fields as yes/no, gives valu
 # Whether a statement of files, folders or streams (spec/system.md §8,
 # §9.4) may start with `word`.
 flow is_action word as text, gives yes/no:
-    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close", "exit"
+    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close", "exit", "end"
 
 # Whether `, private` (spec/system.md §8.2) is at `at`.
 flow private_follows cur as cursor and at as integer, gives yes/no:
@@ -3050,6 +3070,17 @@ flow action_value cur as cursor and after as spot, gives value_read:
             finish with no_action
         set e_5 to run end_of with at: at of next of code - 1
         finish with run builtin_call with name: "exit with code", word: at, from: start, to: e_5, arguments: [value of code], after: next of code
+    when w is "end":
+        # `end process p` (spec/system.md §10.2).
+        set process_word to run word_is with at: at + 1, word: "process"
+        set starts_6 to run value_starts with at: at + 2
+        if not process_word or not starts_6:
+            finish with no_action
+        set process to run expression with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no
+        if not ok of process:
+            finish with no_action
+        set e_6 to run end_of with at: at of next of process - 1
+        finish with run builtin_call with name: "end process", word: at, from: start, to: e_6, arguments: [value of process], after: next of process
     when w is "flush" or "close":
         set starts_2 to run value_starts with at: at + 1
         if not starts_2:
@@ -3712,6 +3743,11 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
     when k is "{":
         finish with run record_braces with type: ""
     otherwise:
+        if k is "wait":
+            # `wait for p` (spec/system.md §10.2).
+            set wait_phrase to run process_phrase with fields: yes
+            if ok of wait_phrase:
+                finish with wait_phrase
         if run is_reserved with code: k:
             set reserved to run reserved
             finish with run value_failed with after: next of reserved
@@ -3719,6 +3755,12 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
         if not is_name:
             set error to run error with expected: "a value"
             finish with run value_failed with after: next of error
+        if k is "run" or k is "name":
+            # `run command c`, `start command c`, `wait for p` (spec/
+            # system.md §10).
+            set process_phrase to run process_phrase with fields: yes
+            if ok of process_phrase:
+                finish with process_phrase
         set ok to no
         if k is "run":
             set peek to run peek with at: at of after + 1
@@ -3787,6 +3829,86 @@ flow record_braces cur as cursor and after as spot and start as place and type a
     if type is not "":
         set written to type
     finish with run value_of with n: { kind: "record", line: line of start, col: col of start, end_line: line of e, end_col: col of e, type: written, fields: fields }, after: next of close
+
+# `run command c` and `start command c` (spec/system.md §10.1, §10.2),
+# `c` a value or `command:` and a block of fields under it, and `wait for
+# p`, at `at of after`: the built-in their words name on the value, with
+# `, waiting at most d` after `run command c` and `wait for p`. Not ok,
+# and nothing said, when the words do not follow: `run command` alone or
+# followed by `with` runs a flow named `command`.
+flow process_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set k to run peek with at: at
+    set w to run text_at with at: at
+    set no_phrase to run value_failed with after: after
+    set name to ""
+    if k is "run" or w is "start":
+        set command_word to run word_is with at: at + 1, word: "command"
+        if command_word and k is "run":
+            set name to "run command"
+        else if command_word:
+            set name to "start command"
+    else if k is "wait":
+        set for_word to run peek with at: at + 1
+        if for_word is "for":
+            set name to "wait for"
+    if name is "":
+        finish with no_phrase
+    set start to run place_of with at: at
+    set block to no
+    if name is not "wait for":
+        set block to run record_block_at with at: at + 1
+    if block:
+        set value to run record_block with after: { at: at + 1, errors: errors of after }
+    else:
+        set starts to run value_starts with at: at + 2
+        set brace to run peek with at: at + 2
+        if not starts and brace is not "{":
+            finish with no_phrase
+        # `run command c with input: data` (a copy of `c` with that field
+        # replaced, to the end of the line) is read as inside parentheses.
+        set value to run additive with after: { at: at + 2, errors: errors of after }, whole: "paren", in_list: no
+    if not ok of value:
+        finish with value
+    set s to next of value
+    set arguments to [value of value]
+    set e to { line: end_line of value of value, col: end_col of value of value }
+    set waiting to no
+    if not block and name is not "start command":
+        set waiting to run waiting_follows with at: at of s
+    if waiting:
+        set limit to run additive with after: { at: at of s + 4, errors: errors of s }, whole: "", in_list: no
+        if not ok of limit:
+            finish with limit
+        set name to name + ", waiting at most"
+        add value of limit to arguments
+        set s to next of limit
+        set e to { line: end_line of value of limit, col: end_col of value of limit }
+    finish with run builtin_call with word: at, from: start, to: e, after: s
+
+# Whether `, waiting at most` and a value are at `at`.
+flow waiting_follows cur as cursor and at as integer, gives yes/no:
+    set k to run peek with at: at
+    if k is not ",":
+        finish with no
+    set waiting to run word_is with at: at + 1, word: "waiting"
+    set at_word to run word_is with at: at + 2, word: "at"
+    set most to run word_is with at: at + 3, word: "most"
+    if not (waiting and at_word and most):
+        finish with no
+    finish with run value_starts with at: at + 4
+
+# Whether `value` is `run command c` (spec/system.md §10.1), which reads as
+# a value wherever one goes, unlike `run f` (E0117).
+flow is_command_call value as values.expr, gives yes/no:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            finish with name of callee is one of "run command", "run command, waiting at most"
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
 
 # `run f` or `run f with a: x` as a value. It must be the whole value of a
 # line (`set x to run f`, `finish with run f`, a condition, ...): inside a

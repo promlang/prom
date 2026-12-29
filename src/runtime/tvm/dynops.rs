@@ -39,6 +39,12 @@ impl<'p> Runtime<'p, '_> {
                 let name = text(k);
                 let v = match lent(0) {
                     Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
+                    // `input of p`, `output of p`, `errors of p` (spec/
+                    // system.md §10.2).
+                    Value::Process(p) => match crate::runtime::process::field(p, name) {
+                        Some(v) => v,
+                        None => return Err(Halt::Error(says::no_field("process", name))),
+                    },
                     Value::Missing => {
                         return Err(Halt::Error(says::field_of_missing(name)));
                     }

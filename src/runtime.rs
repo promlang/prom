@@ -19,6 +19,7 @@ use unicode_normalization::char::is_combining_mark;
 pub(crate) mod bytes;
 mod engine;
 mod native;
+pub mod process;
 pub(crate) mod says;
 pub mod system;
 mod text_fn;

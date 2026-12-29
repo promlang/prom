@@ -58,6 +58,11 @@ fn targets(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     entries.sort();
     for path in entries {
+        // Its tests run `prom` itself (`program path`), which in this test
+        // binary is not prom: `processes_on_every_engine` runs them.
+        if path.ends_with("offline/processes") {
+            continue;
+        }
         if path.is_dir() {
             if path.join("prom.toml").exists() {
                 out.push(path.clone());
@@ -1565,6 +1570,133 @@ flow leave code as integer:
                 .stdin(std::process::Stdio::null());
             let got = ran(cmd.output().unwrap());
             assert_eq!(got, want, "the executable, {args:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Child processes (spec/system.md §10): the tests of
+/// tests/fixtures/offline/processes, which run `prom` itself, pass and
+/// print the same on every engine, every value `dyn` and with lowering's
+/// types worked out in prom; the `run` permission refuses a program the
+/// project does not grant while running, and one written out when checked,
+/// unless `--allow run=` grants it to a single file.
+#[test]
+fn processes_on_every_engine() {
+    let dir = scratch("processes");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let from = root().join("tests/fixtures/offline/processes");
+    for f in ["main.prom", "child.prom", "prom.toml"] {
+        std::fs::copy(from.join(f), project.join(f)).unwrap();
+    }
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let prom = |engine: &str, at: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(at)
+            .args(args)
+            .env("NO_COLOR", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        ran(cmd.output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let test = ["test", "--offline", "--no-cache"];
+    let want = prom("vm", &project, &test);
+    assert_eq!(want.code, Some(0), "{want:?}");
+    assert!(
+        want.stdout.contains("8 passed, 0 failed, 0 skipped"),
+        "{want:?}"
+    );
+    for engine in &engines[1..] {
+        let got = prom(engine, &project, &test);
+        assert_eq!(
+            (got.code, &got.stdout),
+            (want.code, &want.stdout),
+            "{engine}: {got:?}"
+        );
+    }
+
+    // A program worked out while running and not granted: refused then.
+    let refused = dir.join("refused");
+    std::fs::create_dir_all(&refused).unwrap();
+    std::fs::write(
+        refused.join("prom.toml"),
+        "[project]\nname = \"refused\"\n\n[permissions]\nrun = [\"prom-fixture-other\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        refused.join("main.prom"),
+        r#"flow main, gives integer:
+    set c to command { program: program path, arguments: ["--version"] }
+    set r to try run command c
+    when r is done:
+        write output of value of r as text otherwise "?" to standard output
+        finish with 0
+    otherwise:
+        write kind of problem of r as text + ": " + message of problem of r + "\n" to standard error
+        finish with 1
+"#,
+    )
+    .unwrap();
+    let main = ["run", "main.prom", "--program"];
+    for engine in &engines {
+        let r = prom(engine, &refused, &main);
+        assert_eq!(r.code, Some(1), "{engine}: {r:?}");
+        assert!(
+            r.stderr
+                .starts_with("refused: the project does not grant running \""),
+            "{engine}: {r:?}"
+        );
+    }
+
+    // A program written out and not granted: an error when checked, unless
+    // `--allow run=` grants it (or every program) to a single file.
+    let lone = dir.join("lone");
+    std::fs::create_dir_all(&lone).unwrap();
+    std::fs::write(
+        lone.join("named.prom"),
+        r#"flow main, gives integer:
+    set r to try run command { program: "prom-fixture-none" }
+    when r is failed:
+        write kind of problem of r as text + ": " + message of problem of r + "\n" to standard error
+        finish with 4
+    otherwise:
+        finish with 0
+"#,
+    )
+    .unwrap();
+    let named = ["run", "named.prom", "--program"];
+    for (allow, code) in [
+        (None, 1),
+        (Some("run=prom-fixture-other"), 1),
+        (Some("run=prom-fixture-none"), 4),
+        (Some("run=*"), 4),
+    ] {
+        let mut args = named.to_vec();
+        if let Some(a) = allow {
+            args.extend(["--allow", a]);
+        }
+        for engine in &engines {
+            let r = prom(engine, &lone, &args);
+            assert_eq!(r.code, Some(code), "{engine}, {allow:?}: {r:?}");
+            if code == 1 {
+                assert!(r.stderr.contains("error[E0420]"), "{allow:?}: {r:?}");
+            } else {
+                assert_eq!(
+                    r.stderr,
+                    "not found: no program named \"prom-fixture-none\" was found on PATH\n",
+                    "{engine}, {allow:?}"
+                );
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

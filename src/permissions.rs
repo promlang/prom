@@ -8,9 +8,10 @@
 //! Without a grant a program may read the files of its own project, as
 //! `read file` always could, and write none. `read` and `write` grant
 //! folders (steps S4 and S5, spec/system.md §17), `environment` the
-//! variables a program may read (S6); the other kinds (`run`, `network`,
-//! `tasks`, `unsafe`) are read and checked here so that a `prom.toml`
-//! written for later steps is accepted now; no operation uses them yet.
+//! variables a program may read (S6), `run` the programs it may run (S7,
+//! `runtime::process::may_run`); the other kinds (`network`, `tasks`,
+//! `unsafe`) are read and checked here so that a `prom.toml` written for
+//! later steps is accepted now; no operation uses them yet.
 
 use std::path::{Component, Path, PathBuf, Prefix};
 

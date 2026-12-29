@@ -553,6 +553,7 @@ pub fn literal(v: &Value) -> String {
         ),
         // No literal is an open file.
         Value::Stream(s) => format!("missing # an open stream of {}", quote(s.path())),
+        Value::Process(p) => format!("missing # a process of {}", quote(p.program())),
     }
 }
 

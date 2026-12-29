@@ -1034,4 +1034,32 @@ mod tests {
             assert!(codes.contains(&"E0421"), "{line}: {checked}");
         }
     }
+
+    /// Child processes in the playground (spec/system.md §10, §16.3): the
+    /// browser runs no other program, so each of them is refused before
+    /// running (E0421).
+    #[test]
+    fn processes_in_the_playground() {
+        let docs = documents(None);
+        for line in [
+            "set r to run command { program: \"ls\" }",
+            "set r to try run command { program: \"ls\" }, waiting at most 100",
+            "set p to start command { program: \"ls\" }\n    set r to wait for p",
+            "set p to start command { program: \"ls\" }\n    end process p",
+        ] {
+            let source = format!("flow f:\n    {line}\n");
+            let checked = check_json("main.prom", &source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{line}: {checked}");
+            assert!(
+                checked.to_string().contains("cannot run other programs"),
+                "{line}: {checked}"
+            );
+        }
+    }
 }

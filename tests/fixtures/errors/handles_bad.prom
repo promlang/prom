@@ -1,10 +1,10 @@
 # expect: E0410 E0411 E0412
 # A stream is a handle (spec/system.md §11): one owner at a time. It is
 # gone after it is given to another name, put in a list or a record, or
-# closed, and using it after is an error (E0410); an input of a flow is
-# lent to it, so it can't give it away (E0410). Two streams are never
-# compared (E0411), and one made before a loop is not given away inside it
-# (E0412).
+# closed, and using it after is an error (E0410); a flow that closes an
+# input takes it, and the caller's name is gone after the `run` (E0410).
+# Two streams are never compared (E0411), and one made before a loop is
+# not given away inside it (E0412).
 flow closed_then_read, gives text:
     set s to open file "notes.txt" for reading
     close s
@@ -24,6 +24,11 @@ flow kept_in_a_list, gives integer:
 
 flow lent s as stream:
     close s
+
+flow taken, gives bytes:
+    set s to open file "notes.txt" for reading
+    run lent with s: s
+    finish with read all of s
 
 flow compared, gives yes/no:
     set s to open file "notes.txt" for reading

@@ -1,0 +1,11 @@
+# expect: E0420
+# A program's name written out must be one `run` grants (spec/system.md
+# §7.2, §10): `git` is granted, `make` is not. A path written out, and a
+# program worked out while running, are checked when they run.
+flow main name as text, gives list of integer:
+    set a to run command { program: "git", arguments: ["status"] }
+    set b to run command { program: "make" }
+    set p to start command { program: "tools/build.sh" }
+    set c to wait for p
+    set d to run command { program: name }
+    finish with [exit_code of a otherwise 0, exit_code of b otherwise 0, exit_code of c otherwise 0, exit_code of d otherwise 0]

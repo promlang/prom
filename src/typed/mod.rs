@@ -227,6 +227,8 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
             crate::types::Builtin::Problem => crate::runtime::system::problem_schema(),
             crate::types::Builtin::Entry => crate::runtime::system::entry_schema(),
             crate::types::Builtin::Details => crate::runtime::system::details_schema(),
+            crate::types::Builtin::Command => crate::runtime::process::command_schema(),
+            crate::types::Builtin::Finished => crate::runtime::process::finished_schema(),
         },
         Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) | Type::Structural(_) => {
             return None;

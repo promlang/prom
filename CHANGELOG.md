@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Running other programs, and handles everywhere (PROM-180, M12 S7;
+  spec/core.md §5.20, spec/system.md §10 and §11, spec/typed.md §6.90).
+  `run command c` runs a program to its end and gives a `finished command`
+  (`exit_code`, `output`, `errors`); `, waiting at most n` ends it after `n`
+  milliseconds (kind `"timed out"`). `start command c` gives a process:
+  `input of p`, `output of p` and `errors of p` are streams, `wait for p`
+  (with a limit too) gives its `finished command`, `end process p` ends it.
+  `command` (`program`, `arguments`, `folder`, `environment`, `input`,
+  `output_to`, `errors_to`) and `finished command` are built-in records;
+  `run command:` takes the fields on the next lines. No shell is used. The
+  `run` permission is effective: `run = ["git"]` under `[permissions]`, or
+  `prom run --allow run=git` for a single file (E0420 when nothing is
+  granted, or for a name written out that is not; a path or a name worked
+  out while running is refused when it runs). `prom check` shows `runs
+  programs`; the playground refuses them (E0421). The rules of streams
+  (E0410 to E0412) hold for processes and for records, lists and tables
+  that hold a stream or a process; a flow that gives away a handle it is
+  given takes it, and the caller's name is gone after the `run`; a name
+  that holds only standard streams is shared.
 - Programs, their arguments, environment and standard streams (PROM-177,
   M12 S6; spec/core.md §5.19, spec/system.md §9, spec/typed.md §6.88). A
   project names its entry flow in prom.toml (`[program] main =

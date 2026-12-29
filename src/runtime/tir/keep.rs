@@ -728,6 +728,8 @@ fn ty(w: &mut Writer, t: &Type) {
             Builtin::Problem => 15,
             Builtin::Entry => 16,
             Builtin::Details => 17,
+            Builtin::Command => 19,
+            Builtin::Finished => 20,
         }),
         Type::Structural(f) => {
             w.u8(12);
@@ -758,6 +760,8 @@ fn read_ty(r: &mut Reader) -> Option<Type> {
         15 => Type::Builtin(Builtin::Problem),
         16 => Type::Builtin(Builtin::Entry),
         17 => Type::Builtin(Builtin::Details),
+        19 => Type::Builtin(Builtin::Command),
+        20 => Type::Builtin(Builtin::Finished),
         10 => Type::Record {
             module: r.number()?,
             decl: r.number()?,

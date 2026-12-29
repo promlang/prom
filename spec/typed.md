@@ -16046,6 +16046,122 @@ for. Then step 8 (`prom` the default, `rust` kept as a way back) and
 step 9 (the Rust lowering, `src/prom_types.rs` and the Rust trees
 removed). The lowering with every value `dyn` (§6.74) is still Rust's
 alone; step 9 needs it in prom too.
+### 6.90. Child processes and handles everywhere, as built (M12 S7, PROM-180)
+
+The seventh step of the system layer (spec/system.md §17): child
+processes (§10 there) and the rules of handles (§11) for every handle,
+the records, lists and tables that hold one, and the flows that take
+one. The language side is in core.md §5.20; where the design left a
+choice, system.md's *As built (S7)* says what was chosen. (§6.89 is
+PROM-179's.)
+
+**Names.** As in S4 to S6 (§6.81, §6.83, §6.88), each phrase is a call
+of the built-in its words name, and no node is new: `run command`, `run
+command, waiting at most`, `start command`, `wait for`, `wait for,
+waiting at most` and `end process`. The parser reads them in `primary`
+(`parser.process_phrase`) before a `run` of a flow: `run command` and
+`start command` followed by a value (read at the level of `+`, as inside
+parentheses, so that `run command c with input: x` is an update of `c`
+to the end of the line) or by `:` and a record block on the next lines
+(`record_block`, as `finish with reply:` is read); `wait`, a keyword, is
+read as `wait for` there and after `try`. `end process p` is a statement
+beside `close` (`action_value`; `end` joins `is_action`). A `run command`
+call is not a `run` inside a larger value (E0117): `try run command c`
+is one value. `command`, `finished command` and `stream use` are named
+types; `process` is a type like `stream`.
+
+**The checker** (`calls.prom`). `system_signature` gains the six
+operations: what each takes and gives (`command`, `process`, `integer`;
+`finished command`, `process`, `nothing`), `runs programs` for the
+summary, which can be tried (all but `end process`), and none in the
+playground (E0421, with a note of its own). A `command` argument is
+checked against the built-in record (`values.record_fields`: `program`,
+`arguments`, `folder`, `environment`, `input`, `output_to`, `errors_to`,
+the last two of the built-in choice `stream use`), so a record written
+out at the call is typed as one. `outside_programs` gives E0420 when
+`checker.permissions` (which gained `programs`, the grants as written)
+has none, and, when the program of a record written out at the call is
+one text without `/` or `\`, when no grant is `*` or that name
+(`program_granted`; on Windows without case or `.exe`).
+
+**Handles.** `resolve_declared` finds the records and choices that hold
+a handle (`symbols.owned`, through each other until nothing changes;
+`values.holds_handle` looks through `list of`, `optional`, `table of`),
+then the flows that take one (`find_takes`: an input of a handle type
+that the body gives away by `set`, `add`, a list or record written out,
+`finish with`, `close`, or a `run` of a flow that takes it, through the
+flows until nothing changes; `flow_info.takes`). `values.give_away`,
+which S5 wrote for streams, now gives away any owned value (`is_owned`)
+named, or the name a field path starts at when the field read is owned
+(`set o to output of p`); a name whose every `set` is a standard stream
+written out (`statements.standard_only`, over the flow's body, kept in
+`walk.held.body`) is shared and never given away. A `run` gives away the
+names it gives to the inputs its flow takes (`check_run`); an input the
+flow takes is checked as `kind "taken"`, so giving it away is not E0410.
+E0411 and E0412 use `is_owned` too. Messages name the type
+(`handle_word`: `stream`, `process`, a record's or choice's name,
+`list`, `table`, else `value`).
+
+**Types and kernel functions.** `command` and `finished command` are
+built-in records (`Builtin::Command`, `Builtin::Finished`, with their
+fields in `Types::command_fields`; kept-format codes 19 and 20), their
+schemas in `runtime::process`. A process is a `dyn` value, as a stream
+is: `Value::Process` (`value/process.rs`), an `Arc` of the program's
+name, its state (`Core`: running with its `Child`, or ended with its exit
+code) and its three pipes, which are streams (`Stream::pipe`) whose
+`Source` (`Output`, `Errors`) or `Sink` (`Input`) is the child's pipe
+and which keep the `Core` alive. The `Core` of a process that is still
+running when its last holder, the process or one of its pipes, lets go
+kills and waits for it (`Drop`). No `KFn` is new: the six are operations
+52 to 57 of `System(code)` (`system::OPS`, now 58, codes up to 115;
+spec/tir-codec.md), giving `Gives::Finished` (the interned `finished
+command`), `Gives::Process` (`dyn`) or nothing. `input of p` (`output`,
+`errors`) on a `dyn` process is `DynOp::Field`, which gives the stream.
+
+**Running** (`runtime/process.rs`). `command_of` reads the record (an
+`input` given as text is its bytes). `prepare` refuses in the browser or
+without a project folder (`not available`), without a `run` grant
+(`refused`), finds the program (`resolve`: a path from the project root,
+else each folder of `PATH`, with `PATHEXT` on Windows), checks it against
+the grants (`may_run`: a name grant matches a program written as that
+name; a path grant, made whole as `read` grants are, matches the program
+found, both canonicalized), the folder (from the project root) and the
+variables. `spawn` flushes standard output and error first. `run
+command` drains standard output and error on threads of their own while
+it waits (`drain`), so a program that writes much never blocks on a
+full pipe; with a limit it waits with `try_wait`, 1 ms at first and up
+to 20 ms between looks, and kills the program when the limit is reached
+(`timed out`). `wait for p` does the same on the pipes left to read.
+
+**Lowering in prom** (§6.82, §6.87). `selfhost/lower.prom` knows the six
+operations as `system::OPS` does (their names, how many values each
+takes, that `end process` is never tried, that none takes a text, and
+the type each gives: `finished command`, a process held as `dyn`, or
+nothing), the types `command` and `finished command` (`command_builtin`,
+their fields in Rust's order, `stream use` the inline choice
+`piped`/`inherited`/`discarded`) with their kept-format codes, and
+`process` as `dyn`. `PROM_LOWER=compare` finds no difference on
+`tests/fixtures/offline/processes/` on either engine (tests/cli.rs), and
+the fixture's flow without `when` or a record written out (`version`) is
+lowered by `lower.prom`.
+
+**Tests.** `tests/fixtures/offline/processes/` (a program run to its end
+with input and arguments, a variable and the folder it runs in, a
+program started, written to, read from and waited for, time limits and
+`end process`, what does not start, streams not piped, handles in a
+record and a list) runs `prom` itself (`program path`) on `child.prom`,
+so that it is the same on Linux, macOS and Windows. In-process test
+binaries are not `prom`, so `the_engines_agree` leaves it out and
+`processes_on_every_engine` (tests/engines.rs) runs its tests with the
+`prom` binary on the typed VM, with every value `dyn`, with lowering's
+types worked out in prom, and natively, with the same output, and
+checks the `run` permission (refused while running, E0420 when checked,
+`--allow run=`). The fixture is carried (`tvm/carry_tests.rs`) and
+compared with `PROM_LOWER=compare` (tests/cli.rs). Error fixtures:
+`handles_held_bad.prom` (E0410 to E0412 for records, fields, flows that
+take, processes), `runs_ungranted.prom`, `runs_granted/` (E0420);
+`handles_bad.prom` now shows a flow that closes an input taking it. The
+playground's `processes_in_the_playground` (E0421).
 
 ## 7. Migration
 

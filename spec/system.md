@@ -665,8 +665,8 @@ things (typed.md §6.81 has the rest):
 - **Only `read` is used.** `write`, `environment`, `run`, `network`,
   `tasks` and `unsafe` are read and checked (E0209 for an unknown kind or
   a value of the wrong shape) and grant nothing until their operations
-  come. (S5 made `write` effective, S6 `environment`: their *As built*
-  say how.)
+  come. (S5 made `write` effective, S6 `environment`, S7 `run`: their
+  *As built* say how.)
 
 ---
 
@@ -1209,6 +1209,92 @@ must never copy, and the checker says so in the program's words:
 Inputs of a flow are borrowed unless the flow gives them away (typed.md
 §4.2); for a handle input, a flow that gives it away **takes** it, and the
 caller's name is gone after the `run`, the same rule as above.
+
+*As built (S7)*, where the design left a choice, was silent, or said two
+things (typed.md §6.90 has the rest):
+
+- **Phrases.** `run command c`, `run command c, waiting at most n`, `start
+  command c`, `wait for p`, `wait for p, waiting at most n` and `end
+  process p` (a statement) are built-ins named by their words, like those
+  of S4 to S6; `try` goes before the first five. `run command` and `start
+  command` take a value, or a record block on the next lines (`run
+  command:` and the fields, a list's items without brackets); `run command
+  c with input: data` runs a copy of `c` with those fields, to the end of
+  the line. `run command` not followed by a value (`run command with x:
+  1`) still runs a flow named `command`, and `wait`, a keyword, is this
+  phrase only before `for`. The block form takes no `, waiting at most`:
+  name the command first.
+- **Time limits** are integer milliseconds (`, waiting at most 500`):
+  durations (`2 seconds`, §9.3's units) wait for S8. On `run command` the
+  limit ends the program and fails with kind `"timed out"`; on `wait for`
+  it does the same (the process is ended, not left running), so that a
+  `try wait for p, waiting at most n` that failed leaves nothing behind.
+- **The program** is found by prom, not by the system: a name without `/`
+  or `\` on `PATH` (on Windows with each extension of `PATHEXT` when it
+  has none), a path from the project root; the program found is what runs,
+  and no shell is ever used. Not found, or not a program, fails with kind
+  `"not found"` or `"not allowed"` before anything runs.
+- **The `run` permission is effective** (§7.2). Running anything is E0420
+  when the project grants no program; a name written out (a text in the
+  command's `program` field, in the record written out at the call) is
+  E0420 when no grant has that name. A grant without `/` is a name and
+  matches only a program written as that name (on Windows without case,
+  and without `.exe`); a grant with `/` is a path from the project root and
+  matches the program found at it; `"*"` grants every program. A path, and
+  a program worked out while running, are checked when they run, and fail
+  with kind `refused`. `--allow run=git` grants a single file. `prom
+  check`'s summary says `runs programs` (not the program's name: the
+  checker does not follow names worked out while running).
+- **The environment** of the child is prom's own, whole, with the
+  command's `environment` added or replacing: §10.1's "the inherited ones
+  the project may read" would leave out `PATH`, `HOME` and, on Windows,
+  `SYSTEMROOT`, without which most programs do not start. What the child
+  can read is the child's business; the `environment` permission guards
+  what the prom program reads. A name that is empty or holds `=` fails
+  with kind `"not valid"`.
+- **The folder** a child runs in is the project root (an executable's:
+  the folder it was started in), or the command's `folder`, relative to
+  the project root; no permission is needed for it, since the program run
+  is granted. A folder that is not there fails with kind `"not found"`.
+- **Standard input.** `run command` writes `input` to it and closes it;
+  without `input` the child gets an empty, closed standard input (not
+  prom's, so that it never waits on the terminal). `start command` always
+  gives a pipe, `input of p`; `output_to` and `errors_to` are `"piped"`
+  by default (a choice written as its text). Standard output is flushed
+  before a child starts, so what each writes comes in order.
+- **Processes.** `input of p`, `output of p` and `errors of p` are streams
+  (§8.5) that lend the process's pipes; one that is not piped is a closed
+  stream. `wait for p` closes `input of p`, reads what is still in the
+  other two into `output` and `errors` (what was read before is not
+  there), and gives the `finished command`; waiting for a process again
+  gives its exit code again, with empty output. `end process p` lends `p`,
+  never fails (a program that already ended is left alone), and a `wait
+  for p` after it gives the exit code the system gave (`missing` on Unix,
+  killed by a signal). The last owner of a process or of one of its pipes
+  letting go of it ends the process and waits for it.
+- **Handles everywhere** (§11.2): a record, list or table whose type holds
+  a stream or a process, through other records too, is owned. `set b to
+  a`, putting it in a list or record, `add` and `finish with` give it
+  away; so does taking a handle out of one of its fields (`set l to log of
+  j`, `set o to output of p`): the whole record is gone, as a field cannot
+  be taken out of it alone. Reading a field, or giving it to an operation
+  (`write x to log of j`, `close input of p`), lends it. Comparing owned
+  values is E0411; E0412 holds for them too. Messages name what was given
+  away by its type (`the job j`, `the list l`, `the process p`).
+- **Flows that take a handle** are found by the checker: an input that the
+  flow's body gives away (`set`, a list or record, `close`, `end process`
+  does not, giving it to a flow that takes it), through other flows until
+  nothing changes. Giving a name to such a flow with `run` gives it away;
+  giving it to a flow that only lends it does not. A flow input is never
+  E0410 for being given away any more: S5's "a flow lent a stream cannot
+  give it away" became "the flow takes it".
+- **The standard streams are shared** (S6 left them to S7): a name whose
+  every `set` is a standard stream written out (`set out to standard
+  output`) is never given away, so `set b to out` keeps both. A name that
+  may hold a file's stream as well is held to the rules of streams.
+- **Executables** run programs with the grants of the `prom.toml` they
+  carry. **The playground** refuses every phrase of §10 with E0421
+  (`the playground cannot run other programs`).
 
 ---
 
@@ -1860,7 +1946,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S5** (built, PROM-171) | Files and folders (§8.1 to §8.4), and open files (§8.5) with §11.2's rules for streams, brought forward from S7; `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** (built, PROM-175) | The user store (§15, as built §15.7) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
 | **S6** (built, PROM-177) | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
-| **S7** | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
+| **S7** (built, PROM-180) | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
 | **S9** | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom | `cli/serve.rs` (889) deleted; `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates |
 | **S10** | `unsafe` (§14): `[permissions] unsafe`, machine types, memory records, raw operations, atomics, foreign and exported flows, E0430 to E0433, on both engines; first user: `k_text_eq` in prom, compared with the Rust one | the way for S11 and S12 |
