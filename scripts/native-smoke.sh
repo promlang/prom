@@ -41,9 +41,12 @@ run() {
     }
     # typed-native: <compiled> of <flows> flows compiled (<cached> from the cache) in <n> us
     # typed-native: <compiled> of <flows> flows compiled (<linked> linked into prom) in <n> us
+    # Flows that run on the typed VM by design (`together`) are not
+    # compiled: `typed-native:   <n> on the typed VM`.
+    vm=$(echo "$out" | sed -n 's/^typed-native:   \([0-9]*\) on the typed VM$/\1/p' | head -n 1)
     set -- $line
     compiled=$2
-    flows=$4
+    flows=$(( $4 - ${vm:-0} ))
     cached=${7#(}
     from=$8
     if [ -z "$compiled" ] || [ "$compiled" = 0 ] || [ "$compiled" != "$flows" ]; then

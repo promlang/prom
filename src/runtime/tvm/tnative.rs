@@ -2562,6 +2562,11 @@ fn note_compiled(
             },
             started.elapsed().as_micros()
         );
+        // Never compiled, by design: they run on the typed VM (`together`,
+        // or every value `dyn`).
+        if interpreted > 0 {
+            eprintln!("typed-native:   {interpreted} on the typed VM");
+        }
         for w in why {
             eprintln!("typed-native:   not compiled: {w}");
         }
