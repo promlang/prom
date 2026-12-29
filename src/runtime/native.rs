@@ -120,6 +120,23 @@ static CACHED_FLOWS: AtomicUsize = AtomicUsize::new(0);
 static COMPILE_NS: AtomicU64 = AtomicU64::new(0);
 static VM_FLOWS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
+thread_local! {
+    /// Whether what the native engine does on this thread is left out of
+    /// [`native_stats`]: the store's runs (`crate::cache::store`), which
+    /// may read the selfhost programs' code while the program runs.
+    static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with what the native engine does on this thread left out of
+/// [`native_stats`].
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let before = UNCOUNTED.replace(true);
+    let out = f();
+    UNCOUNTED.set(before);
+    out
+}
+
 /// Counts what the typed native engine did (spec/typed.md §6.2.1): flows
 /// compiled (or found), from the cache, left to the typed virtual machine
 /// (and why), instructions inline and through the kernel, and the time it
@@ -134,6 +151,9 @@ pub(in crate::runtime) fn note_typed(
     kernel: usize,
     took: Duration,
 ) {
+    if UNCOUNTED.get() {
+        return;
+    }
     NATIVE_FLOWS.fetch_add(native, Ordering::Relaxed);
     CACHED_FLOWS.fetch_add(cached, Ordering::Relaxed);
     INLINE_INS.fetch_add(inline, Ordering::Relaxed);

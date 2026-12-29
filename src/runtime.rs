@@ -27,6 +27,8 @@ mod tvm;
 pub use engine::Engine;
 #[cfg(prom_native)]
 pub use native::PROM_RT_ABI;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::uncounted;
 pub use native::{
     NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_typed_native_code,
 };

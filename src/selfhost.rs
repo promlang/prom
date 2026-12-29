@@ -2339,7 +2339,9 @@ pub fn lower_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String
     let m = selfhost()
         .lower
         .ok_or("the selfhost programs have no lower.prom")?;
-    let run = || Session::once().run(m, flow, inputs);
+    // Not counted as the program's native code (`PROM_NATIVE_STATS`): the
+    // store runs beside it.
+    let run = || crate::runtime::uncounted(|| Session::once().run(m, flow, inputs));
     match on_large_stack_now() {
         true => run(),
         false => on_large_stack(run),
@@ -2366,7 +2368,9 @@ pub fn store_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String
     let m = selfhost()
         .store
         .ok_or("the selfhost programs have no store.prom")?;
-    let run = || Session::once().run(m, flow, inputs);
+    // Not counted as the program's native code (`PROM_NATIVE_STATS`): the
+    // store runs beside it.
+    let run = || crate::runtime::uncounted(|| Session::once().run(m, flow, inputs));
     match on_large_stack_now() {
         true => run(),
         false => on_large_stack(run),
