@@ -203,18 +203,14 @@ fn runnable(path: &Path) -> bool {
     let Ok(m) = path.metadata() else {
         return false;
     };
-    if !m.is_file() {
-        return false;
-    }
     #[cfg(unix)]
-    {
+    let can_run = {
         use std::os::unix::fs::PermissionsExt;
         m.permissions().mode() & 0o111 != 0
-    }
+    };
     #[cfg(not(unix))]
-    {
-        true
-    }
+    let can_run = true;
+    m.is_file() && can_run
 }
 
 /// The file a program is: a path from the project's folder, or the first
