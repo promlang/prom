@@ -1,0 +1,45 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 6,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 18,
+      "name": "main",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 18,
+        "end_line": 4,
+        "end_col": 25,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 18,
+          "value": {
+            "kind": "integer",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 18,
+            "value": 0
+          }
+        }
+      ]
+    }
+  ]
+}

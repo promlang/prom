@@ -44,7 +44,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0205 | File or folder name is not lowercase ASCII (a-z, 0-9, `_`, `-`) |
 | E0206 | Name exists in several files, or several modules have the same short name; state which one (with `use ... as` for a module) |
 | E0207 | Two names become identical once diacritics are removed (`chủ_đề` and `chu_de`) |
-| E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0, and a `[permissions]` with a kind it does not take or a value of the wrong shape (`read = "data"` for `read = ["data"]`, `tasks = "yes"`; core.md §5.17) |
+| E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0, and a `[permissions]` with a kind it does not take or a value of the wrong shape (`read = "data"` for `read = ["data"]`, `tasks = "yes"`; core.md §5.17), and a `[program]` that is not `main = "/module.flow"` (core.md §5.19) |
 | E0210 | Duplicate declaration name in one file (the first declaration is the one used), or same name as a built-in type |
 | E0211 | Type does not exist, or a flow input has no type |
 | E0212 | Duplicate field name or duplicate choice |
@@ -114,8 +114,8 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0411 | A stream compared with `is` or `is not`: it is one open file, not a value |
 | E0412 | A stream made before a loop given away inside it, which would give it away once for each round |
 | E0414 | `hold lock on file p:` inside a block that already holds the lock on `p`, written out the same way (core.md §5.18, spec/system.md §8.4) |
-| E0420 | A path written out that leads outside the project and every folder `[permissions]` grants to read, or that is written in no folder it grants to write; or an operation that writes when the project grants no folder to write (core.md §5.17, §5.18, spec/system.md §7.2). The note gives the line to add to `prom.toml`, or for a single file the `prom run --allow` that grants it |
-| E0421 | An operation the browser playground cannot do: writing files, making folders, moving, copying, deleting, locks, open files, `temporary folder` and `user cache folder` (spec/system.md §16.3) |
+| E0420 | A path written out that leads outside the project and every folder `[permissions]` grants to read, or that is written in no folder it grants to write; an operation that writes when the project grants no folder to write; `environment variable n` or `environment variables` when the project grants no variable to read, or a name written out that no grant of `environment` covers (core.md §5.17, §5.18, §5.19, spec/system.md §7.2). The note gives the line to add to `prom.toml`, or for a single file the `prom run --allow` that grants it |
+| E0421 | An operation the browser playground cannot do: writing files, making folders, moving, copying, deleting, locks, open files, `temporary folder` and `user cache folder`; environment variables, standard input, `program path`, `exit with code`, and a stream operation on anything but standard output or error written out as such (spec/system.md §16.3) |
 
 `or stop` on a value that is not an outcome is E0250, as any value of the
 wrong type.

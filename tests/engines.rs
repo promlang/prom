@@ -1366,3 +1366,206 @@ fn writes_and_locks_hold_on_every_engine() {
     assert_eq!(alike(&try_it, &[]).stdout.trim_end(), "free");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A program (spec/system.md §9): `prom run --program` runs the entry flow
+/// `[program] main` names with the arguments after `--`, reads standard
+/// input, writes standard output and error, reads the environment
+/// variables `prom.toml` grants (a name worked out while running that it
+/// does not grant is refused), and exits with the code the flow gives, or
+/// the one `exit with code` gives from deep inside; a `stop` prints its
+/// message and exits with 1. A single file without `[program]` runs its
+/// flow `main`. Every engine gives the same output, messages and exit
+/// code, byte for byte, and so does lowering's types worked out in prom
+/// (`PROM_LOWER=compare`); an executable `prom build` makes of the project
+/// is the program, run with its own arguments.
+#[test]
+fn programs_run_on_every_engine() {
+    let dir = scratch("program");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("cli")).unwrap();
+    std::fs::write(
+        project.join("prom.toml"),
+        "[project]\nname = \"tool\"\n\n[program]\nmain = \"/cli/main.main\"\n\n[permissions]\nenvironment = [\"PROM_TOOL_*\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("cli/main.prom"),
+        r#"flow main, gives integer:
+    set args to program arguments
+    if count of args is 0:
+        write "usage: tool <command> [words]\n" to standard error
+        finish with 2
+    set command to item 1 of args
+    if command is "echo":
+        for each a in args:
+            write a + ";" to standard output
+        write "\n" to standard output
+        finish with 0
+    if command is "env":
+        set mode to environment variable "PROM_TOOL_MODE"
+        write "mode " + (mode otherwise "unset") + "\n" to standard output
+        set all to environment variables
+        write (keys of all joined with ",") + "\n" to standard output
+        set r to try environment variable (item 2 of args)
+        when r is failed:
+            write kind of problem of r as text + ": " + message of problem of r + "\n" to standard error
+        otherwise:
+            write "granted\n" to standard output
+        finish with 0
+    if command is "cat":
+        set n to 0
+        set line to read line from standard input
+        repeat while line is not missing:
+            set n to n + 1
+            write n as text + ": " + (line otherwise "") + "\n" to standard output
+            set line to read line from standard input
+        set rest to read all of standard input
+        write "rest " + (count of rest) as text + "\n" to standard output
+        finish with n
+    if command is "exit":
+        run leave with code: (item 2 of args) as integer otherwise 9
+    if command is "stop":
+        stop with "stopped on purpose"
+    write "unknown command " + command + "\n" to standard error
+    finish with 3
+
+flow leave code as integer:
+    write "leaving\n" to standard output
+    exit with code code
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lone.prom"),
+        "flow main, gives integer:\n    write (program arguments joined with \" \") + \"\\n\" to standard output\n    finish with count of program arguments\n",
+    )
+    .unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let main = project.join("cli/main.prom");
+    let lone = dir.join("lone.prom");
+    let run = |engine: &str, target: &Path, args: &[&str], input: &str| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(target.parent().unwrap())
+            .arg("run")
+            .arg(target)
+            .arg("--program")
+            .arg("--")
+            .args(args)
+            .env("PROM_NATIVE_BACKGROUND", "0")
+            .env("PROM_TOOL_MODE", "fast")
+            .env("PROM_TOOL_OTHER", "x")
+            .env("PROM_ELSE", "y")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        let mut child = cmd.spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+        }
+        ran(child.wait_with_output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let alike = |target: &Path, args: &[&str], input: &str| {
+        let want = run("vm", target, args, input);
+        for engine in &engines[1..] {
+            assert_eq!(
+                run(engine, target, args, input),
+                want,
+                "{engine}, {} {args:?}",
+                target.display()
+            );
+        }
+        want
+    };
+    let expect = |args: &[&str], input: &str, code: i32, stdout: &str, stderr: &str| {
+        let r = alike(&main, args, input);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(code), stdout, stderr),
+            "{args:?}"
+        );
+    };
+    expect(&[], "", 2, "", "usage: tool <command> [words]\n");
+    expect(&["echo", "a b", "c"], "", 0, "echo;a b;c;\n", "");
+    expect(
+        &["env", "PROM_TOOL_OTHER"],
+        "",
+        0,
+        "mode fast\nPROM_TOOL_MODE,PROM_TOOL_OTHER\ngranted\n",
+        "",
+    );
+    expect(
+        &["env", "PROM_ELSE"],
+        "",
+        0,
+        "mode fast\nPROM_TOOL_MODE,PROM_TOOL_OTHER\n",
+        "refused: the project does not grant reading this variable (`environment` under `[permissions]`)\n",
+    );
+    expect(
+        &["cat"],
+        "one\r\ntwo\nthree",
+        3,
+        "1: one\n2: two\n3: three\nrest 0\n",
+        "",
+    );
+    expect(&["exit", "7"], "", 7, "leaving\n", "");
+    expect(
+        &["exit", "300"],
+        "",
+        1,
+        "leaving\n",
+        "error: `exit with code 300`: an exit code is 0 to 255\n",
+    );
+    expect(&["stop"], "", 1, "", "stopped on purpose\n");
+    expect(&["what"], "", 3, "", "unknown command what\n");
+    // A single file without `[program]`: its flow `main`.
+    let r = alike(&lone, &["x", "y"], "");
+    assert_eq!((r.code, r.stdout.as_str()), (Some(2), "x y\n"), "{r:?}");
+
+    // An executable of the project is the program.
+    #[cfg(unix)]
+    if let Some(runtime) = can_build() {
+        let exe = dir.join("tool");
+        let r = std::process::Command::new(prom_exe())
+            .current_dir(&project)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&exe)
+            .env("NO_COLOR", "1")
+            .env("PROM_RT_LIB", &runtime.path)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        for args in [
+            vec![],
+            vec!["echo", "a b", "c"],
+            vec!["env", "PROM_ELSE"],
+            vec!["exit", "7"],
+            vec!["stop"],
+        ] {
+            let want = run("vm", &main, &args, "");
+            let mut cmd = isolated(&exe, &providers);
+            cmd.current_dir(&project)
+                .args(&args)
+                .env("PROM_TOOL_MODE", "fast")
+                .env("PROM_TOOL_OTHER", "x")
+                .env("PROM_ELSE", "y")
+                .stdin(std::process::Stdio::null());
+            let got = ran(cmd.output().unwrap());
+            assert_eq!(got, want, "the executable, {args:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

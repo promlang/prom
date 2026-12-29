@@ -1,6 +1,8 @@
 //! [`Stream`]: a file opened to be read or written piece by piece (spec/
 //! system.md §8.5), a handle (§11): one open file behind it, closed when
-//! the last value that holds it is let go, or by `close s`.
+//! the last value that holds it is let go, or by `close s`. The standard
+//! streams of the process (§9.4) are streams too, shared: each holds only
+//! which of the three it is, and closing one flushes it.
 //!
 //! The checker sees to it that a program never holds a stream in two
 //! places (§11.2); the value is still counted as any value is, so that
@@ -27,6 +29,16 @@ pub enum State {
     Writing(BufWriter<File>),
     /// `close s` ran: nothing is held any more.
     Closed,
+    /// One of the process's standard streams (spec/system.md §9.4).
+    Standard(Standard),
+}
+
+/// Which standard stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standard {
+    Input,
+    Output,
+    Error,
 }
 
 impl Stream {
@@ -38,7 +50,23 @@ impl Stream {
         }))
     }
 
-    /// The path the stream was opened at, as the program wrote it.
+    /// The standard stream `which`.
+    pub fn standard(which: Standard) -> Stream {
+        let name = match which {
+            Standard::Input => "standard input",
+            Standard::Output => "standard output",
+            Standard::Error => "standard error",
+        };
+        Stream::new(name, State::Standard(which))
+    }
+
+    /// Whether it is one of the process's standard streams.
+    pub fn is_standard(&self) -> bool {
+        matches!(*self.state(), State::Standard(_))
+    }
+
+    /// The path the stream was opened at, as the program wrote it; the
+    /// name of a standard stream (`standard output`).
     pub fn path(&self) -> &str {
         &self.0.path
     }

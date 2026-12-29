@@ -1,0 +1,5 @@
+[project]
+name = "fixture"
+
+[permissions]
+environment = ["APP_*", "LANG"]

@@ -629,7 +629,11 @@ pub fn run_json(file: &str, source: &str, docs: &Docs, request: &Json) -> Json {
         }
     }
 
+    // What the program writes to standard output and error is shown in
+    // the output panel, before its result (spec/system.md §16.3).
+    let _ = prom::runtime::system::browser_output();
     let result = rt.run(m, flow, inputs);
+    let output = prom::runtime::system::browser_output();
     let sources = answers.sources.lock().unwrap().clone();
     let steps: Vec<Json> = rt
         .trace
@@ -644,12 +648,12 @@ pub fn run_json(file: &str, source: &str, docs: &Docs, request: &Json) -> Json {
             })
         })
         .collect();
-    match result {
+    let mut out = match result {
         Ok(v) => json!({
             "status": "finished",
             "steps": steps,
             "result": v.to_json(),
-            "text": match &v {
+            "text": output.clone() + &match &v {
                 Value::Missing => String::new(),
                 Value::Text(s) => s.to_string(),
                 v => serde_json::to_string_pretty(&v.to_json()).unwrap_or_default(),
@@ -663,7 +667,11 @@ pub fn run_json(file: &str, source: &str, docs: &Docs, request: &Json) -> Json {
             }
         },
         Err(Halt::Error(e)) => json!({"status": "error", "steps": steps, "message": e}),
+    };
+    if !output.is_empty() {
+        out["output"] = Json::String(output);
     }
+    out
 }
 
 #[cfg(test)]
@@ -981,6 +989,39 @@ mod tests {
             "set s to open file \"notes.txt\" for reading",
             "hold lock on file \"notes.txt\":\n        set y to 1",
             "set t to temporary folder",
+        ] {
+            let source = format!("flow f:\n    {line}\n");
+            let checked = check_json("main.prom", &source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{line}: {checked}");
+        }
+    }
+
+    /// A program in the playground (spec/system.md §16.3): it has no
+    /// arguments, writes standard output and error written out as such,
+    /// and refuses before running what the browser cannot give or do:
+    /// environment variables, standard input, the program's file, a stream
+    /// held in a name, and ending early (E0421).
+    #[test]
+    fn programs_in_the_playground() {
+        let docs = documents(None);
+        let fine = "flow f, gives integer:\n    write \"a\" to standard output\n    write \"b\" to standard error\n    flush standard output\n    set t to standard error is a terminal\n    finish with count of program arguments\n";
+        let checked = check_json("main.prom", fine, &docs);
+        assert_eq!(checked["errors"], 0, "{checked}");
+        let ran = run_json("main.prom", fine, &docs, &json!({"flow": "f"}));
+        assert_eq!(ran["result"], json!(0), "{ran}");
+        for line in [
+            "set v to environment variable \"HOME\"",
+            "set v to environment variables",
+            "set v to read line from standard input",
+            "set v to program path",
+            "exit with code 1",
+            "set s to standard output\n    write \"x\" to s",
         ] {
             let source = format!("flow f:\n    {line}\n");
             let checked = check_json("main.prom", &source, &docs);

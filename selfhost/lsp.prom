@@ -1910,9 +1910,9 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
             finish with run plain with kind: "text"
         if called is "read bytes of file":
             finish with run plain with kind: "bytes"
-        if called is one of "file exists", "folder exists", "is an absolute path", "hold lock on file", "hold lock on file, if free":
+        if called is one of "file exists", "folder exists", "is an absolute path", "hold lock on file", "hold lock on file, if free", "is a terminal":
             finish with run plain with kind: "yes/no"
-        if called is one of "folder part of", "name part of", "resolved", "project folder", "current folder", "temporary folder", "user cache folder":
+        if called is one of "folder part of", "name part of", "resolved", "project folder", "current folder", "temporary folder", "user cache folder", "program path":
             finish with run plain with kind: "text"
         if called is one of "read all of", "read up to bytes from", "random bytes":
             finish with run plain with kind: "bytes"
@@ -1937,7 +1937,10 @@ flow call_type w as workspace and m as integer and d as integer and e as values.
         if called is "integer_of":
             set inner to run plain with kind: "integer"
             finish with run wrapped with kind: "optional", t: inner
-        if called is one of "keys", "characters", "split", "lines":
+        if called is "environment variable":
+            set inner_2 to run plain with kind: "text"
+            finish with run wrapped with kind: "optional", t: inner_2
+        if called is one of "keys", "characters", "split", "lines", "program arguments":
             set inner to run plain with kind: "text"
             finish with run wrapped with kind: "list", t: inner
         if called is one of "starts_with", "ends_with", "contains", "is_letter", "is_numeric", "is_mark":

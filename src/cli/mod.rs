@@ -623,8 +623,16 @@ pub(crate) fn run_flow(
     let mut use_cache = true;
     let mut dev = DevOptions::default();
     let mut allow: Option<crate::permissions::Permissions> = None;
+    // `--program`, and the program's arguments after `--` (spec/system.md
+    // §9.1).
+    let mut program = false;
+    let mut program_args: Option<Vec<String>> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if !is_built && a == "--" {
+            program_args = Some(it.by_ref().cloned().collect());
+            break;
+        }
         match dev.take("run", a, &mut it) {
             Ok(true) => continue,
             Ok(false) => {}
@@ -632,6 +640,7 @@ pub(crate) fn run_flow(
         }
         match a.as_str() {
             "--no-trace" => no_trace = true,
+            "--program" if !is_built => program = true,
             "--no-cache" => use_cache = false,
             _ if !is_built && let Some(f) = front_flag(cmd, a) => {
                 if let Err(code) = f {
@@ -663,6 +672,20 @@ pub(crate) fn run_flow(
     if let Err(code) = dev.check("run") {
         return code;
     }
+    if program_args.is_some() && !program {
+        eprintln!(
+            "{cmd}: what comes after `--` is a program's arguments: add --program to run the program's entry flow with them"
+        );
+        return ExitCode::from(2);
+    }
+    if program && (flow_name.is_some() || input_json.is_some() || text.is_some() || dev.estimate) {
+        eprintln!(
+            "{cmd}: --program runs the entry flow with the arguments after `--`; it takes no --flow, --input, text or --estimate"
+        );
+        return ExitCode::from(2);
+    }
+    // `exit with code n` may end this process: it runs a program.
+    crate::runtime::system::allow_exit();
     // The flows each flow runs, for `--estimate`: an executable made by
     // `prom build` carries what the prom checker found when it was built
     // (spec/typed.md §6.58); otherwise `estimate.prom` asks the checker.
@@ -703,6 +726,16 @@ pub(crate) fn run_flow(
         eprintln!("{cmd}: {file} is not a .prom file in this project");
         return ExitCode::from(2);
     };
+    if program {
+        let providers = dev.providers(&project, color);
+        return run_program(
+            cmd,
+            project,
+            m,
+            program_args.unwrap_or_default(),
+            &providers,
+        );
+    }
 
     let providers = dev.providers(&project, color);
     let mut rt = Runtime::new(&project, &providers);
@@ -867,6 +900,117 @@ pub(crate) fn run_flow(
     // trees, the types, the typed program, the machine code) go with it,
     // not freed piece by piece first (spec/typed.md §6.36). Dropping them
     // would wait for the native engine's worker; so does this.
+    project.shapes.stop_workers();
+    std::mem::forget(rt);
+    std::mem::forget(project);
+    code
+}
+
+/// The entry flow of a program (spec/system.md §9.1): `[program] main` of
+/// the project's `prom.toml`, else the flow `main` of module `m` (the file
+/// `prom run` was given). Its module and the flow, or why there is none.
+pub(crate) fn program_entry(project: &Project, m: usize) -> Result<(usize, String), String> {
+    let (m, name) = match &project.config.program {
+        Some((module, flow)) => {
+            let Some(found) = project.modules.iter().position(|x| &x.rel == module) else {
+                return Err(format!(
+                    "[program] main names the module `{module}`, and the project has none by that path"
+                ));
+            };
+            (found, flow.clone())
+        }
+        None => (m, "main".to_string()),
+    };
+    let decls = project.modules[m].decls();
+    let found = decls.decls.iter().find_map(|d| match d {
+        crate::decls::Decl::Flow(f) if f.name == name => Some(f),
+        _ => None,
+    });
+    let Some(flow) = found else {
+        return Err(match &project.config.program {
+            Some((module, _)) => format!(
+                "[program] main names the flow `{name}`, and `{module}` has none by that name"
+            ),
+            None => format!(
+                "a program's entry flow is `main`, or the one `[program] main` names in prom.toml, and {} has no flow `main`",
+                project.modules[m].rel.trim_start_matches('/')
+            ),
+        });
+    };
+    let gives_integer = matches!(&flow.gives, Some(crate::decls::TypeName::Named(n)) if n.len() == 1 && n[0] == "integer");
+    if !flow.inputs.is_empty() || !gives_integer || flow.gives_optional {
+        return Err(format!(
+            "the entry flow `{name}` must take no inputs and give an integer, the exit code: `flow {name}, gives integer:`"
+        ));
+    }
+    Ok((m, name))
+}
+
+/// Runs a program (spec/system.md §9.1): the entry flow of the project
+/// ([`program_entry`]), with `args` as `program arguments`, no input and
+/// no trace. Its result is the exit code (0 to 255); a `stop` prints its
+/// message on standard error and exits with 1, as a mistake of the program
+/// does (after `error:`).
+pub(crate) fn run_program(
+    cmd: &str,
+    project: Project,
+    m: usize,
+    args: Vec<String>,
+    providers: &Providers,
+) -> ExitCode {
+    ExitCode::from(program_code(cmd, project, m, args, providers))
+}
+
+/// [`run_program`], its exit code as a number.
+pub(crate) fn program_code(
+    cmd: &str,
+    project: Project,
+    m: usize,
+    args: Vec<String>,
+    providers: &Providers,
+) -> u8 {
+    let (m, name) = match program_entry(&project, m) {
+        Ok(found) => found,
+        Err(why) => {
+            eprintln!("{cmd}: {why}");
+            return 2;
+        }
+    };
+    crate::runtime::system::set_program_arguments(args);
+    crate::runtime::system::allow_exit();
+    let mut rt = Runtime::new(&project, providers);
+    let Some(flow) = rt.flow(m, &name) else {
+        eprintln!("{cmd}: there is no flow `{name}` to run");
+        return 2;
+    };
+    rt.record = false;
+    rt.read_ahead();
+    let result = rt.run(m, flow, HashMap::new());
+    rt.keep_program();
+    crate::runtime::system::flush_standard();
+    let code = match result {
+        Ok(Value::Int(n)) if (0..=255).contains(&n) => n as u8,
+        Ok(Value::Int(n)) => {
+            eprintln!("error: the entry flow `{name}` gave {n}; an exit code is 0 to 255");
+            1
+        }
+        Ok(other) => {
+            eprintln!(
+                "error: the entry flow `{name}` must give an integer, the exit code, not {}",
+                crate::runtime::says::a_kind(other.kind())
+            );
+            1
+        }
+        Err(Halt::Stop(msg)) => {
+            eprintln!("{msg}");
+            1
+        }
+        Err(Halt::Error(e) | Halt::NeedsAi(e)) => {
+            eprintln!("error: {e}");
+            1
+        }
+    };
+    crate::runtime::system::flush_standard();
     project.shapes.stop_workers();
     std::mem::forget(rt);
     std::mem::forget(project);

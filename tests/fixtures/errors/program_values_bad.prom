@@ -1,0 +1,15 @@
+# expect: E0401 E0250 E0410
+# A program's arguments, the standard streams and `exit` (spec/system.md
+# §9): `try` goes only before what can fail (`program arguments` cannot,
+# E0401); each takes values of its own types (E0250); and a standard
+# stream held in a name is a stream like any other: closed, it is given
+# away (E0410).
+flow program_values_bad, gives integer:
+    set args to try program arguments
+    exit with code "two"
+    write 3 to standard output
+    set t to "x" is a terminal
+    set out to standard output
+    close out
+    write "late" to out
+    finish with 0

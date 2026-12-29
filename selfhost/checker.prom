@@ -85,6 +85,7 @@ project has:
 permissions has:
     reads: list of text   "the folders it may read: whole, without `.` or `..`; `*` for every folder"
     writes: list of text  "the folders it may write, make and delete in, as `reads`"
+    environment: list of text "the environment variables it may read, as written (`HOME`, `INVOICE_*`)"
     root: text            "the project's folder, whole"
     home: text            "the home folder (`~`), whole; empty when it is not known"
     drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"

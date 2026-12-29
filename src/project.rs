@@ -34,6 +34,9 @@ pub struct Config {
     /// What the program may do outside its project (`[permissions]`,
     /// spec/system.md §7), or what `prom run --allow` grants a single file.
     pub permissions: crate::permissions::Permissions,
+    /// The entry flow of a program (`[program] main`, spec/system.md §9.1):
+    /// its module (`/cli/main`) and its name (`main`).
+    pub program: Option<(String, String)>,
 }
 
 /// The default for `[run] max_repeat`.
@@ -56,6 +59,7 @@ impl Default for Config {
             exclude: vec![],
             max_repeat: MAX_REPEAT,
             permissions: Default::default(),
+            program: None,
         }
     }
 }
@@ -724,6 +728,12 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
             Err(e) => err(diags, e),
         }
     }
+    if let Some(p) = table.get("program") {
+        match parse_program(p) {
+            Ok(entry) => cfg.program = Some(entry),
+            Err(e) => err(diags, e),
+        }
+    }
     if let Some(scan) = table.get("scan").and_then(|v| v.as_table())
         && let Some(ex) = scan.get("exclude").and_then(|v| v.as_array())
     {
@@ -734,6 +744,42 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
             .collect();
     }
     cfg
+}
+
+/// `[program]` of a `prom.toml` (spec/system.md §9.1): `main = "/cli/main.main"`,
+/// the module of the entry flow and its name; or what is wrong (E0209).
+fn parse_program(v: &toml::Value) -> Result<(String, String), String> {
+    let example = "like `main = \"/cli/main.main\"` (the module, then `.` and the flow)";
+    let Some(t) = v.as_table() else {
+        return Err(format!(
+            "`program` in prom.toml must be a table like [program], with {example}"
+        ));
+    };
+    if let Some(k) = t.keys().find(|k| *k != "main") {
+        return Err(format!(
+            "[program] has no `{k}`: it takes `main`, {example}"
+        ));
+    }
+    let Some(main) = t.get("main") else {
+        return Err(format!("[program] needs the entry flow, {example}"));
+    };
+    let Some(main) = main.as_str() else {
+        return Err(format!("[program] main must be a text, {example}"));
+    };
+    let entry = main.rsplit_once('.').filter(|(m, f)| {
+        m.len() > 1
+            && m.starts_with('/')
+            && !m.ends_with('/')
+            && !f.is_empty()
+            && !f.contains('/')
+            && !m.contains("//")
+    });
+    match entry {
+        Some((m, f)) => Ok((m.to_string(), f.to_string())),
+        None => Err(format!(
+            "[program] main: `{main}` is not a flow of a module, {example}"
+        )),
+    }
 }
 
 impl Project {

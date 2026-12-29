@@ -7,10 +7,10 @@
 //!
 //! Without a grant a program may read the files of its own project, as
 //! `read file` always could, and write none. `read` and `write` grant
-//! folders (steps S4 and S5, spec/system.md §17); the other kinds
-//! (`environment`, `run`, `network`, `tasks`, `unsafe`) are read and checked
-//! here so that a `prom.toml` written for later steps is accepted now; no
-//! operation uses them yet.
+//! folders (steps S4 and S5, spec/system.md §17), `environment` the
+//! variables a program may read (S6); the other kinds (`run`, `network`,
+//! `tasks`, `unsafe`) are read and checked here so that a `prom.toml`
+//! written for later steps is accepted now; no operation uses them yet.
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -164,6 +164,11 @@ impl Permissions {
             if what.is_empty() {
                 return Err(format!(
                     "--allow: write what `{kind}` grants, like `--allow {kind}=data`"
+                ));
+            }
+            if kind == "environment" && !is_variable_pattern(what) {
+                return Err(format!(
+                    "--allow: `{what}` is not a variable's name; `*` may come only at its end, like `--allow environment=INVOICE_*`"
                 ));
             }
             list.push(what.to_string());
@@ -334,11 +339,7 @@ pub fn parse(v: &toml::Value) -> Result<Permissions, String> {
             }
             "environment" => {
                 let names = list("HOME")?;
-                if let Some(n) = names.iter().find(|n| {
-                    n.is_empty()
-                        || n.trim_end_matches('*').contains('*')
-                        || n.matches('*').count() > 1
-                }) {
+                if let Some(n) = names.iter().find(|n| !is_variable_pattern(n)) {
                     return Err(format!(
                         "[permissions] environment: `{n}` is not a variable's name; `*` may come only at its end, like \"INVOICE_*\""
                     ));
@@ -389,6 +390,15 @@ pub fn parse(v: &toml::Value) -> Result<Permissions, String> {
         }
     }
     Ok(out)
+}
+
+/// Whether `n` is a variable's name, or the start of one followed by `*`
+/// (`[permissions] environment`).
+fn is_variable_pattern(n: &str) -> bool {
+    !n.is_empty()
+        && !n.trim_end_matches('*').contains('*')
+        && n.matches('*').count() <= 1
+        && !n.contains('=')
 }
 
 /// `a, b and c`.

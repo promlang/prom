@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Programs, their arguments, environment and standard streams (PROM-177,
+  M12 S6; spec/core.md §5.19, spec/system.md §9, spec/typed.md §6.88). A
+  project names its entry flow in prom.toml (`[program] main =
+  "/cli/main.main"`, E0209 when malformed): a flow that takes no inputs and
+  gives an integer, the exit code. `prom run <file> --program -- args` runs
+  it (a file without `[program]`: its flow `main`), with no trace; a `stop`
+  prints its message on standard error and exits with 1. `prom build` of a
+  project with `[program]` makes an executable that runs it with its own
+  arguments and exits with its code. New phrases: `program arguments`,
+  `program path`, `environment variable n` (text, optional), `environment
+  variables` (table of text), `standard input`, `standard output`,
+  `standard error` (streams, read and written as open files are), `s is a
+  terminal`, and the statement `exit with code n`. The `environment`
+  permission is effective: reading a variable needs `environment = [...]`
+  under `[permissions]` (`*` at the end of a name) or `prom run --allow
+  environment=NAME` (E0420 otherwise; a name worked out while running and
+  not granted is refused). `prom check` shows `reads its arguments`,
+  `reads the environment` and `uses standard streams`. The playground
+  shows what a program writes to standard output and error, has no
+  arguments, and refuses environment variables, standard input, `program
+  path` and `exit` (E0421). No word became a keyword.
 - Files and folders (PROM-171, M12 S5; spec/core.md §5.18, spec/system.md
   §8, spec/typed.md §6.83). `write v to file p` (replaced at once, through
   a file of its own renamed over it; `, private` for the owner only),

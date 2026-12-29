@@ -93,7 +93,15 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     else {
         return ExitCode::FAILURE;
     };
-    let (m, flow) = match pick_flow(&project, flow_name.as_deref()) {
+    // A project with `[program]` builds its program (spec/system.md §9.1),
+    // unless `--flow` names a flow.
+    let is_program = flow_name.is_none() && project.config.program.is_some();
+    let picked = if is_program {
+        super::program_entry(&project, project.entry.unwrap_or(0))
+    } else {
+        pick_flow(&project, flow_name.as_deref())
+    };
+    let (m, flow) = match picked {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("prom build: {msg}");
@@ -123,7 +131,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("prom build: the lowered program cannot be written");
         return ExitCode::FAILURE;
     };
-    let program = program(&project, m, &flow, &calls, &lowered);
+    let program = program(&project, m, &flow, &calls, &lowered, is_program);
     let object = match crate::runtime::native_object(&project, &program.encode()) {
         Ok(o) => o,
         Err(e) => {
@@ -154,10 +162,15 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         .map(|(why, n)| format!("{n} ({why})"))
         .collect();
     eprintln!(
-        "{} {} ({:.1} MB): flow `{flow}` of {}; {} flow(s) compiled to machine code{}",
+        "{} {} ({:.1} MB): {} `{flow}` of {}; {} flow(s) compiled to machine code{}",
         paint(color, "1;32", "built"),
         out.display(),
         size as f64 / 1_000_000.0,
+        if is_program {
+            "the program, entry flow"
+        } else {
+            "flow"
+        },
         program.entry,
         object.native_flows,
         if vm.is_empty() {
@@ -246,6 +259,7 @@ fn program<'l>(
     flow: &str,
     calls: &Calls,
     lowered: &'l [u8],
+    is_program: bool,
 ) -> Program<'l> {
     let rel = |p: &Path| rel_path(project, p);
     let mut files = vec![];
@@ -291,6 +305,7 @@ fn program<'l>(
         build: env!("PROM_NATIVE_BUILD").to_string(),
         entry: rel(&project.modules[m].path),
         flow: flow.to_string(),
+        program: is_program,
         files,
         calls,
         lowers,

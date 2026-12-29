@@ -2466,6 +2466,9 @@ flow predicate_after cur as cursor and first as value_read and in_list as yes/no
             set name to "is_numeric"
         when what is "mark":
             set name to "is_mark"
+        when what is "terminal":
+            # `s is a terminal` (spec/system.md §9.4).
+            set name to "is a terminal"
         otherwise:
             finish with first with text: "none"
         set e to run end_of with at: at + 2 + skip
@@ -2859,6 +2862,16 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
                 finish with value
             set start to run place_of with at: at
             finish with run builtin_call with name: w + " " + part + " of", word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+    if name is "" and w is "environment" and k_2 is "name":
+        # `environment variable n` (spec/system.md §9.2).
+        set variable_word to run word_is with at: at + 1, word: "variable"
+        set starts_5 to run value_starts with at: at + 2
+        if variable_word and starts_5:
+            set variable to run of_phrase with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no
+            if not ok of variable:
+                finish with variable
+            set start_5 to run place_of with at: at
+            finish with run builtin_call with name: "environment variable", word: at, from: start_5, to: { line: end_line of value of variable, col: end_col of value of variable }, arguments: [value of variable], after: next of variable
     if name is "" and w is one of "entries", "details", "open", "read":
         # `entries of folder p`, `open file p for reading`, `read line from
         # s`, ... (spec/system.md §8.3, §8.5, §9.4).
@@ -2958,7 +2971,7 @@ flow try_phrase cur as cursor and after as spot and fields as yes/no, gives valu
 # Whether a statement of files, folders or streams (spec/system.md §8,
 # §9.4) may start with `word`.
 flow is_action word as text, gives yes/no:
-    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close"
+    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close", "exit"
 
 # Whether `, private` (spec/system.md §8.2) is at `at`.
 flow private_follows cur as cursor and at as integer, gives yes/no:
@@ -3025,6 +3038,18 @@ flow action_value cur as cursor and after as spot, gives value_read:
             finish with no_action
         set e_2 to run end_of with at: at of next of stream - 1
         finish with run builtin_call with name: "write to", word: at, from: start, to: e_2, arguments: [value of value, value of stream], after: next of stream
+    when w is "exit":
+        # `exit with code n` (spec/system.md §9.1).
+        set with_word to run peek with at: at + 1
+        set code_word to run word_is with at: at + 2, word: "code"
+        set starts_5 to run value_starts with at: at + 3
+        if with_word is not "with" or not code_word or not starts_5:
+            finish with no_action
+        set code to run expression with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+        if not ok of code:
+            finish with no_action
+        set e_5 to run end_of with at: at of next of code - 1
+        finish with run builtin_call with name: "exit with code", word: at, from: start, to: e_5, arguments: [value of code], after: next of code
     when w is "flush" or "close":
         set starts_2 to run value_starts with at: at + 1
         if not starts_2:
@@ -3124,9 +3149,10 @@ flow hold_statement cur as cursor and after as spot, gives statement_read:
     finish with run statement_of with n: { kind: "if", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, condition: value of condition, body: statements of body, else_body: missing }, after: next of body
 
 # The phrases of the system that are a few words and no value (spec/
-# system.md §8.1, §9.3, §9.5) at `at`: `project folder`, `current
-# folder`, `temporary folder`, `user cache folder`, `time now` and `clock
-# now`; the built-in they name, or "".
+# system.md §8.1, §9.2 to §9.5) at `at`: `project folder`, `current
+# folder`, `temporary folder`, `user cache folder`, `time now`, `clock
+# now`, `program arguments`, `program path`, `environment variables` and
+# `standard input` (`output`, `error`); the built-in they name, or "".
 flow system_value cur as cursor and at as integer, gives text:
     set w to run text_at with at: at
     set folder to run word_is with at: at + 1, word: "folder"
@@ -3135,6 +3161,19 @@ flow system_value cur as cursor and at as integer, gives text:
     set now to run word_is with at: at + 1, word: "now"
     if w is one of "time", "clock" and now:
         finish with w + " now"
+    if w is "program":
+        set what to run text_at with at: at + 1
+        set k to run peek with at: at + 1
+        if k is "name" and what is one of "arguments", "path":
+            finish with "program " + what
+    if w is "standard":
+        set which to run text_at with at: at + 1
+        set k_2 to run peek with at: at + 1
+        if k_2 is "name" and which is one of "input", "output", "error":
+            finish with "standard " + which
+    set variables to run word_is with at: at + 1, word: "variables"
+    if w is "environment" and variables:
+        finish with "environment variables"
     if w is "user":
         set cache to run word_is with at: at + 1, word: "cache"
         set folder_2 to run word_is with at: at + 2, word: "folder"

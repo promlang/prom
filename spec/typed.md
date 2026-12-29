@@ -15788,6 +15788,99 @@ of the process is steadier and is given too.
 the Rust lowering is no longer needed for any. Step 8: `prom` the
 default, then (step 9) `src/runtime/tir/lower.rs`, `src/prom_types.rs`
 and the Rust AST removed.
+### 6.88. Programs, the environment and the standard streams, as built (M12 S6, PROM-177)
+
+The sixth step of the system layer (spec/system.md §17): a program's entry
+flow and its exit code, its arguments, the environment and the standard
+streams (§9.1, §9.2, §9.4 there), `[program]` in `prom.toml`, `prom run
+--program`, and executables of a program. The language side is in core.md
+§5.19; where the design left a choice, system.md's *As built (S6)* says
+what was chosen. (§6.87 is PROM-176's.)
+
+**Names.** As in S4 and S5 (§6.81, §6.83), each phrase is a call of the
+built-in its words name, and no node is new: `program arguments`,
+`program path`, `environment variables` and `standard input` (`output`,
+`error`) are read with the phrases of a few words and no value
+(`parser.system_value`), `environment variable n` where `of` phrases are
+(its value is read as `of_phrase` reads one: `environment variable
+(prefix + name)` needs the parentheses), `s is a terminal` with `is a
+letter`, and `exit with code n` as a statement beside `write` and `close`
+(`action_value`; `exit` joins `is_action`). A line that started with
+`exit` before, or a value that started with `program`, `environment` or
+`standard` followed by other words, reads as it did.
+
+**The checker** (`calls.prom`). `system_signature` gains the nine
+operations: what each takes and gives (`list of text`, `optional text`,
+`table of text`, `stream`, `yes/no`, `nothing`), what it does outside
+(`reads its arguments`, `reads the environment`, `uses standard
+streams`), whether it can be tried (only `environment variable n`), and
+whether the playground can do it (`program arguments`, `standard
+output`, `standard error`, `is a terminal`). An operation on a stream
+whose stream is written out as a standard one (`standard_stream`) uses
+the standard streams instead of files, and the playground can do it on
+standard output and error. `outside_environment` gives E0420 for both
+environment phrases when `checker.permissions` (which gained
+`environment`, the grants as written) has none, and for a name written
+out as one text that no grant covers (`variable_granted`: equal, or
+starting as a grant ending in `*` starts; in upper case where paths are
+folded, Windows). E0421 has a note of its own for what the browser has no
+program for.
+
+**Types and kernel functions.** No type and no `KFn` is new: the nine are
+operations 43 to 51 of `System(code)` (`system::OPS`, now 52, codes up to
+103; spec/tir-codec.md), and `environment variables` gives `Gives::
+TextTable`, the interned `table of text`. A standard stream is a
+`Value::Stream` whose state is `Standard(which)` (`value/stream.rs`): it
+holds no file, and each operation goes to the process's own stream
+(`system::on_standard`): `std::io::stdin().lock()` read by lines, up to
+`n` bytes or to the end, with the readers of open files
+(`read_line`, `read_up_to`, shared now); Rust's `stdout()`, which is
+buffered by lines, so that what a program writes and what `prom` prints
+around it stay in order; `stderr()`. A standard stream named in a message
+is named by its words (`write to standard input`). Problems of the
+standard streams have no `path`. In the playground (no WASI) standard
+output and error go to a buffer (`system::browser_output`) that
+`run_json` takes after the run.
+
+**The program** (`cli/mod.rs`). `program_entry` finds the entry flow
+(`Config::program`, read by `project::parse_program`; else the flow
+`main` of the file given) and checks its signature from the module's
+declarations, so an executable, which has no tree, checks it the same
+way. `run_program` sets `program arguments` (`system::
+set_program_arguments`, once per process), allows `exit`
+(`system::allow_exit`, also set by every `prom run`), runs the flow with
+no input and no trace, flushes the standard streams and gives the exit
+code. `exit with code n` (`system::exit`) flushes standard output and
+error and calls `std::process::exit`; where `exit` is not allowed, or in
+the browser, it is the run's error. `program path` is `current_exe`, made
+a prom path (`/`).
+
+**Executables.** A program carried by an executable says whether it is
+the project's program (`Program::program`; the format is `prom-program
+6`). `prom_rt_main` runs `run_built_program` for one: every argument is
+the program's, and the exit code it gives is returned as it is (an
+`ExitCode` cannot be read back, so `PROGRAM_CODE` keeps it).
+
+**Lowering's types in prom** (§6.82). Nothing changed in
+`selfhost/lower.prom`: the types the checker gives the new operations
+(`list of text`, `optional text`, `table of text`, `stream` held as `dyn`,
+`nothing`) were all known to it. `PROM_LOWER=compare` finds no difference
+on `tests/fixtures/offline/program/` on either engine (tests/cli.rs), nor
+on the program of `tests/engines.rs`.
+
+**Tests.** `tests/fixtures/offline/program/` (the tests of a program:
+arguments, variables granted and refused, the standard streams the wrong
+way round) runs on every engine (`the_engines_agree`), carried
+(`tvm/carry_tests.rs`) and with `PROM_LOWER=compare`.
+`programs_run_on_every_engine` (tests/engines.rs) runs a program with
+arguments, standard input, environment variables, `exit` from a flow it
+runs, a `stop`, and a lone file's `main`, on the typed VM, with every
+value `dyn`, with lowering's types worked out in prom, and natively, the
+same output, messages and exit codes byte for byte, and, on Unix, the
+executable `prom build` makes of it. Error fixtures:
+`environment_ungranted.prom`, `environment_granted/` (E0420),
+`program_bad/` (E0209), `program_values_bad.prom` (E0401, E0250, E0410);
+the playground's `programs_in_the_playground` (E0421).
 
 ## 7. Migration
 

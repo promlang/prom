@@ -1,0 +1,76 @@
+# A program (spec/system.md §9): its entry flow, its arguments, the
+# environment variables `prom.toml` grants by the start of their names,
+# and the standard streams, as tests see them. A test runs no program, so
+# `program arguments` is empty in it; the tests write nothing to standard
+# output or error, so that a run of the tests prints only what it says.
+# `tests/engines.rs` runs the program itself, with arguments.
+
+# The entry flow: each argument on a line of its own, the count of them on
+# standard error, and the code 2 without any.
+flow main, gives integer:
+    set args to program arguments
+    if count of args is 0:
+        write "usage: main <words>\n" to standard error
+        finish with 2
+    for each a in args:
+        write a + "\n" to standard output
+    write (count of args) as text + " arguments\n" to standard error
+    finish with 0
+
+# No arguments in a test.
+flow arguments_in_a_test, gives integer:
+    finish with count of program arguments
+
+# A variable granted but not set is missing, the table holds only what is
+# granted, and a name worked out while running that is not granted is
+# refused.
+flow variables, gives list of text:
+    set got to an empty list
+    add (environment variable "PROM_FIXTURE_NEVER_SET") otherwise "unset" to got
+    set all to environment variables
+    add (count of keys of all) as text to got
+    set name to "HO" + "ME"
+    set r to try environment variable name
+    when r is failed:
+        add kind of problem of r as text + ": " + message of problem of r to got
+    otherwise:
+        add "read" to got
+    set granted to try environment variable ("PROM_FIXTURE_" + "X")
+    when granted is done:
+        add (value of granted) otherwise "unset" to got
+    otherwise:
+        add "failed" to got
+    finish with got
+
+# Standard input is read and the others written: the wrong way round is a
+# failure; closing a standard stream flushes it and leaves it open; a file
+# is never a terminal.
+flow streams, gives list of text:
+    set got to an empty list
+    set w to try write "x" to standard input
+    when w is failed:
+        add kind of problem of w as text + ": " + message of problem of w to got
+    otherwise:
+        add "written" to got
+    set r to try read line from standard output
+    when r is failed:
+        add kind of problem of r as text + ": " + message of problem of r to got
+    otherwise:
+        add "read" to got
+    write "" to standard error
+    flush standard output
+    close standard error
+    write "" to standard error
+    set f to open file "main.prom" for reading
+    add (f is a terminal) as text to got
+    close f
+    finish with got
+
+test "no arguments in a test" for arguments_in_a_test:
+    expect result: 0
+
+test "variables granted and refused" for variables:
+    expect result: ["unset", "0", "refused: the project does not grant reading this variable (`environment` under `[permissions]`)", "unset"]
+
+test "standard streams the wrong way round" for streams:
+    expect result: ["not valid: standard input is read, not written", "not valid: standard output is written, not read", "no"]

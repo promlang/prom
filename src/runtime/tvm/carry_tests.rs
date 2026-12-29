@@ -100,6 +100,12 @@ fn files() -> Vec<(String, String)> {
     fixture("files", &["main.prom", "prom.toml", "data/lines.txt"])
 }
 
+/// The offline tests of a program (spec/typed.md §6.88): its arguments,
+/// environment variables and the standard streams.
+fn program() -> Vec<(String, String)> {
+    fixture("program", &["main.prom", "prom.toml"])
+}
+
 /// The folder of the offline fixture `name`.
 fn fixture_dir(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -168,6 +174,7 @@ fn carried(files: &[(String, String)], bytes: Vec<u8>) -> Result<Project, &'stat
         build: String::new(),
         entry,
         flow: String::new(),
+        program: false,
         files: files.to_vec(),
         calls: vec![],
         lowers: None,
@@ -281,6 +288,7 @@ fn a_carried_program_is_the_program_made() {
         bytes(),
         outcomes(),
         files(),
+        program(),
     ] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
@@ -384,6 +392,9 @@ fn a_carried_program_runs_as_the_program_made() {
             "refused",
             serde_json::json!({"name": "scratch/../data/x.txt"}),
         ),
+        (program(), "arguments_in_a_test", serde_json::json!({})),
+        (program(), "variables", serde_json::json!({})),
+        (program(), "streams", serde_json::json!({})),
     ];
     for (files, name, inputs) in cases {
         let mut here = lowered_here(&files);
@@ -392,6 +403,8 @@ fn a_carried_program_runs_as_the_program_made() {
         // executable started there does (spec/system.md §8.1).
         let folder = if files.iter().any(|(f, _)| f == "data/lines.txt") {
             fixture_dir("files")
+        } else if files.iter().any(|(_, t)| t.contains("[program]")) {
+            fixture_dir("program")
         } else {
             fixture_dir("outcomes")
         };
@@ -480,6 +493,7 @@ fn bytes_that_are_not_a_lowered_program_are_refused() {
         bytes(),
         outcomes(),
         files(),
+        program(),
     ] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);

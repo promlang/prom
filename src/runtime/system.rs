@@ -13,7 +13,8 @@ use crate::project::Project;
 use crate::runtime::Halt;
 use crate::types::{ENTRY_KINDS, OUTCOME_OPTIONS, PROBLEM_KINDS};
 use crate::value::{
-    Bytes, FieldSchema, OptionSchema, Schema, Stream, StreamState, Text, Value, name, name_kind,
+    Bytes, FieldSchema, OptionSchema, Schema, Standard, Stream, StreamState, Text, Value, name,
+    name_kind,
 };
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -22,7 +23,7 @@ use std::sync::Arc;
 /// The operations, in the order of their numbers ([`Op::code`]): what the
 /// parser names each, how many values it takes, and whether `try` may go
 /// before it.
-const OPS: [(Op, &str, usize, bool); 43] = [
+const OPS: [(Op, &str, usize, bool); 52] = [
     (Op::ReadFile, "read_file", 1, true),
     (Op::ReadText, "read text of file", 1, true),
     (Op::ReadBytes, "read bytes of file", 1, true),
@@ -66,6 +67,15 @@ const OPS: [(Op, &str, usize, bool); 43] = [
     (Op::ReadAll, "read all of", 1, true),
     (Op::Flush, "flush", 1, true),
     (Op::Close, "close", 1, true),
+    (Op::ProgramArguments, "program arguments", 0, false),
+    (Op::ProgramPath, "program path", 0, false),
+    (Op::EnvironmentVariable, "environment variable", 1, true),
+    (Op::EnvironmentVariables, "environment variables", 0, false),
+    (Op::StandardInput, "standard input", 0, false),
+    (Op::StandardOutput, "standard output", 0, false),
+    (Op::StandardError, "standard error", 0, false),
+    (Op::IsTerminal, "is a terminal", 1, false),
+    (Op::Exit, "exit with code", 1, false),
 ];
 
 /// An operation of the system layer.
@@ -157,6 +167,24 @@ pub enum Op {
     Flush,
     /// `close s`.
     Close,
+    /// `program arguments` (spec/system.md §9.2).
+    ProgramArguments,
+    /// `program path`.
+    ProgramPath,
+    /// `environment variable n`.
+    EnvironmentVariable,
+    /// `environment variables`.
+    EnvironmentVariables,
+    /// `standard input` (spec/system.md §9.4).
+    StandardInput,
+    /// `standard output`.
+    StandardOutput,
+    /// `standard error`.
+    StandardError,
+    /// `s is a terminal`.
+    IsTerminal,
+    /// `exit with code n` (spec/system.md §9.1).
+    Exit,
 }
 
 /// What an operation gives, for the types of lowering (`kernel_result`).
@@ -176,6 +204,8 @@ pub enum Gives {
     MaybeText,
     /// A stream: a `dyn` value.
     Stream,
+    /// `table of text`.
+    TextTable,
     Nothing,
 }
 
@@ -222,18 +252,20 @@ impl Op {
         use Op::*;
         match self {
             ReadFile | ReadText | Resolved | FolderPart | NamePart | ProjectFolder
-            | CurrentFolder | TemporaryFolder | UserCacheFolder => Gives::Text,
+            | CurrentFolder | TemporaryFolder | UserCacheFolder | ProgramPath => Gives::Text,
             ReadBytes | RandomBytes | ReadUpTo | ReadAll => Gives::Bytes,
-            Exists | FolderExists | IsAbsolute | Lock | LockIfFree => Gives::YesNo,
+            Exists | FolderExists | IsAbsolute | Lock | LockIfFree | IsTerminal => Gives::YesNo,
             TimeNow | ClockNow => Gives::Integer,
-            PathParts => Gives::Texts,
+            PathParts | ProgramArguments => Gives::Texts,
+            EnvironmentVariables => Gives::TextTable,
             Entries => Gives::Entries,
             Details => Gives::Details,
-            ReadLine => Gives::MaybeText,
-            OpenReading | OpenWriting | OpenAppending => Gives::Stream,
+            ReadLine | EnvironmentVariable => Gives::MaybeText,
+            OpenReading | OpenWriting | OpenAppending | StandardInput | StandardOutput
+            | StandardError => Gives::Stream,
             Write | WritePrivate | Append | MakeFolder | MakeFolderPrivate | MoveFile
             | MoveFolder | CopyFile | DeleteFile | DeleteFolder | DeleteAll | Touch | Unlock
-            | WriteTo | Flush | Close => Gives::Nothing,
+            | WriteTo | Flush | Close | Exit => Gives::Nothing,
         }
     }
 
@@ -243,7 +275,8 @@ impl Op {
         use Op::*;
         match self {
             Write | WritePrivate | Append => i == 1,
-            RandomBytes | WriteTo | ReadLine | ReadUpTo | ReadAll | Flush | Close => false,
+            RandomBytes | WriteTo | ReadLine | ReadUpTo | ReadAll | Flush | Close | IsTerminal
+            | Exit => false,
             _ => true,
         }
     }
@@ -252,6 +285,7 @@ impl Op {
     fn written(self, args: &[Value]) -> String {
         let q = |i: usize| match args.get(i) {
             Some(Value::Text(t)) => format!("\"{}\"", t.as_str()),
+            Some(Value::Stream(s)) if s.is_standard() => s.path().to_string(),
             Some(Value::Stream(s)) => format!("the stream of \"{}\"", s.path()),
             Some(Value::Int(n)) => n.to_string(),
             _ => "?".into(),
@@ -271,7 +305,11 @@ impl Op {
             NamePart => format!("name part of {}", q(0)),
             PathParts => format!("path parts of {}", q(0)),
             ProjectFolder | CurrentFolder | TemporaryFolder | UserCacheFolder | TimeNow
-            | ClockNow => self.name().to_string(),
+            | ClockNow | ProgramArguments | ProgramPath | EnvironmentVariables | StandardInput
+            | StandardOutput | StandardError => self.name().to_string(),
+            EnvironmentVariable => format!("environment variable {}", q(0)),
+            IsTerminal => format!("{} is a terminal", q(0)),
+            Exit => format!("exit with code {}", q(0)),
             RandomBytes => format!("{} random bytes", q(0)),
             Write => format!("write to file {}", q(1)),
             WritePrivate => format!("write to file {}, private", q(1)),
@@ -1441,6 +1479,7 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
     };
     let mut state = s.state();
     Ok(match (&mut *state, op) {
+        (StreamState::Standard(which), _) => on_standard(*which, op, data, wanted),
         (StreamState::Closed, Op::Close) => Ok(Value::Missing),
         (StreamState::Closed, _) => problem("closed", "the stream is closed"),
         (StreamState::Reading(_), Op::WriteTo) => problem(
@@ -1465,33 +1504,12 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
             *state = StreamState::Closed;
             Ok(Value::Missing)
         }
-        (StreamState::Reading(r), Op::ReadLine) => {
-            let mut line = vec![];
-            match r.read_until(b'\n', &mut line) {
-                Ok(0) => Ok(Value::Missing),
-                Ok(_) => {
-                    if line.last() == Some(&b'\n') {
-                        line.pop();
-                        if line.last() == Some(&b'\r') {
-                            line.pop();
-                        }
-                    }
-                    String::from_utf8(line).map(Value::text).map_err(|_| {
-                        Problem::new("not valid", "the line is not text in UTF-8", &path)
-                    })
-                }
-                Err(e) => Err(io(e)),
-            }
-        }
-        (StreamState::Reading(r), Op::ReadUpTo) => match r.fill_buf() {
-            Ok(got) => {
-                let k = got.len().min(wanted);
-                let b = Bytes::of(&got[..k]);
-                r.consume(k);
-                Ok(Value::Bytes(b))
-            }
+        (StreamState::Reading(r), Op::ReadLine) => match read_line(r) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => problem("not valid", "the line is not text in UTF-8"),
             Err(e) => Err(io(e)),
         },
+        (StreamState::Reading(r), Op::ReadUpTo) => read_up_to(r, wanted).map_err(io),
         (StreamState::Reading(r), Op::ReadAll) => {
             let mut all = vec![];
             r.read_to_end(&mut all)
@@ -1502,6 +1520,260 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
         (StreamState::Reading(_), _) => Ok(Value::Missing),
         (StreamState::Writing(_), _) => Ok(Value::Missing),
     })
+}
+
+/// The next line of `r`, without its `\n` (and a `\r` before it):
+/// `missing` at the end, `None` when it is not UTF-8.
+fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<Value>> {
+    let mut line = vec![];
+    if r.read_until(b'\n', &mut line)? == 0 {
+        return Ok(Some(Value::Missing));
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    Ok(String::from_utf8(line).ok().map(Value::text))
+}
+
+/// At most `wanted` bytes of `r`, at least one unless it ended.
+fn read_up_to(r: &mut impl BufRead, wanted: usize) -> std::io::Result<Value> {
+    let got = r.fill_buf()?;
+    let k = got.len().min(wanted);
+    let b = Bytes::of(&got[..k]);
+    r.consume(k);
+    Ok(Value::Bytes(b))
+}
+
+/// An operation on a standard stream (spec/system.md §9.4): standard input
+/// is read, standard output and error are written. Standard output is
+/// Rust's, buffered by lines and flushed when the program ends (so what a
+/// program writes and what `prom` prints come in the order they were
+/// written); standard error is not buffered. Closing one flushes it and
+/// leaves it open: it is shared. In the browser playground, standard
+/// output and error are kept for the output panel ([`browser_output`]),
+/// and there is no standard input.
+fn on_standard(
+    which: Standard,
+    op: Op,
+    data: Option<&[u8]>,
+    wanted: usize,
+) -> Result<Value, Problem> {
+    let io = |e: std::io::Error| Problem {
+        path: None,
+        ..Problem::system(&e, "")
+    };
+    let reads = matches!(op, Op::ReadLine | Op::ReadUpTo | Op::ReadAll);
+    match which {
+        Standard::Input if op == Op::WriteTo => Err(Problem::bare(
+            "not valid",
+            "standard input is read, not written",
+        )),
+        Standard::Input if !reads => Ok(Value::Missing),
+        Standard::Input if BARE_WASM => Err(Problem::bare(
+            "not available",
+            "the browser playground has no standard input",
+        )),
+        Standard::Input => {
+            let mut r = std::io::stdin().lock();
+            match op {
+                Op::ReadLine => match read_line(&mut r).map_err(io)? {
+                    Some(v) => Ok(v),
+                    None => Err(Problem::bare("not valid", "the line is not text in UTF-8")),
+                },
+                Op::ReadUpTo => read_up_to(&mut r, wanted).map_err(io),
+                _ => {
+                    let mut all = vec![];
+                    r.read_to_end(&mut all).map_err(io)?;
+                    Ok(Value::Bytes(Bytes::new(all)))
+                }
+            }
+        }
+        _ if reads => Err(Problem::bare(
+            "not valid",
+            if which == Standard::Output {
+                "standard output is written, not read"
+            } else {
+                "standard error is written, not read"
+            },
+        )),
+        _ if BARE_WASM => {
+            if let Some(d) = data {
+                let mut out = BROWSER_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+                out.push_str(&String::from_utf8_lossy(d));
+            }
+            Ok(Value::Missing)
+        }
+        Standard::Output => {
+            let mut w = std::io::stdout().lock();
+            if let Some(d) = data {
+                w.write_all(d).map_err(io)?;
+            }
+            if op != Op::WriteTo {
+                w.flush().map_err(io)?;
+            }
+            Ok(Value::Missing)
+        }
+        Standard::Error => {
+            if let Some(d) = data {
+                std::io::stderr().lock().write_all(d).map_err(io)?;
+            }
+            Ok(Value::Missing)
+        }
+    }
+}
+
+/// What the program wrote to standard output and error in the browser
+/// playground, for its output panel.
+static BROWSER_OUTPUT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// What the program wrote to standard output and error in the browser
+/// playground since this was last called.
+pub fn browser_output() -> String {
+    std::mem::take(&mut *BROWSER_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// ----- the program (spec/system.md §9.1, §9.2) -----
+
+/// The program's arguments (`program arguments`), given by `prom run
+/// --program` and by an executable made from a project with `[program]`.
+static ARGUMENTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Whether `exit with code n` may end the process: in `prom run` and an
+/// executable, not in a test, `prom serve` or the front end.
+static MAY_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The arguments `program arguments` gives in this process (only the first
+/// call counts).
+pub fn set_program_arguments(args: Vec<String>) {
+    let _ = ARGUMENTS.set(args);
+}
+
+/// `exit with code n` ends this process from now on: it runs a program
+/// (`prom run`, an executable made by `prom build`).
+pub fn allow_exit() {
+    MAY_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Sends what is buffered on standard output and error.
+pub fn flush_standard() {
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+}
+
+/// Whether the project may read the environment variable `name` (spec/
+/// system.md §7.2): a name of `[permissions] environment`, or one that
+/// starts as a name there ending in `*` starts. On Windows, where names
+/// are the same whatever their case, compared in upper case.
+pub fn may_read_variable(p: &Project, name: &str) -> bool {
+    let fold = |t: &str| {
+        if cfg!(windows) {
+            t.to_ascii_uppercase()
+        } else {
+            t.to_string()
+        }
+    };
+    let name = fold(name);
+    p.config.permissions.environment.iter().any(|g| {
+        let g = fold(g);
+        match g.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == g,
+        }
+    })
+}
+
+/// `environment variable n`: `missing` when it is not set (or not text);
+/// refused when the project may not read it.
+fn environment_variable(p: &Project, name: &str) -> Result<Value, Problem> {
+    if BARE_WASM {
+        return Err(Problem::bare(
+            "not available",
+            "the browser playground has no environment variables",
+        ));
+    }
+    if name.is_empty() || name.contains('=') || name.contains('\0') {
+        return Err(Problem::bare("not valid", "it is not a variable's name"));
+    }
+    if !may_read_variable(p, name) {
+        return Err(Problem::bare(
+            "refused",
+            "the project does not grant reading this variable (`environment` under `[permissions]`)",
+        ));
+    }
+    Ok(match std::env::var(name) {
+        Ok(v) => Value::text(v),
+        Err(_) => Value::Missing,
+    })
+}
+
+/// `environment variables`: every variable the project may read, by name.
+fn environment_variables(p: &Project) -> Value {
+    let mut found = std::collections::BTreeMap::new();
+    if !BARE_WASM {
+        for (k, v) in std::env::vars_os() {
+            let (Some(k), Some(v)) = (k.to_str(), v.to_str()) else {
+                continue;
+            };
+            if may_read_variable(p, k) {
+                found.insert(k.to_string(), Value::text(v));
+            }
+        }
+    }
+    Value::table(found)
+}
+
+/// `s is a terminal`: a standard stream connected to a terminal.
+fn is_terminal(op: Op, v: &Value) -> Result<bool, Halt> {
+    use std::io::IsTerminal;
+    let s = stream_arg(op, v)?;
+    let which = match &*s.state() {
+        StreamState::Standard(w) => Some(*w),
+        _ => None,
+    };
+    Ok(match which {
+        _ if BARE_WASM => false,
+        Some(Standard::Input) => std::io::stdin().is_terminal(),
+        Some(Standard::Output) => std::io::stdout().is_terminal(),
+        Some(Standard::Error) => std::io::stderr().is_terminal(),
+        None => false,
+    })
+}
+
+/// `exit with code n`: ends the process with code `n` (0 to 255), standard
+/// output and error flushed; only a program may (`prom run`, an
+/// executable), not a test or a flow `prom serve` runs.
+fn exit(v: &Value) -> Result<Value, Halt> {
+    let n = match v {
+        Value::Int(n) => *n,
+        other => {
+            return Err(Halt::Error(crate::runtime::says::needs_whole_number(
+                "exit with code",
+                other.kind(),
+            )));
+        }
+    };
+    if !(0..=255).contains(&n) {
+        return Err(Halt::Error(format!(
+            "`exit with code {n}`: an exit code is 0 to 255"
+        )));
+    }
+    if BARE_WASM {
+        return Err(Halt::Error(crate::runtime::says::system(
+            &format!("exit with code {n}"),
+            "the browser playground cannot end a program early",
+        )));
+    }
+    if !MAY_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Halt::Error(crate::runtime::says::system(
+            &format!("exit with code {n}"),
+            "only a program run by `prom run` or built by `prom build` may end the process",
+        )));
+    }
+    flush_standard();
+    std::process::exit(n as i32)
 }
 
 // ----- the system -----
@@ -1788,6 +2060,39 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
             let s = stream_arg(op, args.first().unwrap_or(&Value::Missing))?;
             on_stream(op, s, None)?
         }
+        Op::ProgramArguments => Ok(Value::list(
+            ARGUMENTS
+                .get()
+                .map(|a| a.iter().map(|t| Value::text(t.as_str())).collect())
+                .unwrap_or_default(),
+        )),
+        Op::ProgramPath => {
+            if BARE_WASM {
+                return Err(Halt::Error(crate::runtime::says::system(
+                    op.name(),
+                    "the browser playground has no program file",
+                )));
+            }
+            match std::env::current_exe() {
+                Ok(e) => Ok(Value::text(prom_path(&e))),
+                Err(e) => {
+                    return Err(Halt::Error(crate::runtime::says::system(
+                        op.name(),
+                        &format!("the system said: {e}"),
+                    )));
+                }
+            }
+        }
+        Op::EnvironmentVariable => environment_variable(p, path(0)?),
+        Op::EnvironmentVariables => Ok(environment_variables(p)),
+        Op::StandardInput => Ok(Value::Stream(Stream::standard(Standard::Input))),
+        Op::StandardOutput => Ok(Value::Stream(Stream::standard(Standard::Output))),
+        Op::StandardError => Ok(Value::Stream(Stream::standard(Standard::Error))),
+        Op::IsTerminal => Ok(Value::Bool(is_terminal(
+            op,
+            args.first().unwrap_or(&Value::Missing),
+        )?)),
+        Op::Exit => Ok(exit(args.first().unwrap_or(&Value::Missing))?),
     })
 }
 

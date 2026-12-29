@@ -1297,6 +1297,70 @@ locks and open files are errors there (E0421); `time now`, `clock now` and
 random bytes come from the browser, and `project folder` and `current
 folder` are `/`.
 
+### 5.19. Programs: arguments, environment and standard streams (advanced)
+
+A prom program can be a command, run from a terminal with arguments
+(spec/system.md §9). Its **entry flow** takes no inputs and gives an
+integer, the exit code (0 to 255), and is named in `prom.toml`:
+
+```toml
+[program]
+main = "/cli/main.main"   # the module, then `.` and the flow
+```
+
+```prom
+flow main, gives integer:
+    set args to program arguments
+    if count of args is 0:
+        write "usage: greet <name>\n" to standard error
+        finish with 2
+    write "hello " + item 1 of args + "\n" to standard output
+    finish with 0
+```
+
+`prom run cli/main.prom --program -- Ada` runs it with the arguments after
+`--` (a file without `[program]`: its flow `main`), prints nothing else,
+saves no trace, and exits with the code it gives. A `stop` in it, or in a
+flow it runs, prints the message on standard error and exits with 1. `prom
+build` of a project with `[program]` makes an executable that runs the
+entry flow with its own arguments (`--flow` still builds one flow).
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `program arguments` | list of text | the arguments after the program's name (none outside `--program` and a program's executable) |
+| `program path` | text | the path of the running executable |
+| `environment variable n` | text, optional | the variable named `n`, or `missing` when it is not set |
+| `environment variables` | table of text | every variable the project may read, by name |
+| `standard input`, `standard output`, `standard error` | stream | the process's standard streams |
+| `s is a terminal` | yes/no | whether the standard stream `s` is a terminal (for colors) |
+| `exit with code n` | | ends the program at once with code `n`, standard output flushed |
+
+- **Environment variables need a grant**: `environment = ["HOME",
+  "INVOICE_*"]` under `[permissions]` (`*` only at the end), or `prom run
+  --allow environment=HOME` for a single file. Without one, both are an
+  error (E0420); a name written out as text that no grant covers is too.
+  A name worked out while running is checked then: outside the grants,
+  `environment variable n` fails with kind `refused` (after `try`, an
+  outcome), and `environment variables` leaves it out. A program cannot
+  change its environment.
+- **The standard streams** are streams (§5.18): `read line from standard
+  input`, `read all of standard input`, `write v to standard output`,
+  `flush standard error`. Standard input is read, the other two written.
+  Standard output is buffered by lines and flushed when the program ends
+  and at `exit`; standard error is not buffered. `close` on one flushes it
+  and leaves it open. Held in a name, a standard stream follows the rules
+  of streams (E0410 to E0412).
+- **`exit with code n`** works in `prom run` and an executable; in a test,
+  `prom serve` or the playground it stops the run with an error instead
+  of ending the process.
+- `prom check` shows `reads its arguments`, `reads the environment` and
+  `uses standard streams` after `system`, as it shows `reads files`.
+- **The playground** has no arguments, shows standard output and error in
+  its output panel, and has no environment variables, standard input,
+  program file or early exit (E0421). It uses standard output and error
+  only written out as such (`write v to standard output`), not held in a
+  name.
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.
@@ -1413,6 +1477,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom check --selfhost` | The same check: `--selfhost` named the front end written in prom (`selfhost/`, built into `prom`) before it was the default, and is still taken and changes nothing. That front end is the only one: `prom check` and every command below that reads a program read and check it with the lexer, parser and checker written in prom ([typed.md](typed.md) §6.55). The Rust ones were removed after prom 0.16 (§6.62): `--rust-frontend` and `--selfhost=compare` are refused (exit code 2), and `PROM_FRONTEND` changes nothing. Only loading the project (finding its files, reading `prom.toml`) is in Rust. The front end written in prom runs on its machine code linked into `prom` whatever engine runs the program (`PROM_ENGINE` chooses the program's engine); in a build of `prom` without that code (no `native` feature), on the typed virtual machine |
 | `prom run`, `prom test`, `prom replay`, `prom serve`, `prom build` | Read and check the program with the lexer, parser and checker written in prom, as `prom check` does, and use the trees of the parser written in prom: each is read back into the Rust tree ([ast.md](ast.md) §7), and the runtime runs it (or `prom build` compiles it). The trees are kept in the project's cache (`prom-asts`). With `--estimate`, the flows each flow runs or hands over to are those the checker written in prom finds. When the checker finds errors, they are shown as `prom check` shows them and nothing runs. An executable made by `prom build` carries its project lowered ([tir-codec.md](tir-codec.md): each module's declarations and the typed IR of its flows) and the flows each flow runs, so it reads, checks and lowers nothing when it starts |
 | `prom run <file.prom> [text]`, `--input <json>`, `--flow <name>` | Runs a flow and saves its trace in `.prom-traces/` (`--no-trace` to skip) |
+| `prom run <file.prom> --program [-- args]` | Runs the program's entry flow (`[program] main` in `prom.toml`, else the flow `main` of the file) with the arguments after `--`, and exits with the code it gives (§5.19). No trace is saved |
 | `prom run ... --estimate` | Calls no AI and runs nothing: prints each question the run could ask, its estimated input and output tokens, and a price range per model (see below) |
 | `prom run ... --reuse-answers` | For development: a question whose request is exactly the same as one answered before is answered from `.prom-cache/answers/` (see below). `--answers-older-than <age>` (`30m`, `12h`, `7d`) ignores older answers |
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI. `--estimate` and `--reuse-answers` work as for `prom run`; `--estimate` counts only the tests that reach a question without `pretend` |
@@ -1429,7 +1494,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom trace <trace.json>` | Shows a saved trace: the path, what each question saw, its answer and cost ([trace.md](trace.md)) |
 | `prom replay <trace.json>` | Runs again with the answers in the trace, without calling the AI, and compares the path and the outcome. `--to-test` prints a `test` that pins those answers. |
 | `prom serve <file-or-folder>` | Serves the flows over HTTP as a JSON API: `GET /` lists them, `POST /flows/<flow>` runs one, each run traced ([serve.md](serve.md)) |
-| `prom build <file-or-folder> [-o out] [--flow name]` | Experimental. Makes a standalone executable that runs one flow the way `prom run` does (see below) |
+| `prom build <file-or-folder> [-o out] [--flow name]` | Experimental. Makes a standalone executable that runs one flow the way `prom run` does (see below), or, for a project with `[program]` and no `--flow`, the program: its entry flow with the executable's own arguments, exiting with the code it gives (§5.19) |
 
 **The engine.** `prom run`, `prom test`, `prom replay` and `prom serve` run flows, and `prom check` runs the checker written in prom, on the **typed engines** ([typed.md](typed.md) §6): each flow is lowered to a typed IR, whose values have fixed layouts known from the checker's types, and compiled to machine code with Cranelift (`native`, the default where it is built in), or run on the typed virtual machine (`vm`, the default in builds without the `native` feature, and in the browser playground; the release binaries have the native engine). Compiling runs on a thread of its own: a run starts on the typed virtual machine and moves to the machine code of each flow once it is ready. Every engine gives the same results, errors and traces (this is tested on every example, fixture and checker input). A flow the native engine does not compile (one with `together`) runs on the typed virtual machine, and a flow the typed engines do not run typed (one where the checker warned W0280, a value that may be missing used without a check, or one that runs such a flow) runs on them with every value `dyn`, each value checked where it is used, as before. The environment variable `PROM_ENGINE` picks another engine: `vm`, or `native` (as `--native` does). `tree`, the older tree interpreter, and `vm-dyn` and `native-dyn`, the dynamic virtual machine and native engine (the default before the typed engines), were removed after prom 0.17: `PROM_ENGINE=tree`, `vm-dyn` or `native-dyn` is refused, with exit code 2 and a line naming the engines there are. See [typed.md](typed.md) §6.9, §6.72 and §6.74.
 

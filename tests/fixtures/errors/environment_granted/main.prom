@@ -1,0 +1,10 @@
+# expect: E0420
+# A variable's name written out must be one `environment` grants (spec/
+# system.md §7.2): `LANG` and names that start with `APP_` are granted,
+# `HOME` is not. A name worked out while running is checked then.
+flow main name as text, gives list of text:
+    set a to environment variable "APP_MODE"
+    set b to environment variable "LANG"
+    set c to environment variable "HOME"
+    set d to environment variable name
+    finish with [a otherwise "", b otherwise "", c otherwise "", d otherwise ""]

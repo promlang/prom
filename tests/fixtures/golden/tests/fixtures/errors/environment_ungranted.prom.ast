@@ -1,0 +1,259 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 11,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 70,
+      "name": "environment_ungranted",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 6,
+          "col": 28,
+          "end_line": 6,
+          "end_col": 40,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 36,
+            "end_line": 6,
+            "end_col": 40,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "list_type",
+        "line": 6,
+        "col": 48,
+        "end_line": 6,
+        "end_col": 60,
+        "item": {
+          "kind": "named_type",
+          "line": 6,
+          "col": 56,
+          "end_line": 6,
+          "end_col": 60,
+          "name": "text"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 44,
+          "name": "home",
+          "value": {
+            "kind": "call",
+            "line": 7,
+            "col": 17,
+            "end_line": 7,
+            "end_col": 44,
+            "function": {
+              "kind": "name",
+              "line": 7,
+              "col": 17,
+              "end_line": 7,
+              "end_col": 28,
+              "name": "environment variable"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 7,
+                "col": 38,
+                "end_line": 7,
+                "end_col": 44,
+                "value": "HOME"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 43,
+          "name": "other",
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 18,
+            "end_line": 8,
+            "end_col": 43,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 18,
+              "end_line": 8,
+              "end_col": 29,
+              "name": "environment variable"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 8,
+                "col": 39,
+                "end_line": 8,
+                "end_col": 43,
+                "name": "name"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 37,
+          "name": "all",
+          "value": {
+            "kind": "call",
+            "line": 9,
+            "col": 16,
+            "end_line": 9,
+            "end_col": 37,
+            "function": {
+              "kind": "name",
+              "line": 9,
+              "col": 16,
+              "end_line": 9,
+              "end_col": 27,
+              "name": "environment variables"
+            },
+            "arguments": []
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 70,
+          "value": {
+            "kind": "binary",
+            "line": 10,
+            "col": 17,
+            "end_line": 10,
+            "end_col": 70,
+            "op": "+",
+            "left": {
+              "kind": "list",
+              "line": 10,
+              "col": 17,
+              "end_line": 10,
+              "end_col": 56,
+              "items": [
+                {
+                  "kind": "call",
+                  "line": 10,
+                  "col": 18,
+                  "end_line": 10,
+                  "end_col": 35,
+                  "function": {
+                    "kind": "name",
+                    "line": 10,
+                    "col": 23,
+                    "end_line": 10,
+                    "end_col": 32,
+                    "name": "value_or"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "name",
+                      "line": 10,
+                      "col": 18,
+                      "end_line": 10,
+                      "end_col": 22,
+                      "name": "home"
+                    },
+                    {
+                      "kind": "text",
+                      "line": 10,
+                      "col": 33,
+                      "end_line": 10,
+                      "end_col": 35,
+                      "value": ""
+                    }
+                  ]
+                },
+                {
+                  "kind": "call",
+                  "line": 10,
+                  "col": 37,
+                  "end_line": 10,
+                  "end_col": 55,
+                  "function": {
+                    "kind": "name",
+                    "line": 10,
+                    "col": 43,
+                    "end_line": 10,
+                    "end_col": 52,
+                    "name": "value_or"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "name",
+                      "line": 10,
+                      "col": 37,
+                      "end_line": 10,
+                      "end_col": 42,
+                      "name": "other"
+                    },
+                    {
+                      "kind": "text",
+                      "line": 10,
+                      "col": 53,
+                      "end_line": 10,
+                      "end_col": 55,
+                      "value": ""
+                    }
+                  ]
+                }
+              ]
+            },
+            "right": {
+              "kind": "call",
+              "line": 10,
+              "col": 59,
+              "end_line": 10,
+              "end_col": 70,
+              "function": {
+                "kind": "name",
+                "line": 10,
+                "col": 59,
+                "end_line": 10,
+                "end_col": 63,
+                "name": "keys"
+              },
+              "arguments": [
+                {
+                  "kind": "name",
+                  "line": 10,
+                  "col": 67,
+                  "end_line": 10,
+                  "end_col": 70,
+                  "name": "all"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

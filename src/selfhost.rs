@@ -2011,6 +2011,16 @@ fn permissions_record(p: &Project) -> Value {
     record(vec![
         ("reads", Value::list(reads)),
         ("writes", Value::list(writes)),
+        (
+            "environment",
+            Value::list(
+                grants
+                    .environment
+                    .iter()
+                    .map(|n| Value::text(n.as_str()))
+                    .collect(),
+            ),
+        ),
         ("root", Value::text(crate::permissions::slashed(&p.root))),
         ("home", Value::text(home)),
         ("drive", Value::text(crate::permissions::drive(&p.root))),

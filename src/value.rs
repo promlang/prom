@@ -12,7 +12,7 @@ pub(crate) mod count;
 mod stream;
 mod text;
 pub use bytes::{Bytes, hex_of};
-pub use stream::{State as StreamState, Stream};
+pub use stream::{Standard, State as StreamState, Stream};
 pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 

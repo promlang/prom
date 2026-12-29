@@ -665,7 +665,8 @@ things (typed.md §6.81 has the rest):
 - **Only `read` is used.** `write`, `environment`, `run`, `network`,
   `tasks` and `unsafe` are read and checked (E0209 for an unknown kind or
   a value of the wrong shape) and grant nothing until their operations
-  come.
+  come. (S5 made `write` effective, S6 `environment`: their *As built*
+  say how.)
 
 ---
 
@@ -1006,6 +1007,75 @@ Grammar:
 <stmt>     ::= ... | write <value> to <value> | flush <value> | close <value>
              | wait <value> | exit with code <value>
 ```
+
+*As built (S6)*, where the design left a choice, was silent, or said two
+things (typed.md §6.88 has the rest):
+
+- **The entry flow** is `[program] main` of `prom.toml`, written as the
+  module, `.` and the flow (`"/cli/main.main"`); anything else in
+  `[program]`, or a `main` of another shape, is E0209. Without `[program]`,
+  `prom run <file> --program` runs the flow `main` of the file. That the
+  flow is there, takes no inputs and gives an integer is checked when it
+  is run or built (exit code 2 otherwise), not by `prom check`.
+- **`prom run <file> --program`** takes the program's arguments after
+  `--` only (`--` without `--program` is refused, and so is `--program`
+  with `--flow`, `--input`, a text or `--estimate`; exit code 2). It saves
+  no trace and prints nothing of its own: what the program writes, then
+  its exit code. A `stop` prints its message alone on standard error and
+  exits with 1; a mistake of the program prints `error:` and the message,
+  and exits with 1; so does an entry flow that gives a number outside 0 to
+  255.
+- **`prom build`** of a project with `[program]` and no `--flow` makes the
+  program's executable: every argument is the program's (no `--help`,
+  `--input` or `--no-trace` of its own), and it exits with the code the
+  entry flow gives. With `--flow`, it builds one flow as before. The
+  program it carries says which (`prom-program 6`).
+- **`program arguments`** is empty outside a program (a plain `prom run`,
+  a test, `prom serve`, the playground). **`program path`** is the running
+  executable: `prom` itself under `prom run --program`.
+- **`exit with code n`** ends the process only where a program runs (`prom
+  run`, with or without `--program`, and executables): in a test, `prom
+  serve`, the front end or the playground it is the run's error instead,
+  so that it never ends a process that runs other things. A code outside 0
+  to 255 is the run's error too. Standard output and error are flushed
+  first; other threads are not waited for, nor is a trace saved.
+- **The `environment` permission is effective** (§7.2): `environment
+  variable n` and `environment variables` are E0420 when the project
+  grants no variable, and `environment variable "X"` written out is E0420
+  when no grant covers `X`; names are compared as written, in upper case
+  on Windows. A name worked out while running that no grant covers fails
+  with kind `refused` (it can be tried; `missing` is for a variable that
+  is not set). `environment variables` holds only the granted variables
+  that are set, by name, and is never tried. `--allow environment=NAME`
+  grants a single file, `*` only at the end. In executables the grants
+  of the `prom.toml` they carry hold.
+- **The standard streams** are values of type `stream`, made each time
+  `standard input` (`output`, `error`) is written, all of them reading or
+  writing the process's own. The checker holds a name that holds one to
+  the rules of streams of S5 (given away by `set b to s`, `close s`, ...,
+  E0410 to E0412), which is stricter than §11.1's shared handles and can
+  be loosened in S7. Standard output is Rust's, buffered by lines (not
+  only flushed at the end): what the program writes and what `prom`
+  prints come in the order they are written; `flush` and `close` flush it,
+  and `close` leaves the stream open, as the process holds it. Writing to
+  standard input, or reading from standard output or error, fails with
+  kind `"not valid"`. `s is a terminal` is no for a file's stream.
+- **`prom check`'s summary** shows `reads its arguments` (`program
+  arguments`, `program path`), `reads the environment` and `uses standard
+  streams` after `system`. An operation on a standard stream written out
+  as such (`write v to standard output`) uses the standard streams; on a
+  name that holds one it says what it says for any stream (`writes files`,
+  `reads files`), since the checker does not follow which stream a name
+  holds.
+- **The playground** (§16.3) has no arguments, shows standard output and
+  error in the output panel, before the result (`run_json` gives them in
+  `output` too), and refuses with E0421 `standard input`, `program path`,
+  `environment variable`, `environment variables`, `exit with code`, and
+  stream operations on anything but `standard output` or `standard error`
+  written out as such. `s is a terminal` is no there.
+- **No word became a keyword**: `program`, `environment`, `standard` and
+  `exit` are read as these phrases only when the words that follow are
+  theirs.
 
 ---
 
@@ -1759,7 +1829,8 @@ anything runs, exactly as a missing permission is (E0420).
 | character codes, bits, bytes, `digest of`, outcomes | writing, moving, deleting files and folders; locks; open files |
 | `read file`, `read text of file`, `read bytes of file`, `file p exists`, `entries of folder` within the project (from memory) | child processes |
 | `time now`, `clock now`, `random bytes` (from the browser) | environment variables (there are none) |
-| `program arguments` (empty), standard output and error (the output panel) | tasks, channels, shared cells, `wait` (no threads, and the page cannot block) |
+| `program arguments` (empty), standard output and error (the output panel) | standard input, `program path`, `exit with code` |
+| | tasks, channels, shared cells, `wait` (no threads, and the page cannot block) |
 | | sockets; `unsafe` |
 
 If an operation is reached anyway (a program checked elsewhere), it fails
@@ -1788,7 +1859,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S4** (built, PROM-168) | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
 | **S5** (built, PROM-171) | Files and folders (§8.1 to §8.4), and open files (§8.5) with §11.2's rules for streams, brought forward from S7; `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** (built, PROM-175) | The user store (§15, as built §15.7) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
-| **S6** | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
+| **S6** (built, PROM-177) | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
 | **S7** | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
 | **S9** | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom | `cli/serve.rs` (889) deleted; `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates |

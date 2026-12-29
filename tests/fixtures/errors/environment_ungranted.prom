@@ -1,0 +1,10 @@
+# expect: E0420
+# Nothing of the environment is read without `environment` under
+# `[permissions]` (spec/system.md §7.2, §9.2): with none, a variable and
+# the table of them are each an error at their line, whether the name is
+# written out or worked out while running.
+flow environment_ungranted name as text, gives list of text:
+    set home to environment variable "HOME"
+    set other to environment variable name
+    set all to environment variables
+    finish with [home otherwise "", other otherwise ""] + keys of all

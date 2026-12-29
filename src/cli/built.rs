@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::process::ExitCode;
 
-const MAGIC: &str = "prom-program 5";
+const MAGIC: &str = "prom-program 6";
 
 /// What an executable made by `prom build` runs.
 pub struct Program<'b> {
@@ -28,6 +28,10 @@ pub struct Program<'b> {
     /// The file of the flow, relative to the project root, with `/`.
     pub entry: String,
     pub flow: String,
+    /// Whether it is the project's program (`[program]`, spec/system.md
+    /// §9.1): the executable runs its entry flow with its own arguments,
+    /// instead of one flow with an input as `prom run` does.
+    pub program: bool,
     /// Each file, relative to the project root with `/`, and its text.
     pub files: Vec<(String, String)>,
     /// The flows each flow runs (`--estimate`), by module (`/billing`)
@@ -52,6 +56,7 @@ impl Program<'_> {
         w.str(&self.build);
         w.str(&self.entry);
         w.str(&self.flow);
+        w.bool(self.program);
         w.len(self.files.len());
         for (path, text) in &self.files {
             w.str(path);
@@ -86,6 +91,7 @@ impl Program<'_> {
         let build = r.str()?.to_string();
         let entry = r.str()?.to_string();
         let flow = r.str()?.to_string();
+        let program = r.bool()?;
         let n = r.len()?;
         let mut files = Vec::with_capacity(n.min(1 << 12));
         for _ in 0..n {
@@ -114,6 +120,7 @@ impl Program<'_> {
             build,
             entry,
             flow,
+            program,
             files,
             calls,
             lowers: some.then_some(lowers),
@@ -243,7 +250,10 @@ pub unsafe extern "C" fn prom_rt_main(
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    if code == ExitCode::SUCCESS {
+    let program_code = PROGRAM_CODE.load(std::sync::atomic::Ordering::Relaxed);
+    if program_code >= 0 {
+        program_code
+    } else if code == ExitCode::SUCCESS {
         0
     } else if code == ExitCode::from(2) {
         2
@@ -251,6 +261,46 @@ pub unsafe extern "C" fn prom_rt_main(
         1
     }
 }
+
+/// An executable made from a project with `[program]` (spec/system.md
+/// §9.1): runs the entry flow with `args`, all of them the program's.
+fn run_built_program(
+    name: &str,
+    program: &Program<'static>,
+    args: Vec<String>,
+    table: &[(u128, *const u8)],
+) -> ExitCode {
+    if let Some(why) = crate::runtime::Engine::removed_in_env() {
+        eprintln!("{name}: {why}");
+        return ExitCode::from(2);
+    }
+    if std::env::var_os("PROM_ENGINE").is_none() {
+        crate::runtime::Engine::set_default(crate::runtime::Engine::Native);
+    }
+    // SAFETY: as in `main`: the table is the object's, made with the
+    // program by the same build of prom.
+    unsafe { crate::runtime::use_typed_native_code(table) };
+    let (project, _) = match program.project() {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{name}: the program in this executable cannot be read: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(m) = project.entry else {
+        eprintln!("{name}: the program in this executable cannot be read");
+        return ExitCode::FAILURE;
+    };
+    let providers = crate::provider::Providers::default();
+    let code = super::program_code(name, project, m, args, &providers);
+    super::print_native_stats();
+    PROGRAM_CODE.store(i32::from(code), std::sync::atomic::Ordering::Relaxed);
+    ExitCode::from(code)
+}
+
+/// The exit code of a program's run ([`run_built_program`]), which an
+/// `ExitCode` does not tell: -1 when no program ran.
+static PROGRAM_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// An executable made by `prom build`: runs its flow with `args` (the
 /// process's, the first naming the executable) as `prom run` does.
@@ -273,6 +323,9 @@ fn main(args: &[String], program: &'static [u8], table: &[(u128, *const u8)]) ->
         return ExitCode::FAILURE;
     }
     let mut args: Vec<String> = args.iter().skip(1).cloned().collect();
+    if program.program {
+        return run_built_program(&name, &program, args, table);
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "{name}: runs flow `{}` of {} (made by `prom build`)\n\nUsage:\n  {name} [text]\n  {name} --input <json>\n         [--no-trace] [--reuse-answers] [--answers-older-than <age>] [--estimate]\n\nAs `prom run {} --flow {}`.",

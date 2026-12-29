@@ -83,12 +83,18 @@ flow shown_builtin name as text, gives text:
         finish with "read up to n bytes from"
     when name is "move file" or "move folder" or "copy file":
         finish with name + " a to b"
+    when name is "environment variable":
+        finish with "environment variable n"
+    when name is "is a terminal":
+        finish with "s is a terminal"
+    when name is "exit with code":
+        finish with "exit with code n"
     otherwise:
         finish with name
 
 # How many values a built-in takes.
 flow arity name as text, gives integer:
-    if name is one of "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now":
+    if name is one of "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "program arguments", "program path", "environment variables", "standard input", "standard output", "standard error":
         finish with 0
     if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from":
         finish with 2
@@ -393,7 +399,7 @@ system_signature has:
 
 # The operations of the system layer, by the names the parser gives them.
 flow system_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush" and "close"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal" and "exit with code"
 
 # What the operation `name` takes, gives and needs.
 flow system_signature name as text, gives system_signature:
@@ -447,6 +453,22 @@ flow system_signature name as text, gives system_signature:
         finish with on_stream with takes: ["integer", "stream"], paths: ["", ""], gives: "bytes", uses: "reads files"
     when name is "close":
         finish with on_stream with uses: ""
+    when name is "program arguments":
+        finish with pure with takes: an empty list, paths: an empty list, gives: "list of text", uses: "reads its arguments"
+    when name is "program path":
+        finish with pure with takes: an empty list, paths: an empty list, uses: "reads its arguments", browser: no
+    when name is "environment variable":
+        finish with pure with gives: "optional text", uses: "reads the environment", tryable: yes, browser: no
+    when name is "environment variables":
+        finish with pure with takes: an empty list, paths: an empty list, gives: "table of text", uses: "reads the environment", browser: no
+    when name is "standard input":
+        finish with pure with takes: an empty list, paths: an empty list, gives: "stream", uses: "uses standard streams", browser: no
+    when name is "standard output" or "standard error":
+        finish with pure with takes: an empty list, paths: an empty list, gives: "stream", uses: "uses standard streams"
+    when name is "is a terminal":
+        finish with pure with takes: ["stream"], gives: "yes/no"
+    when name is "exit with code":
+        finish with pure with takes: ["integer"], gives: "nothing", browser: no
     otherwise:
         # `make folder`, `delete file`, `touch file`, `flush`, ...
         if name is "flush":
@@ -481,6 +503,13 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`or stop` needs an outcome, made with `try`, found " + shown, notes: an empty list
         finish with now with ty: "unknown"
     set sig to run system_signature with name: name
+    # An operation on a standard stream written out (`write v to standard
+    # output`) uses the standard streams, not files, and the playground can
+    # do it on standard output and error (spec/system.md §9.4, §16.3).
+    if name is one of "write to", "read line from", "read up to bytes from", "read all of", "flush", "close":
+        set standard to run standard_stream with value: last of args
+        if standard is not "":
+            set sig to sig with uses: "uses standard streams", browser: standard is not "standard input"
     set now to w
     set i to 0
     for each a in args:
@@ -495,6 +524,8 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             set needs to "a stream, made with `open file`"
             if want is "stream":
                 set fits to fits or t_2 is "stream"
+                if name is "is a terminal":
+                    set needs to "a stream, such as `standard output`"
             else:
                 set fits to fits or t_2 is one of "text", "bytes"
                 set needs to "text or bytes"
@@ -513,10 +544,20 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
     if not browser of sig and browser of symbols of scene:
         set span_3 to run values.span_of with scene: scene, value: value
         set words_2 to run shown_builtin
-        set now to run values.err with scene: scene, w: now, code: "E0421", at: span_3, message: "`" + words_2 + "` cannot run in the browser playground", notes: ["the playground has no files but the project's, which it can only read: run the program with `prom run` to write files, hold locks or open them (spec/system.md §16.3)"]
+        set why to "the playground has no files but the project's, which it can only read: run the program with `prom run` to write files, hold locks or open them (spec/system.md §16.3)"
+        if name is one of "program path", "environment variable", "environment variables", "standard input", "exit with code", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close":
+            set why to "the playground has no environment variables, no standard input and no program file, and cannot end a program early; it shows standard output and error, and its program has no arguments: run the program with `prom run` to use the rest (spec/system.md §16.3)"
+            if name is one of "write to", "read line from", "read up to bytes from", "read all of", "flush", "close":
+                set standard_2 to run standard_stream with value: last of args
+                if standard_2 is "":
+                    set why to "the playground has no files but the project's, which it can only read, and can only use standard output and error written out as such (`write v to standard output`): run the program with `prom run` to open files or hold a stream (spec/system.md §16.3)"
+        set now to run values.err with scene: scene, w: now, code: "E0421", at: span_3, message: "`" + words_2 + "` cannot run in the browser playground", notes: [why]
     # `read file` reads granted folders too (spec/system.md §17 S4), but a
     # path of it written out is refused while running, as it always was,
     # not before: a program that was accepted still is.
+    # Environment variables need `environment` (E0420, spec/system.md §7.2).
+    if name is one of "environment variable", "environment variables":
+        set now to run outside_environment with scene: scene, w: now, args: args, value: value
     if name is not "read_file":
         set i_2 to 0
         for each a_3 in args:
@@ -543,6 +584,76 @@ flow system_operation value as values.expr, gives text:
     otherwise:
         finish with ""
 
+# The standard stream a value is when it is written out as one (`standard
+# output`): its name, or empty.
+flow standard_stream value as values.expr, gives text:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is one of "standard input", "standard output", "standard error":
+                finish with name of callee
+            finish with ""
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+
+# Whether the environment variable `name` is one of `grants` (spec/system.md
+# §7.2): a name there, or one that starts as a name there ending in `*`
+# starts; with `fold` (Windows), whatever the case.
+flow variable_granted name as text and grants as list of text and fold as yes/no, gives yes/no:
+    set n to name
+    if fold:
+        set n to n uppercased
+    for each g in grants:
+        set p to g
+        if fold:
+            set p to p uppercased
+        if p ends with "*":
+            if n starts with characters 1 to (length of p - 1) of p:
+                finish with yes
+        else if n is p:
+            finish with yes
+    finish with no
+
+# E0420 (spec/system.md §7.2) for `environment variable n` and
+# `environment variables`: nothing of the environment may be read without
+# `environment` under `[permissions]`; a name written out as one text must
+# be one it grants. A name worked out while running is checked then.
+flow outside_environment scene as checker.scene and w as statements.walk and args as list of values.expr and value as values.expr, gives statements.walk:
+    set grants to permissions of symbols of scene
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, root: "", home: "", drive: "", fold: no }
+    set written to ""
+    set is_text to no
+    set at to value
+    if count of args is 1:
+        set at to first of args
+        when at is "text":
+            set written to value of at
+            set is_text to yes
+        otherwise:
+            set is_text to no
+    set shown to "NAME"
+    if is_text:
+        set shown to written
+    set grant to "add `environment = [\"" + shown + "\"]` under `[permissions]` in prom.toml"
+    if not (has_config of symbols of scene):
+        set grant to "run it with `prom run --allow environment=" + shown + "`, or make it a project: a prom.toml with `environment = [\"" + shown + "\"]` under `[permissions]`"
+    set note to "a program reads only the environment variables it is granted: " + grant
+    if count of environment of g is 0:
+        set words to "this reads environment variables"
+        if is_text:
+            set words to "this reads the environment variable `" + written + "`"
+        set span to run values.span_of with scene: scene, value: value
+        finish with run values.err with scene: scene, w: w, code: "E0420", at: span, message: words + ", and the project grants none to read", notes: [note]
+    if not is_text:
+        finish with w
+    set granted to run variable_granted with name: written, grants: environment of g, fold: fold of g
+    if granted:
+        finish with w
+    set span_2 to run values.span_of with scene: scene, value: at
+    finish with run values.err with scene: scene, w: w, code: "E0420", at: span_2, message: "this reads the environment variable `" + written + "`, and the project does not grant it", notes: [note]
+
 # Whether `full`, a whole path, is `folder` or in it (`*`: every folder).
 flow in_folder full as text and folder as text, gives yes/no:
     finish with folder is "*" or full is folder or full starts with folder + "/" or folder is "/"
@@ -554,7 +665,7 @@ flow in_folder full as text and folder as text, gives yes/no:
 # checked then.
 flow outside_path scene as checker.scene and w as statements.walk and path as values.expr and need as text and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, root: "", home: "", drive: "", fold: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, root: "", home: "", drive: "", fold: no }
     set written to ""
     set is_text to no
     when path is "text":

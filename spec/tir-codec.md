@@ -427,7 +427,7 @@ width, a float of 1 or 2 bytes or not signed, big endian without its order.
 
 An operation of the system (`runtime::system::Op::code`) is n = 2 × the
 operation + 1 if it is tried (`try`, giving an outcome). The operations
-(typed.md §6.81, §6.83), with the values each takes:
+(typed.md §6.81, §6.83, §6.88), with the values each takes:
 
 | Operation | Written | Takes |
 |---|---|---|
@@ -474,8 +474,17 @@ operation + 1 if it is tried (`try`, giving an outcome). The operations
 | 40 | `read all of s` | s |
 | 41 | `flush s` | s |
 | 42 | `close s` | s |
+| 43 | `program arguments` (never tried) | |
+| 44 | `program path` (never tried) | |
+| 45 | `environment variable n` | n |
+| 46 | `environment variables` (never tried) | |
+| 47 | `standard input` (never tried) | |
+| 48 | `standard output` (never tried) | |
+| 49 | `standard error` (never tried) | |
+| 50 | `s is a terminal` (never tried) | s |
+| 51 | `exit with code n` (never tried) | n |
 
-Refused: n of 86 or more, and n odd (tried) for an operation never tried.
+Refused: n of 104 or more, and n odd (tried) for an operation never tried.
 A stream (`s`) is a `dyn` value: it has no type code of its own.
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a

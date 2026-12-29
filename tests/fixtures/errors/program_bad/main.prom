@@ -1,0 +1,5 @@
+# expect: E0209
+# `[program] main` names the entry flow by its module and its name (spec/
+# system.md §9.1): `main` alone is neither.
+flow main, gives integer:
+    finish with 0

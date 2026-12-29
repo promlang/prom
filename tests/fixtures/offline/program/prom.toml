@@ -1,0 +1,10 @@
+[project]
+name = "program"
+
+# The program's entry flow (spec/system.md §9.1).
+[program]
+main = "/main.main"
+
+# The variables the tests may read: none of them is ever set (§7.2, §9.2).
+[permissions]
+environment = ["PROM_FIXTURE_*"]

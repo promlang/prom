@@ -24,6 +24,8 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | Import | optional, names are found automatically in the project |
 | Folders read outside the project | `prom.toml`, `[permissions]` `read = ["../shared"]`; a single file: `prom run f.prom --allow read=../shared` |
 | Folders written | `prom.toml`, `[permissions]` `write = ["out"]` (needed even inside the project); a single file: `prom run f.prom --allow write=out` |
+| Environment variables read | `prom.toml`, `[permissions]` `environment = ["HOME", "INVOICE_*"]`; a single file: `prom run f.prom --allow environment=HOME` |
+| A program's entry flow | `prom.toml`, `[program]` `main = "/cli/main.main"`: `flow main, gives integer:`, the exit code |
 
 ## Declarations
 
@@ -166,6 +168,10 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `project folder`, `current folder`, `temporary folder`, `user cache folder` | folders of the system, absolute |
 | `time now`, `clock now`, `16 random bytes` | milliseconds since 1970; nanoseconds for measuring; secure random bytes |
 | `set s to open file p for reading` (`writing`, `appending`) | a stream: `read line from s` (or `missing`), `read up to n bytes from s`, `read all of s`, `write v to s`, `flush s`, `close s`; one owner at a time |
+| `program arguments`, `program path` | a program's arguments (list of text) and its executable's path (core.md §5.19) |
+| `environment variable "HOME"`, `environment variables` | a variable (text, optional), or all the project may read (table of text); needs `environment` under `[permissions]` |
+| `write v to standard output`, `read line from standard input`, `standard error is a terminal` | the standard streams, streams like open files |
+| `exit with code 2` | ends a program at once with that exit code |
 | `hold lock on file p:` (`, if free`) | the block runs holding a lock other processes wait for (or skip it); let go when the block ends |
 | `set r to try write v to file p` | an `outcome`: `done`, or `failed` with its `problem` |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
@@ -194,6 +200,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `prom test [--offline]` | runs tests |
 | `prom fmt [file-or-folder] [--check]` | rewrites old calls of built-ins as phrases, moves a `run` inside a value to its own line, and writes fields, items, lists and comparisons in words |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
+| `prom run <file.prom> --program -- a b` | runs the program's entry flow with arguments `a b`, exits with its code (core.md §5.19) |
 | `prom run ... --no-trace` | runs without saving the trace in `.prom-traces/` |
 | `prom run <file.prom> --allow read=../shared` | grants a single file without `prom.toml` more for one run (core.md §5.17) |
 | `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |
@@ -206,7 +213,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `prom replay <trace.json>` | runs again with the recorded answers, no AI calls, and compares |
 | `prom replay <trace.json> --to-test` | prints a `test` that turns the run into an offline test |
 | `prom serve <file-or-folder> [--port 8080]` | serves the flows over HTTP: `GET /` lists them, `POST /flows/<flow>` runs one ([serve.md](serve.md)) |
-| `prom build <file-or-folder> [-o out] [--flow name]` | experimental: a standalone executable that runs one flow as `prom run` does (needs a C compiler; core.md §10) |
+| `prom build <file-or-folder> [-o out] [--flow name]` | experimental: a standalone executable that runs one flow as `prom run` does, or a project's `[program]` (needs a C compiler; core.md §10) |
 
 ## Template
 

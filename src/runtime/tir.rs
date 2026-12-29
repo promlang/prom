@@ -1161,6 +1161,7 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 Gives::Details => find(Type::Builtin(crate::types::Builtin::Details))?,
                 Gives::MaybeText => find(Type::Optional(text))?,
                 Gives::Stream => find(Type::Dyn)?,
+                Gives::TextTable => find(Type::Table(text, crate::ast::Keys::Text))?,
                 Gives::Nothing => find(Type::Nothing)?,
             };
             if tried {
