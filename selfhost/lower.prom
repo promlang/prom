@@ -5035,14 +5035,14 @@ flow int_kind_of words as text, gives integer:
 # The system operations (`system::OPS`): name, how many values, whether
 # `try` may go before it; an operation's number is its place, from 0.
 flow op_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush" and "close"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal" and "exit with code"
 
 flow op_arity op as integer, gives integer:
-    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1 and 1
+    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1 and 1
     finish with item (op + 1) of a
 
 flow op_tryable op as integer, gives yes/no:
-    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33:
+    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51:
         finish with no
     finish with yes
 
@@ -5059,23 +5059,25 @@ flow op_of name as text, gives integer:
 flow op_takes_text op as integer and i as integer, gives yes/no:
     if op is one of 19, 20, 21:
         finish with i is 1
-    if op is one of 18, 37, 38, 39, 40, 41, 42:
+    if op is one of 18, 37, 38, 39, 40, 41, 42, 50, 51:
         finish with no
     finish with yes
 
 # The type operation `op` gives (`Op::gives`); -1 when the table does not
 # have it.
 flow op_gives cx as lcx and op as integer, gives integer:
-    if op is one of 0, 1, 7, 9, 10, 12, 13, 14, 15:
+    if op is one of 0, 1, 7, 9, 10, 12, 13, 14, 15, 44:
         finish with text of cx
     if op is one of 2, 18, 39, 40:
         finish with run find_k with cx: cx, k: "bytes", inner: 0
-    if op is one of 3, 4, 8, 31, 32:
+    if op is one of 3, 4, 8, 31, 32, 50:
         finish with bool of cx
     if op is one of 16, 17:
         finish with int of cx
-    if op is 11:
+    if op is one of 11, 43:
         finish with run find_k with cx: cx, k: "list", inner: text of cx
+    if op is 46:
+        finish with run find_k with cx: cx, k: "table", inner: text of cx
     if op is 5:
         set e to run find_builtin with cx: cx, k: "entry"
         if e is -1:
@@ -5083,9 +5085,9 @@ flow op_gives cx as lcx and op as integer, gives integer:
         finish with run find_k with cx: cx, k: "list", inner: e
     if op is 6:
         finish with run find_builtin with cx: cx, k: "details"
-    if op is 38:
+    if op is one of 38, 45:
         finish with run find_k with cx: cx, k: "optional", inner: text of cx
-    if op is one of 34, 35, 36:
+    if op is one of 34, 35, 36, 47, 48, 49:
         finish with dyn of cx
     finish with nothing of cx
 
@@ -5223,7 +5225,7 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         finish with -1
     if f is 52:
         set op to arg div 2
-        if op is at least 43:
+        if op is at least 52:
             finish with -1
         set tried to arg mod 2 is 1
         set tryable to run op_tryable with op: op

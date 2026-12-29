@@ -15788,6 +15788,7 @@ of the process is steadier and is given too.
 the Rust lowering is no longer needed for any. Step 8: `prom` the
 default, then (step 9) `src/runtime/tir/lower.rs`, `src/prom_types.rs`
 and the Rust AST removed.
+
 ### 6.88. Programs, the environment and the standard streams, as built (M12 S6, PROM-177)
 
 The sixth step of the system layer (spec/system.md §17): a program's entry
@@ -15861,12 +15862,20 @@ the project's program (`Program::program`; the format is `prom-program
 the program's, and the exit code it gives is returned as it is (an
 `ExitCode` cannot be read back, so `PROGRAM_CODE` keeps it).
 
-**Lowering's types in prom** (§6.82). Nothing changed in
-`selfhost/lower.prom`: the types the checker gives the new operations
-(`list of text`, `optional text`, `table of text`, `stream` held as `dyn`,
-`nothing`) were all known to it. `PROM_LOWER=compare` finds no difference
-on `tests/fixtures/offline/program/` on either engine (tests/cli.rs), nor
-on the program of `tests/engines.rs`.
+**Lowering in prom** (§6.82, §6.87). `selfhost/lower.prom` knows the
+nine operations as `system::OPS` does: their names, how many values
+each takes, which `try` may go before (`environment variable` alone),
+which take a text (`is a terminal` takes a stream, `exit with code` an
+integer) and the type each gives (`list of text`, `text`, `optional
+text`, `table of text`, a stream held as `dyn`, `yes/no`, `nothing`), so
+a flow using them is lowered by `lower.prom` like any other system call
+(`KFn::System`, number 2 × operation + tried). `PROM_LOWER=compare`
+finds no difference on `tests/fixtures/offline/program/` on either
+engine (tests/cli.rs), nor on the program of `tests/engines.rs`; a
+program using every one of them, without `when`, is lowered whole by
+`lower.prom` (`1 flows lowered: 1 by lower.prom`), the same bytes as
+Rust's, on both engines (the fixture's flows with `when` are left to
+Rust, step 7c).
 
 **Tests.** `tests/fixtures/offline/program/` (the tests of a program:
 arguments, variables granted and refused, the standard streams the wrong
@@ -15912,7 +15921,9 @@ beyond noise.
 seed 3 610 428 → 3 640 526 bytes (+0.8%; brotli 920 018 → 927 073); the
 playground after `wasm-opt -Oz` 3 290 846 → 3 329 491 bytes (+1.2%;
 brotli 916 224 → 925 469, +9 kB), the new operations' text and the
-front end's larger checker and parser.
+front end's larger checker and parser. These were measured on main
+3f2cdc6; on b21e004 (with PROM-176's `lower.prom`) the seed is
+4 377 740 → 4 409 576 bytes (+0.7%).
 
 ## 7. Migration
 
