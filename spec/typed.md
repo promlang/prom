@@ -15603,7 +15603,20 @@ maintainers' scratch folder).
   empty store*: no store at all (the first command of a new build of
   prom, once per user), which also sweeps.
 
-SPEED_TABLE
+  | Command | Engine | Warm | Cold, store kept | Cold, empty store |
+  |---|---|---|---|---|
+  | `prom check selfhost` | native | 43.0 → 42.9 | 67.4 → 66.2 | 71.4 → 73.2 |
+  | `prom check selfhost` | vm | 41.0 → 42.3 | 68.1 → 66.6 | 72.5 → 74.5 |
+  | `prom check examples/shop` | native | 5.6 → 5.5 | 6.4 → 6.4 | 6.6 → 7.9 |
+  | `prom check examples/shop` | vm | 5.2 → 4.8 | 6.3 → 6.8 | 6.8 → 8.0 |
+  | `prom test examples --offline` | native | 6.6 → 7.0 | 11.6 → 10.7 | 12.8 → 13.5 |
+  | `prom test examples --offline` | vm | 6.2 → 6.5 | 11.9 → 11.3 | 14.8 → 13.9 |
+  | `prom test examples/shop --offline` | native | 6.0 → 5.9 | 7.7 → 7.7 | 8.6 → 9.9 |
+  | `prom test examples/shop --offline` | vm | 5.2 → 5.2 | 7.4 → 7.3 | 8.1 → 9.6 |
+  | `prom run examples/shop/shop.prom --offline --no-trace` | native | 11.5 → 11.3 | 12.2 → 12.0 | 13.5 → 14.1 |
+  | `prom run examples/shop/shop.prom --offline --no-trace` | vm | 9.9 → 10.3 | 12.6 → 12.0 | 13.9 → 14.2 |
+  | `prom check selfhost/lower.prom` | native | 42.4 → 42.9 | 67.4 → 66.8 | 72.1 → 72.5 |
+  | `prom check selfhost/lower.prom` | vm | 41.3 → 42.9 | 69.3 → 68.1 | 72.0 → 73.2 |
 
   Where the store is kept, a cold command is as fast as before, or
   faster: the writer threads overlap the command's work. With no store at
@@ -15611,7 +15624,12 @@ SPEED_TABLE
   the store's folders, runs `store.prom` for the first time in the
   process, and sweeps.
 
-- *Equivalence.* EQUIV
+- *Equivalence.* `PROM_LOWER=compare` over the repository and v0.9.0,
+  v0.12.0 and v0.15.0 (1,319 targets, 3,752 commands, 741 with their
+  types compared): no difference. `prom build` of ten programs and their
+  executables run on both engines: the same output, but for the size
+  `prom build` prints (12.4 MB, now 12.5 MB: the runtime carries the
+  store).
 
 - *Sizes* (against ae003ad, before PROM-173, but the seed).
 
