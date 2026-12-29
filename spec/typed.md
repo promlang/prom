@@ -15275,6 +15275,169 @@ costs remain:
   (3.5 ms). That cost goes away when lowering itself is in prom (steps
   7b and 7c).
 
+### 6.85. Tables keyed by integers and items set by position (PROM-173)
+
+§6.84 ended with two gaps in the language that kept `selfhost/lower.prom`
+slower than Rust: the only maps were keyed by text, and the only thing
+changed in place by position was `bytes`. This step closes both, on
+every engine, and uses them in `lower.prom`.
+
+**The language** (core.md §5.2 and §5.12).
+
+```prom
+set names to table of text by integer
+set names[42] to "answer"
+set names[-1] to "none"
+if names has 42:
+    remove 42 from names
+for each k in keys of names:       # a list of integer, rising
+    ...
+
+set counts to [0, 0, 0]
+for each w in words:
+    set at to (length of w) mod 3 + 1
+    set item at of counts to (item at of counts) + 1
+```
+
+- `table of X by integer` is written wherever `table of X` is, as a type
+  and as a new, empty table. `by integer` binds to the nearest `table
+  of`: `table of table of text by integer` is a table keyed by text whose
+  values are tables keyed by integers. Any other word after `by` is
+  E0100 (`expected integer after by`). The two kinds are different
+  types: a key of the other kind, or one table given for the other, is
+  E0250 (`expected table of text by integer, found table of text`).
+- Every table operation takes the integer form: `t[k]`, `set t[k] to v`,
+  `remove k from t` (whose key may now start with a digit, `-` or `(`),
+  `t has k`, `count of t`, and `keys of t`, a list of integer sorted by
+  value. `for each` on the table is E0254, as before.
+- In JSON (an input, an answer, a trace) a table keyed by integers is an
+  object whose keys are the integers' decimal text. Reading one takes
+  only the canonical form (`"7"`, `"-3"`; not `"07"`, `"+7"` or `"7.0"`),
+  so that no two keys read as one.
+- `set item i of xs to x` replaces item `i` of a list, counted from 1 as
+  `item i of xs` reads it. It is a `set` of `xs` (the AST and the checker
+  see `set xs to <"set item" of i, xs, x>`, as for `set <kind> at`), so
+  it needs a list made in this flow (E0243) and an `x` of the list's item
+  type (E0250); on anything but a list it is E0256. Past the end, or at 0
+  or below, the run stops: `there is no item 4: the list has 3 items,
+  numbered from 1 to 3`. `set t[k] to` on a list (E0256) now says to
+  write `set item`.
+
+**How it runs.**
+
+- *The table* (typed VM and native code share the kernel). A table
+  keeps its entries as before (§6.13); its index is a third kind,
+  `TableIndex::Ints`: a `HashMap<i64, u32>` with `IntHasher`, one
+  128-bit multiply folded to 64 bits, keyed by a seed drawn for each
+  table from std's `RandomState` so that colliding keys cannot be chosen
+  from outside. No text is built for a key, and no small-table scan
+  compares texts. The table's type says which index a new table gets.
+  A `dyn` value keeps the keys as decimal text in its `Entries`, marked
+  as integers, so that `keys of` gives integers back and every engine
+  agrees. Ten million writes and
+  reads of 50,000 keys: 0.56 s keyed by text (the key's text built each
+  time), 0.26 s keyed by integers in the typed VM, 0.13 s in native
+  code.
+- *Set item.* `KFn::SetItem` (kernel 54) takes the list owned (`own.rs`
+  gives it over like `set <kind> at`), so a list held once is changed in
+  place; a shared one is copied first. In native code, for items with no
+  pointers (integers, numbers, yes/no), the call compiles inline: the
+  reference count is 1 (or the list is never freed), the index is in
+  range, a store. Anything else calls the kernel. 20 million reads and
+  writes in a loop: 1.39 s with `bytes` and `signed 64 bit little endian
+  at`, 0.53 s with a `list of integer` and `set item`.
+- *Codecs.* New tags, with the format number kept (tir-codec.md §1: old
+  images read as before): kept type 16 (`Type::Table(item, Keys)`), type
+  name 6, cached value 11, layout and image fingerprints 13, kernel
+  function 54.
+- *The rest of the toolchain.* The selfhost parser, checker, formatter and
+  LSP read and show the new type (the AST's `table_type` and `new_table`
+  gain `by_integer`, ast.md); `lower.prom` knows the type (kind `int
+  table`, type code 16) so `PROM_LOWER=prom` lowers programs that use it.
+  The playground's wasm VM runs both (its JSON examples show `{"1": ...}`).
+
+**Used in `lower.prom`.**
+
+- *Interning by number.* A type that is not a record, a choice or a
+  structural record (a list, an optional value, a table of either kind, an
+  outcome, a scalar) is told apart by `inner * 16 + code`, looked up in
+  `at_n: table of integer by integer`; the text key (`"list 5"`) is built
+  only for the three kinds that need a name. The fields of a record type
+  and the options of a choice are tables keyed by the type's number.
+- *Per-value data in a list.* The 32 bytes per value of §6.84 are five
+  integers of a `list of integer` (where it starts, where it ends times 32
+  plus its kind, its type plus 1, the value after it, how many values
+  before it may hold a hole), and the replay's slots are a `list of
+  integer` too, all changed with `set item`.
+
+**Measured.** Release builds on macOS arm64, base b94d148 (PROM-172), the
+machine quiet (load average about 5), runs alternated at random.
+
+- *`lower.prom`'s share* (a build that runs `types_of` 21 times per check,
+  so the difference divided by 20 is one run): 11.8 ms before, 10.7 ms
+  after, for the selfhost project. Of the 10.7 ms:
+
+  | Part | Share | About |
+  |---|---|---|
+  | Replay of the log, slots included | 27% | 2.9 ms |
+  | One walk: numbering and definite assignment | 24% | 2.6 ms |
+  | Joins: rounds, `hot_values`, `joins` | 24% | 2.5 ms |
+  | Scope and names | 11% | 1.1 ms |
+  | Writing the bytes | 11% | 1.1 ms |
+
+  Interning no longer looks up text (0.1% of the samples, from 2 to 3%
+  before). About 11% still goes to text-keyed lookups, which are the
+  names of variables (`a_expr`, `give`, `mark`: a name to its number in
+  the scope) and the checker's type texts (`ty_of`: a type written as
+  text to its number); both are text by nature.
+- *End to end* (`run lexer.prom` on a copy of `selfhost/`, empty caches,
+  ms; two runs of 21, median and the spread between the runs):
+
+  | | `PROM_LOWER` unset | `rust` | `prom` |
+  |---|---|---|---|
+  | base | 191.0, 191.9 | 192.7, 191.2 | 198.0, 198.4 |
+  | this change | 192.6, 192.9 | 192.4, 191.4 | 196.6, 199.1 |
+
+  The gain in `lower.prom` (about 1 ms) is within the noise of a whole
+  run; `prom` stays about 3% (5 to 7 ms) slower than `rust`. `check` of
+  the same copy: 63.5 and 63.6 ms. `test --offline --no-cache` of
+  `tests/fixtures/offline`: every cell 111.7 to 114.0 ms (`prom` 113.8
+  before, 114.0 after; `rust` 111.8, 111.7). Of the examples: every cell
+  of `email-triage`, `invoice`, `shop` and `support` within 0.4 ms of the
+  others (5.5 to 7.6 ms).
+- *The default path* (`PROM_LOWER` unset) runs none of `lower.prom`; its
+  cells are within noise of the base.
+- *The same types.* The sweep of §6.82 (every `.prom` file and folder of
+  the repository and of v0.9.0, v0.12.0 and v0.15.0; 1,308 targets,
+  3,720 commands, of which 744 lowered a project: 235 builds, 216 tests,
+  293 runs) with `PROM_LOWER=compare` finds no difference on either
+  engine, and with `PROM_LOWER=prom` no failure on either engine.
+- *Sizes.*
+
+  | | Base | This change | Change |
+  |---|---|---|---|
+  | `prom` | 12,961,344 B | 13,091,536 B | +1.0% |
+  | Seed | 3,380,115 B | 3,414,794 B | +1.0% |
+  | Playground (`wasm-opt -Oz`) | 2,403,419 B | 2,430,012 B | +1.1% |
+  | Playground, brotli | 720,141 B | 727,408 B | +1.0% |
+
+**Still slower than Rust, and why.** `lower.prom` takes about 10.7 ms and
+decoding its bytes about 3.5 ms, against 8 to 9 ms for Rust's `types`.
+
+- *Names are text.* A variable is found in its scope by its name, and a
+  type the checker wrote down by its text: about 11% of the time, in
+  tables keyed by text. Numbering names once per module, and a checker
+  that hands its types over as numbers rather than texts (step 7b), would
+  remove both.
+- *Small records are built and released.* The walk passes small records
+  (`walk`, `scope`, `ty`) from flow to flow; across a check, about 5% of
+  the samples release values and 8% are in the allocator. Rust keeps such
+  values on the stack.
+- *A record field given to a flow that takes it owned is copied*, as in
+  §6.84.
+- *Decoding is a second pass* (3.5 ms), as in §6.84, until lowering
+  itself is in prom.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

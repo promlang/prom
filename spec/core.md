@@ -157,7 +157,7 @@ Two modules may refer to each other, because name lookup uses the name table of 
 | No value | `missing` |
 | List | `"a", "b" and "c"` when the list is the whole value of a line (§5.8), or `["a", "b", "c"]` anywhere. An empty list is `an empty list` (or `[]`) |
 | Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }`, or with its type: `reply { message: "Hi", escalate: no }` |
-| Table (advanced) | `table of number` makes an empty one; keys are added with `set t["k"] to v` (§5.12) |
+| Table (advanced) | `table of number` makes an empty one; keys are added with `set t["k"] to v` (§5.12). `table of number by integer` makes one keyed by integers |
 
 ---
 
@@ -189,6 +189,7 @@ Built-in types:
 | `yes/no` | yes or no |
 | `list of X` | a list of items of type `X` |
 | `table of X` | a lookup table: text keys, each with a value of type `X` (advanced, §5.12) |
+| `table of X by integer` | a lookup table whose keys are integers (advanced, §5.12) |
 
 ### 4.2. Named choices (advanced)
 
