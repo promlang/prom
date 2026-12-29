@@ -15782,10 +15782,6 @@ of the process is steadier and is given too.
   checker's types, the names of variables) was not done here: with
   lowering in prom the lookups it would remove are a small part of what
   is left.
-- *The tests of the language server take longer.* `lower.prom` is the
-  biggest file of the selfhost project, which
-  `truncated_examples_never_panic` cuts at 40 places and checks whole
-  each time.
 
 **What is left.** Step 7c: records written out, `with`, `when`,
 `together` and `ask` in `lower.prom`, so that it lowers every flow and
