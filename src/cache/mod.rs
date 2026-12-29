@@ -38,6 +38,8 @@ pub(crate) mod bytes;
 pub mod gc;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pack;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod store;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) mod value_codec;
 
@@ -164,15 +166,16 @@ impl ParseCache {
     }
 
     /// The tree and syntax errors of `text`, the file `file` of the project
-    /// at `root`, from the cache when it has them.
-    pub fn parse(&self, root: &Path, file: FileId, text: &str) -> Parsed {
+    /// at `_root`, from the cache when it has them (on disk, in the store,
+    /// whatever the project).
+    pub fn parse(&self, _root: &Path, file: FileId, text: &str) -> Parsed {
         match self.mode {
             Mode::Off => {
                 let (ast, diags) = parse(file, text);
                 (Arc::new(ast), diags)
             }
             Mode::Memory => self.in_memory(file, text),
-            Mode::Disk => self.on_disk(root, file, text),
+            Mode::Disk => self.on_disk(file, text),
             Mode::Unread => (Arc::new(File::default()), vec![]),
             Mode::Prebuilt(trees) => {
                 let parts = prebuilt_parts(trees, text).unwrap_or_default();
@@ -300,7 +303,7 @@ impl ParseCache {
             all.push('\n');
             all.push_str(t);
         }
-        let path = entry_path(root, "asts", &self.key, &all);
+        let path = entry_path("asts", &self.key, &all);
         if let Some(payload) = read_entry(&path, &self.key, &all)
             && let Some(parsed) = decode_all(files, &payload)
         {
@@ -321,8 +324,8 @@ impl ParseCache {
         parsed
     }
 
-    fn on_disk(&self, root: &Path, file: FileId, text: &str) -> Parsed {
-        let path = entry_path(root, "ast", &self.key, text);
+    fn on_disk(&self, file: FileId, text: &str) -> Parsed {
+        let path = entry_path("ast", &self.key, text);
         if let Some(payload) = read_entry(&path, &self.key, text)
             && let Some((ast, diags)) = ast_codec::decode(file, &payload)
         {
@@ -411,11 +414,11 @@ pub fn same_tree(file: FileId, a: &File, b: &File) -> bool {
 const THREAD_STACK_BYTES: usize = 64 << 20;
 
 /// What the prom parser (`parser.read_of`) gives for each file, kept in
-/// `.prom-cache/selfhost/` for `prom check --selfhost`. The key adds a hash
-/// of the selfhost programs built into prom to [`build_key`].
+/// the store (`selfhost/`, and typed `selfhost-typed/`) for the front end
+/// written in prom. The key adds a hash of the selfhost programs built into
+/// prom to [`build_key`].
 #[cfg(not(target_arch = "wasm32"))]
 pub struct SelfhostCache {
-    dir: PathBuf,
     key: String,
     hits: AtomicUsize,
     misses: AtomicUsize,
@@ -424,15 +427,17 @@ pub struct SelfhostCache {
 #[cfg(not(target_arch = "wasm32"))]
 impl SelfhostCache {
     /// The cache of the project at `root`; `selfhost` is a hash of the
-    /// selfhost sources.
+    /// selfhost sources. Its entries are in the store, whatever the
+    /// project; the project's `.prom-cache/` is cleared of the layout
+    /// before the store when the command ends ([`gc::finish`]).
     pub fn new(root: &Path, selfhost: u64) -> Self {
         Self::with_key(root, &format!("{} selfhost {selfhost:016x}", build_key()))
     }
 
     /// With another key, as another version of prom would have: for tests.
     pub fn with_key(root: &Path, key: &str) -> Self {
+        gc::used_by(root);
         SelfhostCache {
-            dir: root.to_path_buf(),
             key: key.to_string(),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
@@ -441,7 +446,7 @@ impl SelfhostCache {
 
     /// What is kept for `source`, if its entry is there and whole.
     pub fn get(&self, source: &str) -> Option<crate::value::Value> {
-        let path = entry_path(&self.dir, "selfhost", &self.key, source);
+        let path = entry_path("selfhost", &self.key, source);
         let v = read_entry(&path, &self.key, source).and_then(|p| value_codec::decode(&p));
         match v {
             Some(_) => self.hits.fetch_add(1, Ordering::Relaxed),
@@ -461,7 +466,7 @@ impl SelfhostCache {
     }
 
     pub fn put(&self, source: &str, v: &crate::value::Value) {
-        let path = entry_path(&self.dir, "selfhost", &self.key, source);
+        let path = entry_path("selfhost", &self.key, source);
         if let Some(payload) = value_codec::encode(v) {
             write_entry(&path, &self.key, source, &payload);
         }
@@ -493,7 +498,7 @@ impl SelfhostCache {
             sources.len(),
             |i| sources[i].len(),
             |i| {
-                let path = entry_path(&self.dir, TYPED, &self.key, sources[i]);
+                let path = entry_path(TYPED, &self.key, sources[i]);
                 read_entry(&path, &self.key, sources[i]).and_then(|p| load(&p))
             },
         );
@@ -505,11 +510,7 @@ impl SelfhostCache {
     /// The payload of the typed entry of `source`, read but not loaded
     /// (spec/typed.md §6.53).
     pub(crate) fn read_typed(&self, source: &str) -> Option<Payload> {
-        read_entry(
-            &entry_path(&self.dir, TYPED, &self.key, source),
-            &self.key,
-            source,
-        )
+        read_entry(&entry_path(TYPED, &self.key, source), &self.key, source)
     }
 
     /// Counts `n` sources found typed by other means than
@@ -533,55 +534,54 @@ impl SelfhostCache {
             |i| {
                 let (source, v) = &entries[i];
                 if let Some(payload) = encode(v) {
-                    let path = entry_path(&self.dir, TYPED, &self.key, source);
+                    let path = entry_path(TYPED, &self.key, source);
                     write_entry(&path, &self.key, source, &payload);
                 }
             },
         );
     }
 
-    /// The typed entry of the project checked as `target` (spec/typed.md
-    /// §6.53, §6.54): one file for all its modules, as the parse cache
-    /// keeps the trees of a project (`asts`). Its name is made from
-    /// `target` alone, so that it can be read before the modules' texts
-    /// are: it holds the texts it was written for, and is the project's
-    /// only when they are the modules' ([`ProjectPayloads::is_for`]). The
-    /// payload of each module, if the entry is there and whole.
+    /// The typed entries of the modules of the project checked as `target`
+    /// (spec/typed.md §6.53, §6.54, §6.86), found before the modules'
+    /// texts are read: the project's head, found by `target`, names the
+    /// entry of each module (`selfhost-typed`, by its name in the store),
+    /// and each of those holds the text it was written for. They are the
+    /// project's only when those are the modules' texts
+    /// ([`ProjectPayloads::is_for`]). The payload of each module, if the
+    /// head and every entry it names are there and whole.
     pub(crate) fn read_typed_project(&self, target: &str) -> Option<ProjectPayloads> {
-        let path = entry_path(&self.dir, TYPED_PROJECT, &self.key, target);
-        let (payload, texts) = read_entry_any_text(&path, &self.key)?;
-        let mut r = bytes::Reader::new(&payload);
+        let path = entry_path(TYPED_PROJECT, &self.key, target);
+        let head = read_entry(&path, &self.key, target)?;
+        let mut r = bytes::Reader::new(&head);
         let n = r.len()?;
-        let mut parts = Vec::with_capacity(n.min(payload.len()));
-        let start = payload.as_ptr().addr();
-        for _ in 0..n {
-            let len = r.len()?;
-            let part = r.bytes(len)?;
-            let at = part.as_ptr().addr() - start;
-            parts.push(at..at + len);
+        if head.len() < n.saturating_mul(32) {
+            return None;
         }
-        r.at_end().then_some(ProjectPayloads {
-            payload: Arc::new(payload),
-            texts,
-            parts,
-        })
+        let mut modules = Vec::with_capacity(n);
+        for _ in 0..n {
+            let name: [u8; 32] = r.bytes(32)?.try_into().ok()?;
+            let at = store::path_named(TYPED, &name);
+            let (payload, text) = read_entry_any_text(&at, &self.key)?;
+            modules.push((Arc::new(payload), text));
+        }
+        r.at_end().then_some(ProjectPayloads { modules })
     }
 
-    /// Writes the typed entry of the project checked as `target`
-    /// ([`read_typed_project`]): each module's text and payload, in order.
+    /// Writes the head of the project checked as `target`
+    /// ([`read_typed_project`]): how many modules, then the name in the
+    /// store of the typed entry of each module's text, in order. A few
+    /// bytes for each module: the entries are the modules' own, shared by
+    /// every project and worktree that has the same texts.
     ///
     /// [`read_typed_project`]: SelfhostCache::read_typed_project
-    pub(crate) fn put_typed_project(&self, target: &str, modules: &[(&str, &[u8])]) {
-        let sources: Vec<&str> = modules.iter().map(|(s, _)| *s).collect();
-        let all = whole_text(&sources);
+    pub(crate) fn put_typed_project(&self, target: &str, sources: &[&str]) {
         let mut w = bytes::Writer::default();
-        w.len(modules.len());
-        for (_, payload) in modules {
-            w.len(payload.len());
-            w.buf.extend_from_slice(payload);
+        w.len(sources.len());
+        for t in sources {
+            w.buf.extend_from_slice(&store::name(TYPED, &self.key, t));
         }
-        let path = entry_path(&self.dir, TYPED_PROJECT, &self.key, target);
-        write_entry(&path, &self.key, &all, &w.buf);
+        let path = entry_path(TYPED_PROJECT, &self.key, target);
+        write_entry(&path, &self.key, target, &w.buf);
     }
 
     /// How many files were found in the cache, and how many were not.
@@ -597,52 +597,30 @@ impl SelfhostCache {
 #[cfg(not(target_arch = "wasm32"))]
 const TYPED: &str = "selfhost-typed";
 
-/// The kind of the typed entries of whole projects
+/// The kind of the heads of whole projects
 /// ([`SelfhostCache::read_typed_project`]).
 #[cfg(not(target_arch = "wasm32"))]
 const TYPED_PROJECT: &str = "selfhost-project";
 
-/// The texts of a project's modules as one, for the key of an entry of
-/// the whole project: each text after its length, as `asts` has them.
-#[cfg(not(target_arch = "wasm32"))]
-fn whole_text(sources: &[&str]) -> String {
-    let mut all = String::with_capacity(sources.iter().map(|s| s.len() + 8).sum());
-    for t in sources {
-        all.push_str(&t.len().to_string());
-        all.push('\n');
-        all.push_str(t);
-    }
-    all
-}
-
-/// The payloads of the modules of a project read from one entry
-/// ([`SelfhostCache::read_typed_project`]): where each is in the entry's,
-/// and where the texts it was written for are in the entry's bytes.
+/// The typed entries of the modules of a project, read by its head
+/// ([`SelfhostCache::read_typed_project`]): each module's payload, and
+/// where the text it was written for is in that entry's bytes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ProjectPayloads {
-    pub payload: Arc<Payload>,
-    texts: std::ops::Range<usize>,
-    pub parts: Vec<std::ops::Range<usize>>,
+    pub modules: Vec<(Arc<Payload>, std::ops::Range<usize>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ProjectPayloads {
-    /// Whether the entry was written for modules of these texts, in this
-    /// order ([`whole_text`] of them), compared where they are.
+    /// Whether the entries were written for modules of these texts, in
+    /// this order, compared where they are.
     pub(crate) fn is_for(&self, sources: &[&str]) -> bool {
-        let mut rest = &self.payload.bytes[self.texts.clone()];
-        for t in sources {
-            let n = t.len().to_string();
-            let Some(r) = rest
-                .strip_prefix(n.as_bytes())
-                .and_then(|r| r.strip_prefix(b"\n"))
-                .and_then(|r| r.strip_prefix(t.as_bytes()))
-            else {
-                return false;
-            };
-            rest = r;
-        }
-        rest.is_empty()
+        self.modules.len() == sources.len()
+            && self
+                .modules
+                .iter()
+                .zip(sources)
+                .all(|((p, at), t)| p.bytes.get(at.clone()) == Some(t.as_bytes()))
     }
 }
 
@@ -765,23 +743,19 @@ pub fn user_dir() -> Option<PathBuf> {
         .map(|d| d.join("prom"))
 }
 
-/// The file of an entry: `.prom-cache/<build>/<kind>/<hash>`, where
-/// `<build>` is the folder of this build of prom ([`gc::build_name`]). The
-/// first two digits of the hash are a folder, so no folder gets too many
-/// files.
+/// The file of an entry in the store (spec/system.md §15):
+/// `<store>/<build>/<kind>/<hh>/<62 hex digits>`, named by the BLAKE3
+/// digest of its kind, its key and `text` ([`store::entry_path`]), the same
+/// whatever project makes it. An empty path when there is no store: it is
+/// never read, and nothing is written there.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> PathBuf {
-    let h = hash128(&[kind.as_bytes(), key.as_bytes(), text.as_bytes()]);
-    let name = format!("{h:032x}");
-    gc::build_folder(root)
-        .join(kind)
-        .join(&name[..2])
-        .join(&name[2..])
+pub(crate) fn entry_path(kind: &str, key: &str, text: &str) -> PathBuf {
+    store::entry_path(kind, key, text)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
-    root.join(DIR).join(kind)
+pub(crate) fn entry_path(kind: &str, _: &str, _: &str) -> PathBuf {
+    PathBuf::from(kind)
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -869,9 +843,37 @@ impl std::ops::Deref for Payload {
     }
 }
 
+/// The payload of the entry at `path`, if it is there, whole, and for
+/// `key` and `text`: made in this command and not written yet
+/// ([`store::write`]), or read from its file, whose time of last use it
+/// sets ([`gc::used`]). Anything else (no file, a cut, damaged or foreign
+/// one) is `None`: the caller makes the entry again, and it is written over.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Payload> {
+    let (bytes, meta) = read_file(path, key, Some(text))?;
+    let at = bytes.len() - entry_payload(&bytes, key, text)?.len();
+    if let Some(meta) = meta {
+        gc::used(path, &meta);
+    }
+    Some(Payload { bytes, at })
+}
+
+/// The bytes of the entry at `path`: made in this command and not
+/// written yet (for `key` and, unless `None`, `text`), or its file's and
+/// its details. `None` when there is neither.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_file(
+    path: &Path,
+    key: &str,
+    text: Option<&str>,
+) -> Option<(Vec<u8>, Option<std::fs::Metadata>)> {
     use std::io::Read;
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(bytes) = store::pending_bytes(path, key, text) {
+        return Some((bytes, None));
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let meta = f.metadata().ok()?;
     if !meta.is_file() {
@@ -879,9 +881,14 @@ pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Payload> 
     }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
     f.read_to_end(&mut bytes).ok()?;
-    let at = bytes.len() - entry_payload(&bytes, key, text)?.len();
-    gc::used(path, &meta);
-    Some(Payload { bytes, at })
+    Some((bytes, Some(meta)))
+}
+
+/// Whether there is an entry at `path` (not read: it may still not be
+/// whole), on disk or made in this command.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn entry_there(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && (store::is_pending(path) || path.is_file())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -893,14 +900,7 @@ pub(crate) fn read_entry(_: &Path, _: &str, _: &str) -> Option<Payload> {
 /// its payload, and where that text is in its bytes, not compared.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_entry_any_text(path: &Path, key: &str) -> Option<(Payload, std::ops::Range<usize>)> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let meta = f.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
-    f.read_to_end(&mut bytes).ok()?;
+    let (bytes, meta) = read_file(path, key, None)?;
     let rest = bytes.strip_prefix(MAGIC)?;
     let mut r = bytes::Reader::new(rest);
     if r.str()? != key {
@@ -917,36 +917,21 @@ fn read_entry_any_text(path: &Path, key: &str) -> Option<(Payload, std::ops::Ran
         return None;
     }
     let at = payload.as_ptr().addr() - start;
-    gc::used(path, &meta);
+    if let Some(meta) = meta {
+        gc::used(path, &meta);
+    }
     Some((Payload { bytes, at }, texts))
 }
 
-/// Write an entry so that it appears whole or not at all: to a file of
-/// its own in the same folder, then renamed into place. Any failure (a
-/// folder that cannot be written, a full disk) leaves no entry, silently.
+/// Keep an entry at `path` ([`entry_path`]): written to the store, by
+/// `selfhost/store.prom`, when the command ends ([`store::flush`]), to a
+/// file of its own first and then renamed into place, so that it appears
+/// whole or not at all. Until then [`read_entry`] finds it in memory. Any
+/// failure (a folder that cannot be written, a full disk) leaves no entry,
+/// silently.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_entry(path: &Path, key: &str, text: &str, payload: &[u8]) {
-    use std::io::Write;
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let Some(dir) = path.parent() else { return };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let tmp = dir.join(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let bytes = entry_bytes(key, text, payload);
-    let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(&bytes)?;
-        f.flush()
-    });
-    if written.is_err() || std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    } else {
-        gc::written(path, bytes.len() as u64);
-    }
+    store::write(path, key, text, payload);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1031,59 +1016,83 @@ mod tests {
         }
     }
 
-    /// An entry of `.prom-cache/selfhost/` whose payload is cut or changed
-    /// is a miss, whether or not its checksum was made for the bad payload
-    /// (then the value does not decode), one entry at a time or several
-    /// at once on threads.
+    /// A key of a test of its own: the store is the process's, shared
+    /// with every test and earlier runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn unique(name: &str) -> String {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("test {name} {} {t}", std::process::id())
+    }
+
+    /// An entry of `selfhost/` whose payload is cut or changed is a miss,
+    /// whether or not its checksum was made for the bad payload (then the
+    /// value does not decode), one entry at a time or several at once on
+    /// threads; in memory before it is written, and in the store after.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_bad_selfhost_entry_is_a_miss() {
         use crate::value::Value;
-        let dir = crate::test_temp::TempDir::new("prom-selfhost-entry");
-        let c = SelfhostCache::with_key(&dir, "k");
-        let v = Value::list(vec![Value::text("a long enough text"), Value::Int(7)]);
-        let sources = ["a", "b", "c", "d"];
-        for s in sources {
-            c.put(s, &v);
+        for written in [false, true] {
+            let k = unique("bad selfhost entry");
+            let c = SelfhostCache::with_key(Path::new("."), &k);
+            let v = Value::list(vec![Value::text("a long enough text"), Value::Int(7)]);
+            let sources = ["a", "b", "c", "d"];
+            for s in sources {
+                c.put(s, &v);
+            }
+            if written {
+                store::flush();
+            }
+            assert_eq!(c.get_all(&sources), vec![Some(v.clone()); 4]);
+            assert_eq!(c.stats(), (4, 0));
+            let payload = value_codec::encode(&v).unwrap();
+            let path = |s: &str| entry_path("selfhost", &k, s);
+            // Cut, with the checksum of what is left.
+            write_entry(&path("a"), &k, "a", &payload[..payload.len() - 2]);
+            // Changed, with the checksum of the change.
+            let mut changed = payload.clone();
+            changed[0] = 42;
+            write_entry(&path("b"), &k, "b", &changed);
+            if written {
+                store::flush();
+                // Cut after the checksum: the checksum is wrong.
+                let whole = std::fs::read(path("c")).unwrap();
+                std::fs::write(path("c"), &whole[..whole.len() - 3]).unwrap();
+                assert_eq!(c.get_all(&sources), vec![None, None, None, Some(v.clone())]);
+                assert_eq!(c.stats(), (5, 3));
+            } else {
+                let some = Some(v.clone());
+                assert_eq!(c.get_all(&sources), vec![None, None, some.clone(), some]);
+                assert_eq!(c.stats(), (6, 2));
+            }
+            for s in ["a", "b"] {
+                assert_eq!(c.get(s), None);
+            }
         }
-        assert_eq!(c.get_all(&sources), vec![Some(v.clone()); 4]);
-        assert_eq!(c.stats(), (4, 0));
-        let payload = value_codec::encode(&v).unwrap();
-        let path = |s: &str| entry_path(&dir, "selfhost", "k", s);
-        // Cut, with the checksum of what is left.
-        write_entry(&path("a"), "k", "a", &payload[..payload.len() - 2]);
-        // Changed, with the checksum of the change.
-        let mut changed = payload.clone();
-        changed[0] = 42;
-        write_entry(&path("b"), "k", "b", &changed);
-        // Cut after the checksum: the checksum is wrong.
-        let whole = std::fs::read(path("c")).unwrap();
-        std::fs::write(path("c"), &whole[..whole.len() - 3]).unwrap();
-        assert_eq!(c.get_all(&sources), vec![None, None, None, Some(v.clone())]);
-        assert_eq!(c.stats(), (5, 3));
-        for s in ["a", "b", "c"] {
-            assert_eq!(c.get(s), None);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The typed entry of a project is found by the target it was checked
-    /// as, and gives back each module's payload; it is for the same texts
-    /// in the same order only; a cut entry is a miss (spec/typed.md §6.53,
-    /// §6.54).
+    /// The head of a project is found by the target it was checked as, and
+    /// gives back each module's entry, found by its name in the store; it
+    /// is for the same texts in the same order only; a cut head, or a
+    /// module's entry gone, is a miss (spec/typed.md §6.53, §6.54, §6.86).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn the_entry_of_a_project_is_its_modules() {
-        let dir = crate::test_temp::TempDir::new("prom-selfhost-whole");
-        let c = SelfhostCache::with_key(&dir, "k");
+    fn the_head_of_a_project_names_its_modules() {
+        let k = unique("project head");
+        let c = SelfhostCache::with_key(Path::new("."), &k);
         let sources = ["flow a:\n", "flow b:\n", ""];
         let payloads: [&[u8]; 3] = [b"first", b"", b"third payload"];
         assert!(c.read_typed_project("/p").is_none());
-        let modules: Vec<(&str, &[u8])> = sources.iter().copied().zip(payloads).collect();
-        c.put_typed_project("/p", &modules);
+        for (s, p) in sources.iter().zip(payloads) {
+            write_entry(&entry_path(TYPED, &k, s), &k, s, p);
+        }
+        c.put_typed_project("/p", &sources);
+        store::flush();
         assert!(c.read_typed_project("/q").is_none(), "another target");
         let w = c.read_typed_project("/p").expect("written");
-        let got: Vec<&[u8]> = w.parts.iter().map(|r| &w.payload[r.clone()]).collect();
+        let got: Vec<&[u8]> = w.modules.iter().map(|(p, _)| &***p).collect();
         assert_eq!(got, payloads);
         assert!(w.is_for(&sources));
         // Other texts, or the same in another order, or fewer: not for them.
@@ -1091,19 +1100,24 @@ mod tests {
         assert!(!w.is_for(&["flow b:\n", "flow a:\n", ""]));
         assert!(!w.is_for(&sources[..2]));
         assert!(!w.is_for(&["flow a:\n", "flow b:\n", "", ""]));
-        // Texts that run together otherwise are told apart by their lengths.
         assert!(!w.is_for(&["flow a:\nflow b:\n", "", ""]));
         // Another build's key: a miss.
         assert!(
-            SelfhostCache::with_key(&dir, "other")
+            SelfhostCache::with_key(Path::new("."), &format!("{k} other"))
                 .read_typed_project("/p")
                 .is_none()
         );
-        let path = entry_path(&dir, TYPED_PROJECT, "k", "/p");
+        // A module's entry gone: the head is a miss.
+        let second = entry_path(TYPED, &k, sources[1]);
+        let kept = std::fs::read(&second).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        assert!(c.read_typed_project("/p").is_none());
+        std::fs::write(&second, kept).unwrap();
+        assert!(c.read_typed_project("/p").is_some());
+        let path = entry_path(TYPED_PROJECT, &k, "/p");
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         assert!(c.read_typed_project("/p").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

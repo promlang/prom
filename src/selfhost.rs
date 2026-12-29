@@ -65,7 +65,7 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 15] = [
+pub(crate) const PATHS: [&str; 16] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
@@ -80,6 +80,7 @@ pub(crate) const PATHS: [&str; 15] = [
     "parser.prom",
     "places.prom",
     "statements.prom",
+    "store.prom",
     "values.prom",
 ];
 
@@ -108,6 +109,7 @@ const SOURCES: &[(&str, &str)] = &[
         "statements.prom",
         include_str!("../selfhost/statements.prom"),
     ),
+    ("store.prom", include_str!("../selfhost/store.prom")),
     ("values.prom", include_str!("../selfhost/values.prom")),
 ];
 
@@ -221,6 +223,10 @@ pub struct Selfhost {
     /// Lowering's types (`selfhost/lower.prom`, spec/typed.md §6.82):
     /// `None` in the programs of a seed made before it was written.
     pub lower: Option<usize>,
+    /// The store (`selfhost/store.prom`, spec/system.md §15, typed.md
+    /// §6.86): `None` in the programs of a seed made before it was
+    /// written, and in the browser playground.
+    pub store: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -259,7 +265,7 @@ pub fn whole() -> &'static Project {
 #[cfg(not(target_arch = "wasm32"))]
 fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
     WHOLE.get_or_init(|| {
-        let (p, problems) = project::from_memory_cached(
+        let (mut p, problems) = project::from_memory_cached(
             sources(),
             &ParseCache::prebuilt(prebuilt()),
             Path::new(""),
@@ -272,6 +278,7 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
             p.shapes.give_typing(typing);
         }
         p.shapes.type_with(crate::prom_types::carried);
+        grant_store(&mut p);
         (p, problems)
     })
 }
@@ -557,6 +564,7 @@ fn load_selfhost() -> Selfhost {
             // prom; one that leaves it runs on [`whole`]): if it were, the
             // types would be asked of what it carries, which is nothing.
             p.shapes.type_with(crate::prom_types::carried);
+            grant_store(&mut p);
             (Box::leak(Box::new(p)), problems)
         }
         _ => {
@@ -578,16 +586,19 @@ fn load_selfhost() -> Selfhost {
     let output = Some(at("/output"));
     let dump = Some(at("/dump"));
     let lower = Some(at("/lower"));
+    let store = Some(at("/store"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
     // Without machine code linked into prom (`native` on a target the
     // selfhost programs could not be compiled for when prom was built):
-    // compiled when they first run, and kept in the user's cache, the same
-    // for every project they check (spec/typed.md §6.49).
+    // compiled when they first run, and kept in the store, the same for
+    // every project they check (spec/typed.md §6.49, §6.86). The layout
+    // before the store, `.prom-cache/` in the user's cache, is retired.
     if code.is_none()
         && let Some(dir) = cache::user_dir()
     {
+        cache::gc::used_by(&dir);
         project.shapes.keep_code_in(dir);
     }
     let names = image.filter(|i| i.all_typed).map(|i| i.names);
@@ -602,6 +613,7 @@ fn load_selfhost() -> Selfhost {
         output,
         dump,
         lower,
+        store,
         names,
         problems,
     }
@@ -689,6 +701,7 @@ fn load_selfhost() -> Selfhost {
     let found = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
     let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
     let (output, dump, lower) = (found("/output"), found("/dump"), found("/lower"));
+    let store = found("/store");
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -701,6 +714,7 @@ fn load_selfhost() -> Selfhost {
         output,
         dump,
         lower,
+        store,
         names: Some(i.names),
         problems,
     }
@@ -941,6 +955,23 @@ pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// Starts a thread of its own, named `name`, with [`STACK_BYTES`] of stack,
+/// that runs `f`: the selfhost programs run on it as they are (the store's
+/// writers, `crate::cache::store`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_large(
+    name: &str,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(STACK_BYTES)
+        .spawn(move || {
+            LARGE_STACK.set(true);
+            f()
+        })
+}
+
 /// Whether this thread has [`STACK_BYTES`] of stack: one
 /// [`on_large_stack`] started, or the one that checks a project for
 /// `prom check --selfhost`.
@@ -1080,7 +1111,7 @@ enum Guess {
 enum Task {
     /// The entry of the module at this place, of this text.
     Read(u32, usize, String),
-    /// The module's part of the entry of the whole project.
+    /// The module's entry, named by the project's head.
     Load(u32, usize, Arc<cache::Payload>, std::ops::Range<usize>),
 }
 
@@ -1127,11 +1158,11 @@ impl EntriesAhead {
         let mut s = self.state();
         if let Some(w) = &read {
             let g = s.generation;
-            for (at, part) in w.parts.iter().enumerate() {
+            for (at, (payload, _)) in w.modules.iter().enumerate() {
                 s.to_do
-                    .push_back(Task::Load(g, at, w.payload.clone(), part.clone()));
+                    .push_back(Task::Load(g, at, payload.clone(), 0..payload.len()));
             }
-            let n = w.parts.len();
+            let n = w.modules.len();
             s.loaded.resize_with(n, || None);
             s.read.resize_with(n, || None);
         }
@@ -1156,7 +1187,7 @@ impl EntriesAhead {
         let target = s.found.as_ref().map(|(_, t)| t.clone());
         drop(s);
         let sources: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let fits = |w: &cache::ProjectPayloads| w.parts.len() == n && w.is_for(&sources);
+        let fits = |w: &cache::ProjectPayloads| w.is_for(&sources);
         // Whether what was loaded ahead is the project's; else the entry
         // read now, when it is.
         let (ahead, now) = match guess {
@@ -1176,9 +1207,9 @@ impl EntriesAhead {
             let g = s.generation;
             match now {
                 Some(w) => {
-                    for (at, part) in w.parts.into_iter().enumerate() {
-                        s.to_do
-                            .push_back(Task::Load(g, at, w.payload.clone(), part));
+                    for (at, (payload, _)) in w.modules.into_iter().enumerate() {
+                        let all = 0..payload.len();
+                        s.to_do.push_back(Task::Load(g, at, payload, all));
                     }
                 }
                 None => {
@@ -1826,15 +1857,10 @@ impl Session {
                 // next one.
                 if entries.is_empty()
                     && let Some((target, read)) = typed_read.as_ref().and_then(|a| a.for_project())
+                    && read.len() == texts.len()
+                    && read.iter().all(Option::is_some)
                 {
-                    let modules: Option<Vec<(&str, &[u8])>> = texts
-                        .iter()
-                        .zip(&read)
-                        .map(|(t, r)| Some((*t, r.as_deref()?)))
-                        .collect();
-                    if let Some(modules) = modules.filter(|m| m.len() == texts.len()) {
-                        d.put_typed_project(&target, &modules);
-                    }
+                    d.put_typed_project(&target, &texts);
                 }
             }
             (Some(d), None) => d.put_all(&to_write),
@@ -2331,6 +2357,39 @@ pub fn dump_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String>
     on_large_stack(|| Session::once().run(m, flow, inputs))
 }
 
+/// Runs the flow `flow` of `selfhost/store.prom` (the store, spec/system.md
+/// §15) once, keeping nothing, on a thread with a large stack. An error
+/// when the selfhost programs have no store (a seed made before it, while
+/// prom is built).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn store_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .store
+        .ok_or("the selfhost programs have no store.prom")?;
+    let run = || Session::once().run(m, flow, inputs);
+    match on_large_stack_now() {
+        true => run(),
+        false => on_large_stack(run),
+    }
+}
+
+/// Grants the selfhost programs the store's folder, and only it, to
+/// write (`[permissions]` in `selfhost/prom.toml` names a folder to stand
+/// for it, since the store's is known only when prom runs), and makes it
+/// the folder their system operations start from: `store.prom` writes
+/// there and nowhere else (spec/system.md §15).
+#[cfg(not(target_arch = "wasm32"))]
+fn grant_store(p: &mut Project) {
+    p.config.permissions.write.clear();
+    if let Some(dir) = cache::store::dir() {
+        p.config
+            .permissions
+            .write
+            .push(crate::runtime::system::prom_path(dir));
+        p.folder = Some(dir.to_path_buf());
+    }
+}
+
 /// The prom checker's types could not be read (never, but for a bug): a
 /// debug build says so and stops; a release build runs the prom checker
 /// again ([`types_again`]).
@@ -2402,7 +2461,8 @@ impl KeptTrees {
             all.push_str(t);
         }
         let key = format!("{} prom trees {:016x}", cache::build_key(), sources_hash());
-        let path = cache::entry_path(&p.root, "prom-asts", &key, &all);
+        cache::gc::used_by(&p.root);
+        let path = cache::entry_path("prom-asts", &key, &all);
         KeptTrees { path, key, all }
     }
 
@@ -3059,6 +3119,7 @@ pub mod linking {
                 output: at("/output").ok(),
                 dump: at("/dump").ok(),
                 lower: at("/lower").ok(),
+                store: at("/store").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -3174,6 +3235,7 @@ pub mod linking {
         "fmt.prom",
         "lower.prom",
         "lsp.prom",
+        "store.prom",
     ];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
@@ -3191,6 +3253,7 @@ pub mod linking {
         "lower.prom",
         "lsp.prom",
         "output.prom",
+        "store.prom",
     ];
 
     /// Each of `roots` (module and flow name) as its module's number and

@@ -2047,11 +2047,24 @@ fn compile_program(
 pub(super) type FlowCode = Vec<Option<(u128, bool)>>;
 
 /// The text of the entry that keeps the code of a whole program (its
-/// pack): one per key, so one per program for a cache root that keeps one
-/// program (a project's `.prom-cache/`, or the selfhost programs' in the
-/// user's cache); another program's code there is a miss, and is written
-/// over.
+/// pack): one per key and project folder ([`pack_text`]), so one per
+/// program for a project that keeps one program (or the selfhost
+/// programs, whose folder is the user's cache); another program's code
+/// there is a miss, and is written over. The code of each flow is in an
+/// entry of its own, keyed by its content alone and shared by every
+/// project (spec/system.md §15, typed.md §6.86).
 const PACK: &str = "the code of the program";
+
+/// The text of the pack of the program of the project at `root`: [`PACK`]
+/// and the folder. Unlike every other entry of the store, a pack is not
+/// found by its content (the program's code is known only once it is
+/// read): it is the code last made for the project, checked against the
+/// program before it is used ([`pack_is_for`]). Keyed by the folder, two
+/// projects (two worktrees) whose types are laid out alike do not write
+/// over each other's.
+fn pack_text(root: &std::path::Path) -> String {
+    format!("{PACK} for {}", root.display())
+}
 
 /// The version of the payload of a pack: 2 since a pack says which kept
 /// TIR it is the code of (spec/typed.md §6.36).
@@ -2191,8 +2204,9 @@ pub(crate) struct LoadedPack {
     inline: usize,
     kernel: usize,
     jit: JITModule,
-    /// Its entry: where it is, its key and its payload (to bind it).
-    entry: (PathBuf, String, crate::cache::Payload),
+    /// Its entry: where it is, its key, its text and its payload (to bind
+    /// it).
+    entry: (PathBuf, String, String, crate::cache::Payload),
 }
 
 // SAFETY: the module is only ever used by one thread at a time (the one
@@ -2225,10 +2239,10 @@ impl LoadedPack {
     /// Writes its entry again bound to `bound` (it was found to be the code
     /// of a program of that binding).
     fn bind(&self, bound: u64) {
-        let (path, key, payload) = &self.entry;
+        let (path, key, text, payload) = &self.entry;
         let mut bytes = payload.to_vec();
         bytes[PACK_BOUND_AT..PACK_BOUND_AT + 8].copy_from_slice(&bound.to_le_bytes());
-        write_entry(path, key, PACK, &bytes);
+        write_entry(path, key, text, &bytes);
     }
 
     /// Lets the code go: none of it was put in place.
@@ -2247,8 +2261,8 @@ fn load_pack(
     isa: &OwnedTargetIsa,
 ) -> Option<LoadedPack> {
     let key = cache_key(&**isa, layouts_fingerprint(layouts));
-    let path = entry_path(root, "native", &key, PACK);
-    let payload = read_entry(&path, &key, PACK)?;
+    let path = entry_path("native", &key, &pack_text(root));
+    let payload = read_entry(&path, &key, &pack_text(root))?;
     let pack = decode_pack(&payload)?;
     let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
     let sig = codegen::flow_signature(isa.default_call_conv(), 0);
@@ -2294,7 +2308,7 @@ fn load_pack(
         inline,
         kernel,
         jit,
-        entry: (path, key, payload),
+        entry: (path, key, pack_text(root), payload),
     })
 }
 
@@ -2570,10 +2584,10 @@ fn compile_flows(
             return;
         }
         let isa = isa_shared.0;
-        let entry = root.zip(key.as_ref()).map(|(root, key)| {
+        let entry = root.zip(key.as_ref()).map(|(_, key)| {
             // The level it is compiled at is part of its name.
             let fp = format!("{fp:032x}{}", if speed { "-speed" } else { "" });
-            (entry_path(root, "native", key, &fp), fp, key)
+            (entry_path("native", key, &fp), fp, key)
         });
         if let Some(m) = entry
             .as_ref()
@@ -2660,8 +2674,9 @@ fn compile_flows(
         .zip(&code)
         .all(|(f, m)| f.is_some() == m.is_some());
     if let (Some(root), Some(key), true, true) = (root, &key, whole, loaded) {
-        let path = entry_path(root, "native", key, PACK);
-        write_entry(&path, key, PACK, &encode_pack(bound, program, fps, &code));
+        let text = pack_text(root);
+        let path = entry_path("native", key, &text);
+        write_entry(&path, key, &text, &encode_pack(bound, program, fps, &code));
     }
     ((compiled, cached, inline, kernel), why)
 }

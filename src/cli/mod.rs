@@ -46,11 +46,15 @@ Usage:
                                         .prom-cache/answers/ instead of the AI
            [--answers-older-than <age>] With --reuse-answers: ignore answers saved
                                         longer ago than <age> (30m, 12h, 7d)
-  prom cache size [folder]              Show what .prom-cache/ holds, by kind, and the
-                                        size limit (PROM_CACHE_LIMIT: 100MB by default,
-                                        e.g. 500MB, 2GB or none)
+  prom cache size [folder]              Show what the project's .prom-cache/ holds (its
+                                        reused answers) and the size of the store
+  prom cache size --store [--json]      Show the store, shared by every project, by kind
+                                        and by build of prom, and its size limit
+                                        (PROM_STORE_LIMIT: 1GB by default, e.g. 500MB,
+                                        2GB or none)
   prom cache clear [folder]             Delete .prom-cache/ but the reused answers
            [--all]                      The reused answers too (also --answers)
+  prom cache clear --store              Delete the store
   prom cache clear-answers [folder]     Delete the reused answers (.prom-cache/answers/)
   prom trace <trace.json>               Show a saved trace: what each question saw,
                                         its answer, tokens and time
@@ -444,7 +448,7 @@ pub(crate) fn load_checked_with(
         };
         if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
             let key = project_program_key(p);
-            let there = crate::runtime::kept_program_there(&p.root, &key);
+            let there = crate::runtime::kept_program_there(&key);
             let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
             ahead = Some((key, read));
             return lowers && (!there || carried);
@@ -484,16 +488,24 @@ pub(crate) fn load_checked_with(
     Some((project, calls))
 }
 
-/// The key of a project's typed program in its cache: the build of prom,
+/// The key of a project's typed program in the store: the build of prom,
 /// how it was compiled (the layouts depend on it), the settings of the
-/// project and every source file, by path, in the order the project has
-/// them (which gives the modules their numbers), and the modules a run
+/// project and every source file, by its path from the project's root, in
+/// the order the project has them, as a BLAKE3 digest (which gives the modules their numbers), and the modules a run
 /// lowers when it does not lower them all (spec/typed.md §6.64).
 fn project_program_key(project: &Project) -> String {
     let config = format!("{:?}", project.config);
+    // Each path from the project's root, not from `/`: the same project in
+    // two folders (two worktrees) has the same program, kept once in the
+    // store (spec/system.md §15).
+    let rels: Vec<String> = project
+        .sources
+        .files()
+        .map(|(_, f)| crate::selfhost::relative(&project.root, &f.path))
+        .collect();
     let mut parts: Vec<&[u8]> = vec![config.as_bytes()];
-    for (_, f) in project.sources.files() {
-        parts.push(f.path.as_os_str().as_encoded_bytes());
+    for ((_, f), rel) in project.sources.files().zip(&rels) {
+        parts.push(rel.as_bytes());
         parts.push(f.text().as_bytes());
     }
     let lowers: Option<Vec<u8>> = project
@@ -505,10 +517,10 @@ fn project_program_key(project: &Project) -> String {
         parts.push(l);
     }
     format!(
-        "{} typed program {} project {:032x}",
+        "{} typed program {} project {}",
         crate::cache::build_key(),
         env!("PROM_NATIVE_BUILD"),
-        crate::cache::hash128(&parts)
+        crate::cache::store::digest_hex(&parts)
     )
 }
 
@@ -1208,7 +1220,9 @@ fn bytes_shown(n: u64) -> String {
     format!("{v:.1} {}", UNITS[u])
 }
 
-/// `prom cache size [folder]`.
+/// `prom cache size [folder]`: what the project's `.prom-cache/` holds
+/// (its saved answers, and the layout before the store until a command
+/// removes it), then the store in one line.
 #[cfg(not(target_arch = "wasm32"))]
 fn cache_size(root: &Path) -> ExitCode {
     use crate::cache::gc;
@@ -1222,29 +1236,6 @@ fn cache_size(root: &Path) -> ExitCode {
             bytes_shown(bytes)
         );
     };
-    for (kind, files, bytes) in &u.kinds {
-        row(kind, *files, *bytes, "");
-    }
-    let (builds, files, bytes) = u.other_builds;
-    if builds > 0 {
-        row(
-            "other builds",
-            files,
-            bytes,
-            &format!(
-                "  ({}, removed after an hour unused)",
-                plural(builds as usize, "build")
-            ),
-        );
-    }
-    if u.other.0 > 0 {
-        row(
-            "older layout",
-            u.other.0,
-            u.other.1,
-            "  (removed by the next sweep)",
-        );
-    }
     if u.answers.0 > 0 {
         row(
             "answers",
@@ -1253,33 +1244,214 @@ fn cache_size(root: &Path) -> ExitCode {
             "  (yours: kept until prom cache clear-answers)",
         );
     }
-    let (limit, bad) = gc::limit();
+    if u.other.0 > 0 {
+        row(
+            "older layout",
+            u.other.0,
+            u.other.1,
+            "  (removed by the next command that writes to the store)",
+        );
+    }
+    println!(
+        "  {:<16} {:>12} {:>10}",
+        "total",
+        "",
+        bytes_shown(u.total_bytes())
+    );
+    match crate::cache::store::dir() {
+        Some(store) => match store_usage(store) {
+            Ok(rows) => println!(
+                "the store, shared by every project: {} in {} (prom cache size --store)",
+                bytes_shown(rows.iter().map(|r| r.bytes).sum()),
+                store.display()
+            ),
+            Err(e) => eprintln!("prom cache: cannot read the store: {e}"),
+        },
+        None => println!("no store (PROM_CACHE_DIR is empty, or there is no home folder)"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// The files and bytes of one kind of one build in the store.
+#[cfg(not(target_arch = "wasm32"))]
+struct StoreRow {
+    build: String,
+    kind: String,
+    files: u64,
+    bytes: u64,
+}
+
+/// What the store at `store` holds, by build and kind
+/// (`selfhost/store.prom` `usage`).
+#[cfg(not(target_arch = "wasm32"))]
+fn store_usage(store: &Path) -> Result<Vec<StoreRow>, String> {
+    use crate::value::Value;
+    let out = crate::selfhost::store_run(
+        "usage",
+        vec![(
+            "store",
+            Value::text(crate::runtime::system::prom_path(store)),
+        )],
+    )?;
+    let Value::List(rows) = out else {
+        return Err("store.prom gave what is not a list".into());
+    };
+    let text = |v: Option<&Value>| match v {
+        Some(Value::Text(t)) => t.as_str().to_string(),
+        _ => String::new(),
+    };
+    let int = |v: Option<&Value>| match v {
+        Some(Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
+        _ => 0,
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|r| match r {
+            Value::Record(r) => Some(StoreRow {
+                build: text(r.get("build")),
+                kind: text(r.get("kind")),
+                files: int(r.get("files")),
+                bytes: int(r.get("bytes")),
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// `prom cache size --store [--json]`: the store by kind (this build's
+/// entries) and by build of prom, and its limit (spec/system.md §15.4).
+#[cfg(not(target_arch = "wasm32"))]
+fn store_size(json: bool) -> ExitCode {
+    use crate::cache::store;
+    let (limit, bad) = store::limit();
     if let Some(bad) = bad {
         eprintln!(
-            "prom cache: PROM_CACHE_LIMIT={bad} is not a size (like 500MB or 2GB); the default is used"
+            "prom cache: PROM_STORE_LIMIT={bad} is not a size (like 500MB or 2GB); the default is used"
         );
+    }
+    let Some(dir) = store::dir() else {
+        eprintln!(
+            "prom cache: there is no store (PROM_CACHE_DIR is empty, or there is no home folder)"
+        );
+        return ExitCode::FAILURE;
+    };
+    let rows = match store_usage(dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("prom cache: cannot read the store: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let this = crate::cache::gc::build_name();
+    let mut kinds: Vec<(&str, u64, u64)> = vec![];
+    let mut builds: Vec<(&str, u64, u64)> = vec![];
+    for r in &rows {
+        if r.build == this {
+            kinds.push((&r.kind, r.files, r.bytes));
+        }
+        match builds.iter_mut().find(|b| b.0 == r.build) {
+            Some(b) => {
+                b.1 += r.files;
+                b.2 += r.bytes;
+            }
+            None => builds.push((&r.build, r.files, r.bytes)),
+        }
+    }
+    let total: u64 = rows.iter().map(|r| r.bytes).sum();
+    let files: u64 = rows.iter().map(|r| r.files).sum();
+    if json {
+        let list = |l: &[(&str, u64, u64)], name: &str| {
+            l.iter()
+                .map(|(k, f, b)| serde_json::json!({ name: k, "files": f, "bytes": b }))
+                .collect::<Vec<_>>()
+        };
+        let doc = serde_json::json!({
+            "folder": crate::runtime::system::prom_path(dir),
+            "build": this,
+            "kinds": list(&kinds, "kind"),
+            "builds": list(&builds, "build"),
+            "files": files,
+            "bytes": total,
+            "limit": limit,
+        });
+        println!("{doc}");
+        return ExitCode::SUCCESS;
+    }
+    println!("{}", dir.display());
+    let row = |what: &str, files: u64, bytes: u64, note: &str| {
+        println!(
+            "  {what:<24} {:>12} {:>10}{note}",
+            plural(files as usize, "file"),
+            bytes_shown(bytes)
+        );
+    };
+    for (kind, f, b) in &kinds {
+        row(kind, *f, *b, "");
+    }
+    for (build, f, b) in &builds {
+        let note = if *build == this {
+            "  (this build of prom)"
+        } else {
+            "  (removed after a week unused)"
+        };
+        row(build, *f, *b, note);
     }
     let limit = match limit {
         Some(l) => format!("limit {}", bytes_shown(l)),
         None => "no limit".to_string(),
     };
     println!(
-        "  {:<16} {:>12} {:>10}  ({limit}, answers not counted)",
+        "  {:<24} {:>12} {:>10}  ({limit})",
         "total",
-        "",
-        bytes_shown(u.total_bytes())
+        plural(files as usize, "file"),
+        bytes_shown(total)
     );
-    if let Some(user) = crate::cache::user_dir() {
-        let u = gc::usage(&user);
-        if u.total_bytes() > 0 {
+    ExitCode::SUCCESS
+}
+
+/// `prom cache clear --store`: deletes the store (`selfhost/store.prom`
+/// `clear`).
+#[cfg(not(target_arch = "wasm32"))]
+fn store_clear() -> ExitCode {
+    use crate::value::Value;
+    let Some(dir) = crate::cache::store::dir() else {
+        eprintln!(
+            "prom cache: there is no store (PROM_CACHE_DIR is empty, or there is no home folder)"
+        );
+        return ExitCode::FAILURE;
+    };
+    let out = crate::selfhost::store_run(
+        "clear",
+        vec![("store", Value::text(crate::runtime::system::prom_path(dir)))],
+    );
+    let done = match &out {
+        Ok(Value::Record(r)) => match r.get("value") {
+            Some(Value::Int(n)) => Ok(*n),
+            _ => Err(match r.get("problem") {
+                Some(Value::Record(p)) => match p.get("message") {
+                    Some(Value::Text(t)) => t.as_str().to_string(),
+                    _ => "it could not be removed".to_string(),
+                },
+                _ => "it could not be removed".to_string(),
+            }),
+        },
+        Ok(_) => Err("store.prom gave what is not an outcome".to_string()),
+        Err(e) => Err(e.clone()),
+    };
+    match done {
+        Ok(n) => {
             println!(
-                "the user's cache, for the selfhost programs: {} in {}",
-                bytes_shown(u.total_bytes()),
-                user.join(crate::cache::DIR).display()
+                "removed {} from {}",
+                bytes_shown(u64::try_from(n).unwrap_or(0)),
+                dir.display()
             );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("prom cache: cannot remove the store: {e}");
+            ExitCode::FAILURE
         }
     }
-    ExitCode::SUCCESS
 }
 
 /// `prom cache clear [--all] [folder]`.
@@ -1302,8 +1474,29 @@ fn cache_clear(root: &Path, all: bool) -> ExitCode {
     }
 }
 
-/// `prom cache size|clear|clear-answers [folder]`.
+/// `prom cache size|clear|clear-answers [folder]`, `prom cache size|clear
+/// --store`.
 fn cmd_cache(args: &[String]) -> ExitCode {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((cmd, rest)) = args.split_first()
+        && (cmd == "size" || cmd == "clear")
+        && rest.iter().any(|a| a == "--store")
+    {
+        let json = rest.iter().any(|a| a == "--json");
+        let other = rest
+            .iter()
+            .any(|a| a != "--store" && !(cmd == "size" && a == "--json"));
+        if other {
+            eprintln!(
+                "prom cache: usage: prom cache size --store [--json], prom cache clear --store"
+            );
+            return ExitCode::from(2);
+        }
+        return match cmd.as_str() {
+            "size" => store_size(json),
+            _ => store_clear(),
+        };
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((cmd, rest)) = args.split_first()
         && (cmd == "size" || cmd == "clear")

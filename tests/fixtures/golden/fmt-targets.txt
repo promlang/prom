@@ -48,6 +48,7 @@ selfhost/samples/prompts.prom	3c5d7413db4545ef966a596c506c4d90
 selfhost/samples/symbols.prom	2169f8059fdfde703b78a53da641742a
 selfhost/samples/texts.prom	45329d50c5cdcc5d61d8ddf682ac3fe3
 selfhost/statements.prom	6c62272e07bb014262b821756295c58d
+selfhost/store.prom	6c62272e07bb014262b821756295c58d
 selfhost/values.prom	6c62272e07bb014262b821756295c58d
 old/old_0.prom	51155c64818c96fc7370806d4761b839
 old/old_1.prom	cbf25a004e326b31e9c7eb793984efde

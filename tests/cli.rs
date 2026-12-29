@@ -51,6 +51,7 @@ fn prom_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, String,
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
+        .env("PROM_CACHE_DIR", store_of(dir).parent().unwrap())
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -65,6 +66,7 @@ fn prom_with(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Output, Strin
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
+        .env("PROM_CACHE_DIR", store_of(dir).parent().unwrap())
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -153,12 +155,18 @@ fn the_checker_written_in_prom_prints_the_same() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The kinds of entries of a front end in the cache of the project in
-/// `dir` (`.prom-cache/<build>/<kind>/`), sorted: not the typed program
-/// and machine code of the project, which depend on the engine.
+/// The store of the commands run in `dir` (spec/system.md §15): a user's
+/// cache of their own, `.user/` in it.
+fn store_of(dir: &Path) -> std::path::PathBuf {
+    dir.join(".user").join("store")
+}
+
+/// The kinds of entries of a front end in the store of the project in
+/// `dir` (`<build>/<kind>/`), sorted: not the typed program and machine
+/// code of the project, which depend on the engine.
 fn cache_kinds(dir: &Path) -> Vec<String> {
     let mut kinds = vec![];
-    for build in std::fs::read_dir(dir.join(".prom-cache"))
+    for build in std::fs::read_dir(store_of(dir))
         .into_iter()
         .flatten()
         .flatten()
@@ -179,7 +187,7 @@ fn cache_kinds(dir: &Path) -> Vec<String> {
     kinds
 }
 
-/// What the front end written in prom keeps in the project's cache
+/// What the front end written in prom keeps in the store
 /// (spec/typed.md §6.55): what its parser read (`selfhost-typed`; for a
 /// run, its trees too, `prom-asts`), whatever the engine, and in a binary
 /// without the selfhost programs' machine code linked into it too, on the
@@ -272,6 +280,7 @@ fn the_flags_of_the_rust_front_end_are_refused() {
         }
     }
     assert!(!dir.join(".prom-cache").exists());
+    assert!(!dir.join(".user").exists());
     assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -319,6 +328,7 @@ fn the_removed_engines_are_refused() {
         }
     }
     assert!(!dir.join(".prom-cache").exists());
+    assert!(!dir.join(".user").exists());
     assert!(!dir.join(".prom-traces").exists());
     assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -545,12 +555,12 @@ fn lowering_takes_the_prom_checkers_types() {
     let strict = [("PROM_TYPES_STRICT", "1")];
     for engine in ["native", "vm"] {
         for (name, case) in &cases {
-            let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+            let _ = std::fs::remove_dir_all(store_of(&dir));
             kept_env(&dir, name, case, &[("PROM_ENGINE", engine)]);
             let (want, want_out, want_err) = prom_env(&dir, case, &[("PROM_ENGINE", engine)]);
             let mut no_cache = case.clone();
             no_cache.push("--no-cache");
-            let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+            let _ = std::fs::remove_dir_all(store_of(&dir));
             for (what, args) in [
                 ("empty cache", case.clone()),
                 ("filled cache", case.clone()),
@@ -569,7 +579,7 @@ fn lowering_takes_the_prom_checkers_types() {
             // The typed program kept damaged: read, found wanting, and made
             // again, with types the prom checker then works out.
             let mut damaged = 0;
-            for e in walk(&dir.join(".prom-cache")) {
+            for e in walk(&store_of(&dir)) {
                 if e.to_string_lossy().contains("typed")
                     && !e.to_string_lossy().contains("selfhost")
                 {
@@ -625,14 +635,14 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
         }
         for engine in ["native", "vm"] {
             for case in &cases {
-                let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+                let _ = std::fs::remove_dir_all(store_of(&dir));
                 let (want, want_out, want_err) = prom_env(
                     &dir,
                     case,
                     &[("PROM_ENGINE", engine), ("PROM_RT_LIB", rt_lib.as_str())],
                 );
                 for mode in ["prom", "compare"] {
-                    let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+                    let _ = std::fs::remove_dir_all(store_of(&dir));
                     let env = [
                         ("PROM_ENGINE", engine),
                         ("PROM_LOWER", mode),

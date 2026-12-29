@@ -832,7 +832,12 @@ fn locate_at(p: &Project, rel: &str, need: Need, follow_last: bool) -> Result<Pl
         (false, Some(parent), Some(name)) => followed(parent).join(name),
         _ => followed(&full),
     };
-    let real_root = root.canonicalize().ok();
+    // The project's folder with its links followed: only a read may be
+    // in it without a grant.
+    let real_root = match need {
+        Need::Read => root.canonicalize().ok(),
+        Need::Write => None,
+    };
     if !allowed(&real, real_root.as_deref()) {
         return Err(Problem::new(
             "refused",

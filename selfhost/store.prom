@@ -1,0 +1,332 @@
+# The store: what prom keeps by content, one for each user, shared by
+# every project, checkout and worktree (spec/system.md §15). prom calls
+# these flows from Rust (src/cache/store.rs): `write_all` while a command
+# runs, each time it made entries, `settle` at its end, `usage` for `prom
+# cache size --store` and `clear` for `prom cache clear --store`.
+#
+# The store's folder is `<user cache folder>/prom/store` (`PROM_CACHE_DIR`
+# + "/store" when that is set). In it:
+#
+#     <build>/<kind>/<hh>/<62 hex digits>   an entry
+#     .sweep                                the sweep's lock
+#     .swept                                when the last sweep ran, and the bytes counted since
+#
+# `<build>` names the build of prom that wrote the entry (its version and
+# a hash of its sources, as `.prom-cache/` named it): no other build reads
+# it, and a build not used for a week is removed whole. An entry's name is
+# the BLAKE3 digest of its kind, its key and the text it was made from,
+# each after its length, so the same input has the same name in every
+# project. Its bytes are:
+#
+#     "prom-cache 21\n", the key and the text, each after its length (a
+#     LEB128 count of bytes, then UTF-8), the checksum of the payload (8
+#     bytes, little endian: src/cache/bytes.rs `sum`), then the payload
+#
+# prom makes and reads these bytes in Rust, on the way of every command
+# (src/cache/mod.rs `entry_bytes`, `read_entry`): a read checks the line,
+# the key, the text and the checksum, and anything else (a cut, damaged
+# or foreign file) is not used: the entry is made again and written over
+# it here.
+#
+# Each entry is written to a file of its own and renamed into place
+# (`write ... to file`), so a reader sees a whole entry or none, and two
+# processes that make the same entry write the same bytes. Reading takes
+# no lock; only the sweep does, and never waits for it.
+
+# An entry to write: what Rust made in a command, in the format above.
+store_entry has:
+    kind: text     "selfhost, selfhost-typed, selfhost-project, prom-asts, typed, native, or ast"
+    key: text      "what decides the payload besides the text: the build of prom and how it was made"
+    source: text   "the text the entry was made from"
+    entry: bytes   "the whole file: the line, the key, the text, the checksum and the payload"
+
+# What `write_all` did.
+kept has:
+    entries: integer  "entries written"
+    written: integer  "their bytes"
+
+# What a sweep did.
+swept has:
+    ran: yes/no       "no when none was due, or another process was sweeping"
+    removed: integer  "files removed"
+    freed: integer    "their bytes"
+    left: integer     "the bytes of the entries left"
+
+# A file a sweep found under a build's folder.
+found_file has:
+    path: text
+    size: integer
+    modified: integer  "milliseconds since 1970: when it was last written, or read (src/cache/mod.rs touches an entry read once it is 10 minutes old)"
+    writing: yes/no    "a file being written (`.<name>.<pid>-<n>.prom-tmp`), not an entry"
+
+# The files and bytes of one kind of one build, for `prom cache size --store`.
+store_usage has:
+    build: text
+    kind: text
+    files: integer
+    bytes: integer
+
+# When the last sweep ran, and the bytes it left with those written since.
+sweep_state has:
+    at: integer
+    total: integer
+
+
+# ----- writing -----
+
+# Writes `entries`. Rust calls it on a thread of its own while the
+# command runs, each time entries were made (src/cache/store.rs), so the
+# writing overlaps the command's work.
+flow write_all store as text and build as text and entries as list of store_entry, gives kept:
+    set n to 0
+    set written to 0
+    for each e in entries:
+        set w to run write_entry with store: store, build: build, e: e
+        if w is more than 0:
+            set n to n + 1
+            set written to written + w
+    finish with { entries: n, written: written }
+
+# At the end of a command that wrote `written` bytes of entries: sweeps
+# when a sweep is due, that is when the last one is more than an hour
+# old, when there is no record of one, or when the bytes it left and
+# those written since are over `limit` (-1: no limit); otherwise adds
+# `written` to the record.
+flow settle store as text and build as text and written as integer and limit as integer, gives swept:
+    set now to time now
+    set state to run state_of with store: store
+    set total to written
+    set due to yes
+    if state is not missing:
+        set last to state otherwise { at: 0, total: 0 }
+        set total to total of last + written
+        set over to limit is at least 0 and total is more than limit
+        set due to over or now - at of last is at least 3600000  # an hour
+    if due:
+        set s to run sweep with store: store, build: build, limit: limit, now: now
+        finish with s
+    # Added to the record as a line of its own: cheaper than writing it
+    # again, and processes adding at once each add theirs.
+    set noted to try append written as text + "\n" to file store + "/.swept"
+    finish with { ran: no, removed: 0, freed: 0, left: total }
+
+# Writes one entry: its folder made, its bytes written to a file of their
+# own and renamed into place. The bytes written, or 0 when it could not be
+# (a folder that cannot be written, a full disk): an entry not kept is
+# made again by the next command that needs it.
+flow write_entry store as text and build as text and e as store_entry, gives integer:
+    set name to run name_of with kind: kind of e, key: key of e, source: source of e
+    set dir to store + "/" + build + "/" + kind of e + "/" + characters 1 to 2 of name
+    set file to dir + "/" + characters 3 to 64 of name
+    # Its folder is there but for the first entries of a build: made only
+    # when the write finds none.
+    set w to try write entry of e to file file, private
+    if w is failed:
+        set made to try make folder dir, private
+        if made is failed:
+            finish with 0
+        set again to try write entry of e to file file, private
+        if again is failed:
+            finish with 0
+    finish with count of entry of e
+
+# The name of an entry: the BLAKE3 digest of its kind, key and text, each
+# after its length, as 64 hex digits (src/cache/store.rs `name` makes the
+# same).
+flow name_of kind as text and key as text and source as text, gives text:
+    set b to run framed with t: kind
+    add run framed with t: key to b
+    add run framed with t: source to b
+    set d to digest of b
+    finish with d as hex
+
+# A text as an entry holds it: its count of bytes as LEB128, then its UTF-8.
+flow framed t as text, gives bytes:
+    set b to t as bytes
+    set out to run leb128 with n: count of b
+    add b to out
+    finish with out
+
+# `n` (0 or more) as LEB128: seven bits a byte, the lowest first, the top
+# bit set on every byte but the last.
+flow leb128 n as integer, gives bytes:
+    set out to empty bytes
+    set rest to n
+    repeat while rest is at least 128:
+        add byte rest bit and 127 bit or 128 to out
+        set rest to rest shifted right by 7
+    add byte rest to out
+    finish with out
+
+
+# ----- the sweep -----
+
+# Sweeps the store unless another process is sweeping it: removes the
+# files left half written by a process that stopped (older than an hour),
+# the entries of builds of prom not used for a week, then, over `limit`,
+# the entries used least recently until the store is at four fifths of
+# it. Removing an entry another process is reading is safe: it read the
+# whole file, or it finds none (a miss).
+flow sweep store as text and build as text and limit as integer and now as integer, gives swept:
+    set out to { ran: no, removed: 0, freed: 0, left: 0 }
+    set ready to try make folder store, private
+    if ready is failed:
+        finish with out
+    hold lock on file store + "/.sweep", if free:
+        set out to run sweep_held with store: store, build: build, limit: limit, now: now
+    finish with out
+
+# The sweep, its lock held.
+flow sweep_held store as text and build as text and limit as integer and now as integer, gives swept:
+    set removed to 0
+    set freed to 0
+    set entries to an empty list
+    set builds to run listed with dir: store
+    for each b in builds:
+        if kind of b is folder:
+            set dir to store + "/" + name of b
+            set files to run files_of with dir: dir
+            # Its last use: its newest file's, or for a build with none,
+            # its folder's.
+            set last to 0
+            for each f in files:
+                if modified of f is more than last:
+                    set last to modified of f
+            if count of files is 0:
+                set last to modified of b
+            set gone to no
+            if name of b is not build and now - last is more than 604800000:  # a week
+                set r to try delete all of folder dir
+                if r is not failed:
+                    set gone to yes
+                    for each f in files:
+                        set removed to removed + 1
+                        set freed to freed + size of f
+            if not gone:
+                set entries to entries + files
+    set live to an empty list
+    for each f in entries:
+        if writing of f and now - modified of f is more than 3600000:  # an hour
+            set r to try delete file path of f
+            if r is not failed:
+                set removed to removed + 1
+                set freed to freed + size of f
+        else:
+            add f to live
+    set total to 0
+    for each f in live:
+        set total to total + size of f
+    if limit is at least 0 and total is more than limit:
+        set low to limit div 5 * 4
+        set by_use to live sorted by modified
+        for each f in by_use:
+            if total is more than low and not writing of f:
+                set r to try delete file path of f
+                if r is not failed:
+                    set removed to removed + 1
+                    set freed to freed + size of f
+                    set total to total - size of f
+                    # Its folder, when it is left empty: one that is not
+                    # stays (deleting it fails).
+                    set emptied to try delete folder folder part of path of f
+    set kept_at to run write_state with store: store, at: now, total: total
+    finish with { ran: yes, removed: removed, freed: freed, left: total }
+
+# The files under the folder of a build: `<kind>/<hh>/<file>`.
+flow files_of dir as text, gives list of found_file:
+    set found to an empty list
+    set kinds to run listed with dir: dir
+    for each k in kinds:
+        if kind of k is folder:
+            set kd to dir + "/" + name of k
+            set halves to run listed with dir: kd
+            for each h in halves:
+                if kind of h is folder:
+                    set hd to kd + "/" + name of h
+                    set files_here to run listed with dir: hd
+                    for each f in files_here:
+                        if kind of f is file:
+                            add { path: hd + "/" + name of f, size: size of f, modified: modified of f, writing: name of f starts with "." } to found
+    finish with found
+
+# What a folder holds, or nothing when it cannot be listed (another
+# process removed it meanwhile).
+flow listed dir as text, gives list of folder entry:
+    set r to try entries of folder dir
+    when r is failed:
+        finish with an empty list
+    otherwise:
+        finish with value of r
+
+# When the last sweep ran and the bytes counted since, if it is known:
+# `.swept` holds a line with the time of the last sweep and the bytes it
+# left, then a line with the bytes each command wrote since.
+flow state_of store as text, gives sweep_state, optional:
+    set r to try read text of file store + "/.swept"
+    when r is failed:
+        finish
+    otherwise:
+        set lines to value of r trimmed split by "\n"
+        set parts to item 1 of lines split by " "
+        if count of parts is not 2:
+            finish
+        set at to item 1 of parts as integer
+        set total to item 2 of parts as integer
+        if at is missing or total is missing:
+            finish
+        set sum to total otherwise 0
+        for each line in items 2 to (count of lines) of lines:
+            set n to line as integer
+            if n is missing:
+                finish
+            set sum to sum + (n otherwise 0)
+        finish with { at: at otherwise 0, total: sum }
+
+# Notes when the last sweep ran and the bytes counted since. Whether it
+# could.
+flow write_state store as text and at as integer and total as integer, gives yes/no:
+    set r to try write at as text + " " + total as text + "\n" to file store + "/.swept", private
+    finish with r is not failed
+
+
+# ----- prom cache size --store, prom cache clear --store -----
+
+# The files and bytes of each kind of each build in the store, by build
+# then kind.
+flow usage store as text, gives list of store_usage:
+    set out to an empty list
+    set builds to run listed with dir: store
+    for each b in builds:
+        if kind of b is folder:
+            set dir to store + "/" + name of b
+            set kinds to run listed with dir: dir
+            for each k in kinds:
+                if kind of k is folder:
+                    set files to 0
+                    set bytes_ to 0
+                    set kd to dir + "/" + name of k
+                    set halves to run listed with dir: kd
+                    for each h in halves:
+                        if kind of h is folder:
+                            set files_here to run listed with dir: kd + "/" + name of h
+                            for each f in files_here:
+                                if kind of f is file:
+                                    set files to files + 1
+                                    set bytes_ to bytes_ + size of f
+                    add { build: name of b, kind: name of k, files: files, bytes: bytes_ } to out
+    finish with out
+
+# Deletes the store. The bytes it held, or the problem that stopped it.
+flow clear store as text, gives outcome of integer:
+    set there to folder store exists
+    if not there:
+        finish with outcome.done { value: 0 }
+    set held to 0
+    set rows to run usage with store: store
+    for each u in rows:
+        set held to held + bytes of u
+    set r to try delete all of folder store
+    when r is failed:
+        finish with outcome.failed { problem: problem of r }
+    otherwise:
+        finish with outcome.done { value: held }

@@ -1589,8 +1589,9 @@ Why `target/` grows, and what prom does instead:
   sets it again when it is more than 10 minutes old (`touch file`, §8.3),
   as today.
 - **Size limit:** 1 GB per user by default; `PROM_STORE_LIMIT` sets another
-  (bytes, `KB`, `MB`, `GB`, or `none`). Projects keep `PROM_CACHE_LIMIT`
-  for what stays in `.prom-cache/`.
+  (bytes, `KB`, `MB`, `GB`, or `none`). *As built (C1):* `PROM_CACHE_LIMIT`
+  is dropped: what stays in `.prom-cache/` is the answers, which no limit
+  covers.
 - **Sweep**, after a command that wrote to the store, when the last sweep
   was more than an hour ago or the store is over its limit: remove files
   half written by a process that stopped (older than an hour), entries of
@@ -1620,6 +1621,83 @@ with sizes and times, `touch`, `delete`, `make folder ..., private`, `hold
 lock ..., if free` (§8.4), `user cache folder` and `time now` (§9),
 `random bytes` for names of files being written. Each is in a step of §17
 before C1.
+
+### 15.7. As built (C1, PROM-175)
+
+The store is `selfhost/store.prom`, a program in prom run by the Rust host
+(typed.md §6.86). Rust still reads entries (in the command's hot path,
+where a call into prom per entry would cost more than the read); prom
+writes them, sweeps, measures and clears. Where the build differs from
+§15.2 to §15.4, simplest safe choice first:
+
+- **A folder per build of prom.** Entries live in
+  `store/<build>/<kind>/<hh>/<62 hex digits>` (`<build>` is
+  `v<version>-<source hash>`), not `store/<kind>/...`. The build is part of
+  every key anyway (rule 1), so nothing is shared across builds; with a
+  folder each, aging a build out is one `delete folder`, and `prom cache
+  size --store` shows each build's size without reading an entry. The
+  sweep's lock is `store/.sweep` and its last time and total `store/.swept`
+  (two files: a lock is held on a file the sweep does not rewrite).
+- **The name** is BLAKE3 of the kind, the key and the text, each after its
+  length, as hex. The entry's format is `.prom-cache/`'s (`prom-cache 21`,
+  key, text, checksum, payload), so a name collision, a damaged file or a
+  foreign one is a miss, never a wrong result.
+- **Written while the command runs, swept at its end.** An entry a
+  command makes is kept in memory (and read from there by the same
+  command) and handed to `write_all` in `store.prom` on a thread of its
+  own, up to four at once, while the command goes on, so the writes
+  overlap its work as `.prom-cache/`'s did. When the command ends (`prom
+  serve`: after each run) it waits for them and runs `settle`, which
+  sweeps if due. A command that is stopped may leave some entries
+  unwritten, which is safe.
+- **The record of sweeps** is `.swept`: a line with the time of the last
+  sweep and the bytes it left, then a line appended by each command that
+  wrote since, with its bytes (an append costs less than writing the file
+  again, and processes appending at once each add theirs).
+- **Entries' bytes are made in Rust.** Rust reads them on every command,
+  so it also makes them (`entry_bytes`), once, when the entry is made;
+  `store.prom` names the entry, places it and writes those bytes.
+- **Heads instead of whole projects.** `selfhost-project`, the typed
+  modules of a project in one entry (typed.md §6.53), was a copy of every
+  module's entry for each target checked (PROM-167: 46.7 MB for
+  `selfhost/`'s two targets, 76 MB across the fixtures). It is now a
+  *head*: for the target, the names of the modules' `selfhost-typed`
+  entries, a few hundred bytes. Reading it reads those entries; one
+  missing is a miss.
+- **Keys without paths.** The key of a project's typed program (`typed`)
+  holds each file's path relative to the project's root, digested, not
+  the absolute paths, so two worktrees share it. The machine code of a
+  whole program (its *pack*, typed.md §6.12) is still found by the
+  project's folder (its text names it): it is the only kind a second
+  worktree writes again (§15.5: about 0.7 MB for all of this repository's
+  examples and fixtures). The code of each flow, keyed by its IR, is
+  shared.
+- **Permissions.** `store.prom`'s project grants `write` to a placeholder
+  folder in `selfhost/prom.toml`; the host replaces it with the store's
+  real folder when it runs the program, so the store program can write
+  there and nowhere else.
+- **Its folder** is `store/` in the user's cache folder (`PROM_CACHE_DIR`
+  when set; empty keeps no store), next to what the user's cache held
+  before.
+- **Clearing one project's entries** (`prom cache clear` computing the
+  project's keys, §15.3) is not built: `prom cache clear` deletes what is
+  in the project's folder, and a project's entries in the store age out.
+  `prom cache clear --store` deletes the whole store.
+- **The layout before the store** (`.prom-cache/<build>/`, and the kinds
+  directly under `.prom-cache/`) is removed from a project, and from the
+  user's cache folder, by the first command that writes to the store for
+  it. The Rust sweep (`src/cache/gc.rs`'s `sweep`, `PROM_CACHE_LIMIT`) is
+  deleted.
+
+Measured on this repository at C1 (macOS, Apple silicon, release builds,
+fresh store; `p175/footprint2.sh`):
+
+| What | Before (`.prom-cache/` per project) | After (the store) |
+|---|---|---|
+| Bootstrap: `prom check selfhost` and each of its six programs alone | 71.7 MB | **24.2 MB** |
+| Then every example and offline fixture checked, tested and run | 159.7 MB | 35.0 MB |
+| A second worktree doing all of the above | +155.0 MB | **+0.7 MB** |
+| cargo's `target/` for the same checkout (for comparison) | 7.8 GB | 7.8 GB |
 
 ---
 
@@ -1709,7 +1787,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
 | **S4** (built, PROM-168) | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
 | **S5** (built, PROM-171) | Files and folders (§8.1 to §8.4), and open files (§8.5) with §11.2's rules for streams, brought forward from S7; `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
-| **C1** | The user store (§15) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
+| **C1** (built, PROM-175) | The user store (§15, as built §15.7) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
 | **S6** | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
 | **S7** | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |

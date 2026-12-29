@@ -1,19 +1,27 @@
-//! The parse cache (`src/cache/`): what is kept in `.prom-cache/` and in
-//! memory never changes a result.
+//! The cache (`src/cache/`, `selfhost/store.prom`): what is kept in the
+//! store (spec/system.md §15) and in memory never changes a result.
 //!
 //! - an edit reads that file again and no other;
 //! - another version of prom (another key) reads every file again;
 //! - a corrupt, cut or unreadable entry is ignored and written again;
 //! - `prom check --json` (and `--selfhost`) prints the same bytes with no
 //!   cache, a cold one and a warm one, on every example and on `selfhost/`;
-//! - several `prom` processes filling the same cache at once leave it whole.
+//! - several `prom` processes filling the same store at once leave it whole;
+//! - a second copy of a project (a worktree) shares the first one's entries;
+//! - the store is bounded and swept: other builds, files left half written,
+//!   the entries used least recently over its limit.
+//!
+//! Each command run here has a store of its own (`PROM_CACHE_DIR`, the
+//! folder [`user`] of its project). The checks run in this process share
+//! the process's store (`target/prom-user-cache/store`, `.cargo/config.toml`)
+//! with the other tests and with earlier runs, so each uses a key of its
+//! own ([`unique`]) and finds its entries by it ([`entries_with`]).
 
 use prom::cache::{ParseCache, SelfhostCache};
 use prom::project::{self, Project};
 use prom::selfhost::{self, Session};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
 
 mod common;
 use common::TempDir;
@@ -67,8 +75,20 @@ fn load(dir: &Path, cache: &ParseCache) -> String {
     shape(&p, &diags)
 }
 
-/// Every entry file of the cache under `dir`.
-fn entries(dir: &Path) -> Vec<PathBuf> {
+/// The user's cache of prom for the commands run on the project in `dir`
+/// (`PROM_CACHE_DIR`): a hidden folder in it, which loading the project
+/// does not look into. The store is `store/` in it.
+fn user(dir: &Path) -> PathBuf {
+    dir.join(".user")
+}
+
+/// The store of the commands run on the project in `dir`.
+fn store(dir: &Path) -> PathBuf {
+    user(dir).join("store")
+}
+
+/// Every file under `dir`, every level down, sorted.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
@@ -81,23 +101,61 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
         }
     }
     let mut out = vec![];
-    walk(&dir.join(".prom-cache"), &mut out);
+    walk(dir, &mut out);
     out.sort();
     out
+}
+
+/// Every entry file of the store of the commands run on `dir` (not its
+/// lock, nor the note of its last sweep).
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    files_under(&store(dir))
+        .into_iter()
+        .filter(|e| {
+            e.file_name()
+                .is_some_and(|n| n != ".sweep" && n != ".swept")
+        })
+        .collect()
+}
+
+/// A key no other test, and no other run of this one, uses.
+fn unique(name: &str) -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("test {name} {} {t}", std::process::id())
+}
+
+/// Writes the entries this process made (what a command does when it
+/// ends), then lists the entries of the process's store whose key holds
+/// `key`.
+fn entries_with(key: &str) -> Vec<PathBuf> {
+    prom::cache::store::flush();
+    let Some(store) = prom::cache::store::dir() else {
+        return vec![];
+    };
+    files_under(store)
+        .into_iter()
+        .filter(|e| {
+            std::fs::read(e).is_ok_and(|b| b.windows(key.len()).any(|w| w == key.as_bytes()))
+        })
+        .collect()
 }
 
 #[test]
 fn an_edit_reads_again_only_the_file_edited() {
     let dir = support();
+    let key = unique("edit");
     let want = load(&dir, &ParseCache::off());
 
-    let cold = ParseCache::disk();
+    let cold = ParseCache::disk_with_key(&key);
     assert_eq!(load(&dir, &cold), want);
     assert_eq!(cold.stats(), (0, 3), "three modules, all read");
     // One entry for each file, and one for the trees of all of them.
-    assert_eq!(entries(&dir).len(), 4);
+    assert_eq!(entries_with(&key).len(), 4);
 
-    let warm = ParseCache::disk();
+    let warm = ParseCache::disk_with_key(&key);
     assert_eq!(load(&dir, &warm), want);
     assert_eq!(warm.stats(), (3, 0), "all three from the cache");
 
@@ -105,14 +163,14 @@ fn an_edit_reads_again_only_the_file_edited() {
     let text = std::fs::read_to_string(&billing).unwrap();
     std::fs::write(&billing, text.replace("flow ", "flow  ")).unwrap();
     let want = load(&dir, &ParseCache::off());
-    let edited = ParseCache::disk();
+    let edited = ParseCache::disk_with_key(&key);
     assert_eq!(load(&dir, &edited), want);
     assert_eq!(edited.stats(), (2, 1), "only billing.prom is read again");
-    assert_eq!(entries(&dir).len(), 6);
+    assert_eq!(entries_with(&key).len(), 6);
 
     // Back to the old text: its entry is still there.
     std::fs::write(&billing, &text).unwrap();
-    let back = ParseCache::disk();
+    let back = ParseCache::disk_with_key(&key);
     load(&dir, &back);
     assert_eq!(back.stats(), (3, 0));
 }
@@ -123,10 +181,11 @@ fn a_file_moved_to_another_place_keeps_its_entry() {
     // another id (here, a file added before it) reads it from the cache
     // with the right spans.
     let dir = support();
-    load(&dir, &ParseCache::disk());
+    let key = unique("moved");
+    load(&dir, &ParseCache::disk_with_key(&key));
     std::fs::write(dir.join("aaa.prom"), "flow first:\n  finish\n").unwrap();
     let want = load(&dir, &ParseCache::off());
-    let c = ParseCache::disk();
+    let c = ParseCache::disk_with_key(&key);
     assert_eq!(load(&dir, &c), want);
     assert_eq!(c.stats(), (3, 1));
 }
@@ -134,23 +193,22 @@ fn a_file_moved_to_another_place_keeps_its_entry() {
 #[test]
 fn another_version_reads_every_file_again() {
     let dir = support();
+    let key = unique("version");
     let want = load(&dir, &ParseCache::off());
-    let v1 = ParseCache::disk_with_key("prom 0.5.0 sources a");
+    let v1 = ParseCache::disk_with_key(&format!("{key} prom 0.5.0 sources a"));
     load(&dir, &v1);
     assert_eq!(v1.stats(), (0, 3));
-    let v2 = ParseCache::disk_with_key("prom 0.6.0 sources a");
+    let v2 = ParseCache::disk_with_key(&format!("{key} prom 0.6.0 sources a"));
     assert_eq!(load(&dir, &v2), want);
     assert_eq!(v2.stats(), (0, 3), "a new version reads every file");
-    let build = ParseCache::disk_with_key("prom 0.5.0 sources b");
+    let build = ParseCache::disk_with_key(&format!("{key} prom 0.5.0 sources b"));
     load(&dir, &build);
     assert_eq!(
         build.stats(),
         (0, 3),
         "so does a new build of the same version"
     );
-    // An entry whose key differs from the one wanted is never used, even
-    // under the wanted entry's name.
-    let v1_again = ParseCache::disk_with_key("prom 0.5.0 sources a");
+    let v1_again = ParseCache::disk_with_key(&format!("{key} prom 0.5.0 sources a"));
     load(&dir, &v1_again);
     assert_eq!(v1_again.stats(), (3, 0));
 }
@@ -185,26 +243,31 @@ fn corrupt(path: &Path, how: usize) {
 fn corrupt_entries_are_ignored_and_written_again() {
     for how in 0..6 {
         let dir = support();
+        let key = unique(&format!("corrupt {how}"));
         let want = load(&dir, &ParseCache::off());
-        load(&dir, &ParseCache::disk());
-        for e in entries(&dir) {
-            corrupt(&e, how);
+        load(&dir, &ParseCache::disk_with_key(&key));
+        let all = entries_with(&key);
+        assert_eq!(all.len(), 4, "corrupted with {how}");
+        for e in &all {
+            corrupt(e, how);
         }
-        let c = ParseCache::disk();
+        let c = ParseCache::disk_with_key(&key);
         assert_eq!(load(&dir, &c), want, "corrupted with {how}");
         assert_eq!(c.stats(), (0, 3), "corrupted with {how}");
+        // Written again by the store (`store.prom`), over the bad files:
+        // but for a folder in an entry's place, which nothing replaces.
+        prom::cache::store::flush();
+        let again = ParseCache::disk_with_key(&key);
+        assert_eq!(load(&dir, &again), want);
         if how != 4 {
-            let again = ParseCache::disk();
-            assert_eq!(load(&dir, &again), want);
             assert_eq!(again.stats(), (3, 0), "written again after {how}");
         }
+        for e in &all {
+            if e.is_dir() {
+                std::fs::remove_dir(e).unwrap();
+            }
+        }
     }
-    // A cache folder that is a file: nothing can be written, and nothing
-    // changes.
-    let dir = support();
-    std::fs::write(dir.join(".prom-cache"), "x").unwrap();
-    let want = load(&dir, &ParseCache::off());
-    assert_eq!(load(&dir, &ParseCache::disk()), want);
 }
 
 /// The language server's session keeps what the prom parser read of each
@@ -252,37 +315,37 @@ fn the_language_server_reads_again_only_the_file_edited() {
 fn the_prom_parser_is_run_only_on_files_not_seen_before() {
     let dir = support();
     let (p, earlier, _) = project::load_apart(&dir);
+    let (a, b) = (unique("parser a"), unique("parser b"));
     let check = |key: &str| {
         let mut s = Session::with_cache(SelfhostCache::with_key(&p.root, key));
         let doc = selfhost::on_large_stack(|| s.check(&p, &earlier, "support")).unwrap();
         (doc, s.cache().unwrap().stats())
     };
     let want = selfhost::on_large_stack(|| Session::new().check(&p, &earlier, "support")).unwrap();
-    assert_eq!(check("a"), (want.clone(), (0, 3)));
-    assert_eq!(check("a"), (want.clone(), (3, 0)));
-    assert_eq!(check("b"), (want.clone(), (0, 3)), "another key");
-    let selfhost_entries = || {
-        entries(&p.root)
-            .into_iter()
-            .filter(|e| e.to_string_lossy().contains("selfhost"))
-            .collect::<Vec<_>>()
-    };
-    for (how, e) in selfhost_entries().iter().enumerate() {
+    assert_eq!(check(&a), (want.clone(), (0, 3)));
+    assert_eq!(check(&a), (want.clone(), (3, 0)));
+    assert_eq!(check(&b), (want.clone(), (0, 3)), "another key");
+    for (how, e) in entries_with(&a).iter().enumerate() {
         corrupt(e, how);
     }
-    let (doc, (hits, misses)) = check("a");
+    let (doc, (hits, misses)) = check(&a);
     assert_eq!(doc, want);
     assert!(misses >= 3 && hits <= 3, "corrupt entries are read again");
 }
 
+/// `prom` in `dir`, with the store of its own of the project there
+/// ([`user`]).
+fn command(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_prom"));
+    c.current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("PROM_CACHE_DIR", user(dir));
+    c
+}
+
 /// Run `prom` in `dir`.
 fn prom(dir: &Path, args: &[&str]) -> (Vec<u8>, Option<i32>) {
-    let out = Command::new(env!("CARGO_BIN_EXE_prom"))
-        .args(args)
-        .current_dir(dir)
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+    let out = command(dir).args(args).output().unwrap();
     (out.stdout, out.status.code())
 }
 
@@ -371,7 +434,7 @@ fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
     }
 }
 
-/// A cut, changed or old entry of `.prom-cache/selfhost-typed/` is a miss
+/// A cut, changed or old entry of `selfhost-typed` in the store is a miss
 /// on every engine: the file is read again by the prom parser, the report
 /// is the same as without the cache, and the entry is written again. What
 /// is read from the cache is loaded typed and given to the run as it is (spec/typed.md §6.11); a bad entry never gets that far.
@@ -388,7 +451,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             "vm-made" => ("vm", "0"),
             e => (e, "1"),
         };
-        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+        let out = command(&dir)
             .args(args)
             .current_dir(&dir)
             .env("NO_COLOR", "1")
@@ -411,7 +474,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
         e
     };
     for engine in ["vm-made", "vm", "native"] {
-        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        let _ = std::fs::remove_dir_all(store(&dir));
         assert_eq!(run(engine, &args), want, "{engine}, cold");
         // The project's entry is written by the check after the one that
         // wrote each file's.
@@ -484,7 +547,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
 fn the_project_entry_read_ahead_is_used_only_for_its_texts() {
     let dir = support();
     let run = |engine: &str, args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+        let out = command(&dir)
             .args(args)
             .current_dir(&dir)
             .env("NO_COLOR", "1")
@@ -505,7 +568,7 @@ fn the_project_entry_read_ahead_is_used_only_for_its_texts() {
     };
     let original = std::fs::read_to_string(dir.join("bugs.prom")).unwrap();
     for engine in ["vm", "native"] {
-        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        let _ = std::fs::remove_dir_all(store(&dir));
         std::fs::write(dir.join("bugs.prom"), &original).unwrap();
         let whole = ["check", "--selfhost", "--json", "."];
         let one = ["check", "--selfhost", "--json", "billing.prom"];
@@ -574,11 +637,11 @@ fn a_check_with_every_value_dyn_keeps_each_file_under_its_own_text() {
             .any(|w| w == text)
     };
     for engine in ["vm", "native"] {
-        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        let _ = std::fs::remove_dir_all(store(&dir));
         let typed = [("PROM_ENGINE", engine)];
         assert_eq!(run(&typed), want, "{engine}, cold");
         assert_eq!(run(&typed), want, "{engine}, warm");
-        let build = prom::cache::gc::build_folder(&dir);
+        let build = store(&dir).join(prom::cache::gc::build_name());
         let _ = std::fs::remove_dir_all(build.join("selfhost-project"));
         let kinds = ["selfhost-typed", "selfhost"].map(|k| build.join(k));
         let removed: Vec<PathBuf> = entries(&dir)
@@ -603,46 +666,110 @@ fn a_check_with_every_value_dyn_keeps_each_file_under_its_own_text() {
     }
 }
 
+/// Eight `prom` at once on one store, three rounds from an empty one: each
+/// prints what a check without the cache prints, no file is left half
+/// written, every entry is whole (the next check writes none again), and
+/// only one of them swept (the others found the lock held, or the sweep
+/// not due).
 #[test]
-fn processes_filling_one_cache_at_once_leave_it_whole() {
+fn processes_filling_one_store_at_once_leave_it_whole() {
     let dir = scratch("concurrent");
     copy_dir(&root().join("selfhost"), &dir.join("selfhost"));
     copy_dir(&root().join("examples/support"), &dir.join("support"));
     for target in ["support", "selfhost"] {
         let want = prom(&dir, &["check", "--json", "--no-cache", target]);
         for _round in 0..3 {
-            let _ = std::fs::remove_dir_all(dir.join(target).join(".prom-cache"));
+            let _ = std::fs::remove_dir_all(store(&dir));
             let children: Vec<_> = (0..8)
                 .map(|_| {
-                    Command::new(env!("CARGO_BIN_EXE_prom"))
+                    command(&dir)
                         .args(["check", "--json", target])
-                        .current_dir(&dir)
-                        .env("NO_COLOR", "1")
-                        .output()
+                        .env("PROM_STORE_STATS", "1")
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
                         .unwrap()
                 })
                 .collect();
+            let mut swept = 0;
             for c in children {
-                assert_eq!((c.stdout, c.status.code()), want, "{target}");
+                let out = c.wait_with_output().unwrap();
+                assert_eq!((out.stdout, out.status.code()), want, "{target}");
+                if String::from_utf8_lossy(&out.stderr).contains("swept") {
+                    swept += 1;
+                }
             }
-            let all = entries(&dir.join(target));
+            assert!(swept >= 1, "{target}: the first sweep of a new store");
+            let all = entries(&dir);
             assert!(
                 all.iter()
-                    .all(|e| !e.file_name().unwrap().to_string_lossy().starts_with(".tmp")),
-                "no file half written is left"
+                    .all(|e| !e.file_name().unwrap().to_string_lossy().starts_with('.')),
+                "no file half written is left: {all:?}"
             );
             // Every entry is whole: a run that finds them all writes none
-            // of them again.
-            let kept = written(&dir.join(target));
+            // of them again (after the one that writes the project's head,
+            // which is written once every module's entry was read).
+            assert_eq!(prom(&dir, &["check", "--json", target]), want, "{target}");
+            let kept = written(&dir);
             assert!(!kept.is_empty(), "{target}");
             assert_eq!(prom(&dir, &["check", "--json", target]), want, "{target}");
-            assert_eq!(
-                written(&dir.join(target)),
-                kept,
-                "{target}: every entry is whole"
-            );
+            assert_eq!(written(&dir), kept, "{target}: every entry is whole");
         }
     }
+}
+
+/// A second copy of a project in another folder (a second worktree of a
+/// repository) finds the first one's entries in the store: its first check
+/// and its first run read every module and the program from there, print
+/// the same, and add only the few bytes that are its own (the head of each
+/// target, and the program's machine code, which is the project's).
+#[test]
+fn a_second_copy_of_a_project_shares_the_first_ones_entries() {
+    let dir = scratch("worktrees");
+    copy_dir(&root().join("examples/support"), &dir.join("one"));
+    copy_dir(&root().join("examples/support"), &dir.join("two"));
+    let size = || -> u64 {
+        entries(&dir)
+            .iter()
+            .map(|e| std::fs::metadata(e).unwrap().len())
+            .sum()
+    };
+    let check = ["check", "--json", "--selfhost"];
+    let test = ["test", "--offline"];
+    let want_check = prom(&dir.join("one"), &["check", "--json", "--no-cache"]);
+    let run = |at: &str, args: &[&str]| {
+        let out = command(&dir)
+            .current_dir(dir.join(at))
+            .args(args)
+            .env("PROM_TYPED_STATS", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        ((out.stdout, out.status.code()), err)
+    };
+    let (got, _) = run("one", &check);
+    assert_eq!(got, want_check);
+    let (one_test, _) = run("one", &test);
+    run("one", &check);
+    let before = size();
+    let typed = |what: &str| {
+        entries(&dir)
+            .into_iter()
+            .filter(|e| e.components().any(|c| c.as_os_str() == what))
+            .count()
+    };
+    let (modules, programs) = (typed("selfhost-typed"), typed("typed"));
+    let (got, _) = run("two", &check);
+    assert_eq!(got.0, want_check.0, "the same report");
+    let (two_test, _) = run("two", &test);
+    assert_eq!(two_test, one_test, "the same tests");
+    assert_eq!(typed("selfhost-typed"), modules, "no module read again");
+    assert_eq!(typed("typed"), programs, "no program made again");
+    let grown = size() - before;
+    assert!(
+        grown < 64 << 10,
+        "the second copy adds {grown} bytes to {before}"
+    );
 }
 
 /// The selfhost programs' typed program and machine code, linked into prom
@@ -683,7 +810,7 @@ fn the_selfhost_programs_linked_into_prom_need_no_cache() {
         if engine == "native" && cfg!(feature = "native") {
             assert!(stats.contains("linked into prom) in"), "{engine}: {stats}");
         }
-        assert!(entries(&user).is_empty(), "{engine}: nothing kept");
+        assert!(files_under(&user).is_empty(), "{engine}: nothing kept");
         let (got, stats) = run(engine, false);
         assert_eq!(got, want, "{engine}, made when it runs");
         assert!(!stats.contains("linked into prom"), "{engine}: {stats}");
@@ -719,7 +846,7 @@ fn bad_native_code_packs_are_misses() {
         ((out.stdout, out.status.code()), whole)
     };
     let pack = || {
-        let e: Vec<PathBuf> = entries(&user)
+        let e: Vec<PathBuf> = files_under(&user)
             .into_iter()
             .filter(|e| {
                 std::fs::read(e)
@@ -810,7 +937,7 @@ fn the_first_selfhost_check_keeps_the_whole_code() {
     };
     let _ = std::fs::remove_dir_all(&user);
     let (first, _) = run();
-    let packs = entries(&user)
+    let packs = files_under(&user)
         .into_iter()
         .filter(|e| {
             std::fs::read(e).is_ok_and(|b| b.windows(23).any(|w| w == b"the code of the program"))
@@ -826,15 +953,14 @@ fn the_first_selfhost_check_keeps_the_whole_code() {
     let _ = std::fs::remove_dir_all(&user);
 }
 
-// Keeping the cache clean and small (`src/cache/gc.rs`).
+// Keeping the store clean and small (`selfhost/store.prom`).
 
-/// Each entry file of the cache under `dir`, with when it was written and
+/// Each entry file of the store of `dir`, with when it was written and
 /// its size: an entry written again (a new file renamed into place) is
 /// seen.
 fn written(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
     entries(dir)
         .into_iter()
-        .filter(|e| e.file_name().is_some_and(|n| n != "sweep"))
         .map(|e| {
             let m = std::fs::metadata(&e).unwrap();
             (e, m.modified().unwrap(), m.len())
@@ -845,7 +971,7 @@ fn written(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
 /// The entries of this build of prom of what the front end written in prom
 /// read of each file of the project in `dir` (`selfhost-typed`).
 fn front_entries(dir: &Path) -> Vec<PathBuf> {
-    let build = prom::cache::gc::build_folder(dir);
+    let build = store(dir).join(prom::cache::gc::build_name());
     entries(dir)
         .into_iter()
         .filter(|e| e.starts_with(&build))
@@ -861,7 +987,7 @@ fn front_entries(dir: &Path) -> Vec<PathBuf> {
 
 /// Run `prom` in `dir` with more variables: its output, stderr and status.
 fn prom_with(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> (String, String, Option<i32>) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_prom"));
+    let mut c = command(dir);
     c.args(args).current_dir(dir).env("NO_COLOR", "1");
     for (k, v) in vars {
         c.env(k, v);
@@ -889,34 +1015,46 @@ fn set_used(path: &Path, ago: std::time::Duration) {
 const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
 const NOW: std::time::Duration = std::time::Duration::ZERO;
 
-// The sweeps below are seen in the entries of what the prom parser read of
-// each file (`selfhost-typed`, three for `support`) and of the project
-// (`selfhost-project`, written by the second run), which they count.
+/// The folder of this build's entries in the store of `dir`.
+fn build(dir: &Path) -> PathBuf {
+    store(dir).join(prom::cache::gc::build_name())
+}
 
-/// Another build's folder is removed by the first sweep once it has not
-/// been used for an hour, at once (a folder of entries of that build);
-/// one used recently is kept (two builds used side by side). The layout
-/// before the folders of builds is removed, `answers/` is never touched,
-/// and the result is the same.
+/// Another build's folder is removed by a sweep once none of its entries
+/// was used for a week; one used recently is kept (two builds used side by
+/// side). Files left half written by a process that stopped go after an
+/// hour. The project's `.prom-cache/` loses the layout before the store
+/// (`.prom-cache/<build>/`, `.prom-cache/ast/`), never its answers, and
+/// the result is the same.
 #[test]
-fn a_sweep_removes_other_builds_and_the_layout_before() {
+fn a_sweep_removes_other_builds_and_files_left_half_written() {
     let dir = support();
-    let cache = dir.join(".prom-cache");
     let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
-    let old = cache.join("v0.1.0-0123456789abcdef");
-    let recent = cache.join("v0.2.0-0123456789abcdef");
+    let old = store(&dir).join("v0.1.0-0123456789abcdef");
+    let recent = store(&dir).join("v0.2.0-0123456789abcdef");
     for i in 0..20 {
-        fake_entry(&old.join(format!("ast/{i:02}/e")), 1000, 30 * 24 * HOUR);
-        fake_entry(&recent.join(format!("ast/{i:02}/e")), 1000, HOUR / 6);
+        fake_entry(&old.join(format!("ast/{i:02}/e")), 1000, 8 * 24 * HOUR);
+        fake_entry(&recent.join(format!("ast/{i:02}/e")), 1000, 6 * 24 * HOUR);
     }
+    let half = build(&dir).join("selfhost/ab/.cd.123-0.prom-tmp");
+    let fresh = build(&dir).join("selfhost/ab/.cd.124-0.prom-tmp");
+    fake_entry(&half, 1000, 2 * HOUR);
+    fake_entry(&fresh, 1000, HOUR / 6);
+    let cache = dir.join(".prom-cache");
+    fake_entry(
+        &cache.join("v0.16.0-0123456789abcdef/typed/00/e"),
+        1000,
+        NOW,
+    );
     fake_entry(&cache.join("ast/00/e"), 1000, NOW);
-    fake_entry(&cache.join("selfhost-typed/00/e"), 1000, NOW);
     fake_entry(&cache.join("answers/a.json"), 10, 30 * 24 * HOUR);
 
     assert_eq!(prom(&dir, &["check", "--json", "."]), want, "cold");
-    assert!(!old.exists(), "a build unused for a month is removed");
-    assert!(recent.exists(), "a build used ten minutes ago is kept");
-    assert!(!cache.join("ast").exists() && !cache.join("selfhost-typed").exists());
+    assert!(!old.exists(), "a build unused for a week is removed");
+    assert!(recent.exists(), "a build used six days ago is kept");
+    assert!(!half.exists(), "a file left half written two hours ago");
+    assert!(fresh.exists(), "a file being written ten minutes ago");
+    assert!(!cache.join("v0.16.0-0123456789abcdef").exists() && !cache.join("ast").exists());
     assert!(
         cache.join("answers/a.json").exists(),
         "answers are the user's"
@@ -929,67 +1067,54 @@ fn a_sweep_removes_other_builds_and_the_layout_before() {
     );
 }
 
-/// A run that only reads the cache never sweeps it: nothing is removed
+/// A run that only reads the store never sweeps it: nothing is removed
 /// and the note of the last sweep is not written again. A read sets an
 /// entry's time of last use when it is old.
 #[test]
 fn a_warm_run_does_not_sweep() {
     let dir = support();
-    let cache = dir.join(".prom-cache");
+    let note = store(&dir).join(".swept");
     prom(&dir, &["check", "--json", "."]);
-    assert!(
-        cache.join("sweep").exists(),
-        "the first run that writes sweeps"
-    );
-    // The second writes the entry of the whole project.
+    assert!(note.exists(), "the first run that writes sweeps");
+    // The second writes the head of the project.
     prom(&dir, &["check", "--json", "."]);
-    std::fs::write(cache.join("sweep"), "1 0\n").unwrap();
-    let old = cache.join("v0.1.0-0123456789abcdef/ast/00/e");
+    std::fs::write(&note, "1 0\n").unwrap();
+    let old = store(&dir).join("v0.1.0-0123456789abcdef/ast/00/e");
     fake_entry(&old, 1000, 30 * 24 * HOUR);
-    let build = prom::cache::gc::build_folder(&dir);
-    let mine: Vec<PathBuf> = entries(&dir)
-        .into_iter()
-        .filter(|e| e.starts_with(&build))
-        .collect();
+    let mine = files_under(&build(&dir));
     assert_eq!(mine.len(), 4, "{mine:?}");
     for e in &mine {
         set_used(e, 24 * HOUR);
     }
     prom(&dir, &["check", "--json", "."]);
     assert!(old.exists(), "no sweep in a warm run");
-    assert_eq!(std::fs::read(cache.join("sweep")).unwrap(), b"1 0\n");
-    // The warm run reads the entry of the whole project, not each file's
-    // own (spec/typed.md §6.53).
-    let read: Vec<&PathBuf> = mine
-        .iter()
-        .filter(|e| e.components().any(|c| c.as_os_str() == "selfhost-project"))
-        .collect();
-    assert_eq!(read.len(), 1);
-    for e in read {
+    assert_eq!(std::fs::read(&note).unwrap(), b"1 0\n");
+    // The warm run reads the project's head, and each module's entry it
+    // names (spec/typed.md §6.86).
+    for e in &mine {
         let used = std::fs::metadata(e).unwrap().modified().unwrap();
         assert!(
             used.elapsed().unwrap() < HOUR,
-            "a read marks an old entry used"
+            "a read marks an old entry used: {e:?}"
         );
     }
 }
 
-/// Over the size limit (`PROM_CACHE_LIMIT`), a run that writes removes the
+/// Over the size limit (`PROM_STORE_LIMIT`), a run that writes removes the
 /// entries used least recently, down to four fifths of the limit; the
 /// result is the same, and the entries it just wrote are kept.
 #[test]
 fn over_the_limit_the_least_recently_used_entries_are_removed() {
     let dir = support();
     let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
-    let build = prom::cache::gc::build_folder(&dir);
     let fakes: Vec<PathBuf> = (0..30)
-        .map(|i| build.join(format!("selfhost/{i:02}/e")))
+        .map(|i| build(&dir).join(format!("selfhost/{i:02}/e")))
         .collect();
     for (i, f) in fakes.iter().enumerate() {
         // The first ones are the least recently used.
         fake_entry(f, 10_000, HOUR * (40 - i as u32));
     }
-    let limit = [("PROM_CACHE_LIMIT", "200KB")];
+    let limit = [("PROM_STORE_LIMIT", "200KB")];
     let (out, _, code) = prom_with(&dir, &["check", "--json", "."], &limit);
     assert_eq!((out.into_bytes(), code), want);
     let left: Vec<bool> = fakes.iter().map(|f| f.exists()).collect();
@@ -1001,27 +1126,31 @@ fn over_the_limit_the_least_recently_used_entries_are_removed() {
     );
     let size: u64 = entries(&dir)
         .iter()
-        .filter(|e| e.starts_with(&build))
         .map(|e| std::fs::metadata(e).unwrap().len())
         .sum();
     assert!(size <= 200 * 1024 * 4 / 5, "{size} bytes left");
     assert_eq!(front_entries(&dir).len(), 3, "what the run wrote is kept");
     // Under the limit and swept less than an hour ago: no sweep.
-    fake_entry(&build.join("selfhost/zz/e"), 10_000, 400 * HOUR);
+    let older = build(&dir).join("selfhost/zz/e");
+    fake_entry(&older, 10_000, 400 * HOUR);
     std::fs::write(dir.join("new.prom"), "flow new:\n  finish\n").unwrap();
     prom_with(&dir, &["check", "--json", "."], &limit);
-    assert!(build.join("selfhost/zz/e").exists());
+    assert!(older.exists());
     // A note of the last sweep that cannot be read: a sweep is due.
-    std::fs::write(dir.join(".prom-cache/sweep"), "not a note").unwrap();
+    let note = store(&dir).join(".swept");
+    std::fs::write(&note, "not a note").unwrap();
     std::fs::write(dir.join("new.prom"), "flow new2:\n  finish\n").unwrap();
     prom_with(&dir, &["check", "--json", "."], &[]);
-    assert!(build.join("selfhost/zz/e").exists(), "under the limit");
-    let note = std::fs::read_to_string(dir.join(".prom-cache/sweep")).unwrap();
-    assert_eq!(note.split_whitespace().count(), 3, "{note}");
+    assert!(older.exists(), "under the limit");
+    let note = std::fs::read_to_string(&note).unwrap();
+    assert_eq!(note.split_whitespace().count(), 2, "{note}");
 }
 
-/// `prom cache size` shows what is kept by kind; `prom cache clear` removes
-/// everything but the answers, `--all` those too.
+/// `prom cache size` shows the project's `.prom-cache/` (its answers) and
+/// the store in a line; `--store` shows the store by kind and by build,
+/// and its limit, also as JSON. `prom cache clear` removes everything of
+/// the project's but the answers, `--all` those too; `--store` deletes the
+/// store.
 #[test]
 fn cache_size_and_clear() {
     let dir = support();
@@ -1032,22 +1161,53 @@ fn cache_size_and_clear() {
     prom(&dir, &["check", "."]);
     fake_entry(&cache.join("answers/a.json"), 10, HOUR);
     fake_entry(&cache.join("v0.1.0-0123456789abcdef/ast/00/e"), 2048, NOW);
+    fake_entry(
+        &store(&dir).join("v0.1.0-0123456789abcdef/ast/00/e"),
+        2048,
+        NOW,
+    );
     let (out, _, code) = prom_with(&dir, &["cache", "size", "."], &[]);
+    assert_eq!(code, Some(0));
+    for want in ["answers", "older layout", "2.0 KB", "the store"] {
+        assert!(out.contains(want), "{want} in {out}");
+    }
+    let (out, _, code) = prom_with(&dir, &["cache", "size", "--store"], &[]);
     assert_eq!(code, Some(0));
     for want in [
         "3 files",
         "selfhost-typed",
-        "other builds",
+        "v0.1.0-0123456789abcdef",
+        "this build of prom",
+        "removed after a week unused",
         "2.0 KB",
-        "answers",
-        "limit 100.0 MB",
+        "limit 1.0 GB",
     ] {
         assert!(out.contains(want), "{want} in {out}");
     }
-    let (out, _, _) = prom_with(&dir, &["cache", "size"], &[("PROM_CACHE_LIMIT", "none")]);
+    let (out, _, code) = prom_with(&dir, &["cache", "size", "--store", "--json"], &[]);
+    assert_eq!(code, Some(0));
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["limit"], 1u64 << 30);
+    assert_eq!(doc["builds"].as_array().unwrap().len(), 2, "{doc}");
+    let kinds: u64 = doc["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["bytes"].as_u64().unwrap())
+        .sum();
+    assert_eq!(doc["bytes"].as_u64().unwrap(), kinds + 2048, "{doc}");
+    let (out, _, _) = prom_with(
+        &dir,
+        &["cache", "size", "--store"],
+        &[("PROM_STORE_LIMIT", "none")],
+    );
     assert!(out.contains("no limit"), "{out}");
-    let (_, err, _) = prom_with(&dir, &["cache", "size"], &[("PROM_CACHE_LIMIT", "lots")]);
-    assert!(err.contains("PROM_CACHE_LIMIT"), "{err}");
+    let (_, err, _) = prom_with(
+        &dir,
+        &["cache", "size", "--store"],
+        &[("PROM_STORE_LIMIT", "lots")],
+    );
+    assert!(err.contains("PROM_STORE_LIMIT"), "{err}");
 
     let (out, _, code) = prom_with(&dir, &["cache", "clear"], &[]);
     assert_eq!(code, Some(0), "{out}");
@@ -1057,18 +1217,26 @@ fn cache_size_and_clear() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, ["answers"]);
-    let c = ParseCache::disk();
-    load(&dir, &c);
-    assert_eq!(c.stats(), (0, 3), "read again after a clear");
     let (_, _, code) = prom_with(&dir, &["cache", "clear", "--all", "."], &[]);
     assert_eq!(code, Some(0));
     assert!(!cache.exists());
     let (_, _, code) = prom_with(&dir, &["cache", "clear", "--all"], &[]);
     assert_eq!(code, Some(0), "nothing to clear");
-    let (_, _, code) = prom_with(&dir, &["cache", "size", "--bad"], &[]);
-    assert_eq!(code, Some(2));
-    let (_, _, code) = prom_with(&dir, &["cache", "clear", "nowhere"], &[]);
-    assert_eq!(code, Some(2));
+    let (out, _, code) = prom_with(&dir, &["cache", "clear", "--store"], &[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("removed"), "{out}");
+    assert!(!store(&dir).exists());
+    let (out, _, code) = prom_with(&dir, &["cache", "clear", "--store"], &[]);
+    assert_eq!(code, Some(0), "nothing to clear: {out}");
+    for bad in [
+        &["cache", "size", "--bad"][..],
+        &["cache", "clear", "nowhere"],
+        &["cache", "clear", "--store", "--json"],
+        &["cache", "size", "--store", "."],
+    ] {
+        let (_, _, code) = prom_with(&dir, bad, &[]);
+        assert_eq!(code, Some(2), "{bad:?}");
+    }
     // `clear-answers` still works.
     fake_entry(&cache.join("answers/a.json"), 10, HOUR);
     let (out, _, code) = prom_with(&dir, &["cache", "clear-answers"], &[]);
@@ -1076,59 +1244,45 @@ fn cache_size_and_clear() {
     assert!(out.contains("1 saved answer"), "{out}");
 }
 
-/// Readers and writers of one cache while it is swept down to nothing, at
-/// the same time: every read is a whole entry or a miss, and every tree is
-/// the one read without the cache.
+/// Processes that check the project with a limit of nothing, so that each
+/// one that writes sweeps the store down to nothing, while others read it:
+/// every check prints what a check without the cache prints.
 #[test]
 fn reading_and_writing_while_a_sweep_removes_entries() {
-    use std::sync::atomic::AtomicBool;
     let dir = support();
-    let want = load(&dir, &ParseCache::off());
-    let cache = dir.join(".prom-cache");
-    let stop = AtomicBool::new(false);
-    std::thread::scope(|s| {
-        let sweeper = s.spawn(|| {
-            let mut n = 0;
-            while !stop.load(Ordering::Relaxed) {
-                prom::cache::gc::sweep(&cache, Some(0));
-                n += 1;
-            }
-            n
-        });
-        let workers: Vec<_> = (0..4)
-            .map(|_| {
-                s.spawn(|| {
-                    for _ in 0..40 {
-                        assert_eq!(load(&dir, &ParseCache::disk()), want);
-                    }
-                })
-            })
-            .collect();
-        for w in workers {
-            w.join().unwrap();
-        }
-        stop.store(true, Ordering::Relaxed);
-        assert!(sweeper.join().unwrap() > 0);
-    });
-    // And processes: checks with a limit of nothing, so each one that
-    // writes sweeps, while the others read.
     let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
-    for _round in 0..3 {
+    for round in 0..4 {
         let children: Vec<_> = (0..6)
-            .map(|_| {
-                Command::new(env!("CARGO_BIN_EXE_prom"))
-                    .args(["check", "--json", "."])
-                    .current_dir(&dir)
-                    .env("NO_COLOR", "1")
-                    .env("PROM_CACHE_LIMIT", "0")
-                    .stdout(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap()
+            .map(|i| {
+                let mut c = command(&dir);
+                c.args(["check", "--json", "."])
+                    .stdout(std::process::Stdio::piped());
+                if (i + round) % 2 == 0 {
+                    c.env("PROM_STORE_LIMIT", "0");
+                }
+                c.spawn().unwrap()
             })
             .collect();
         for c in children {
             let out = c.wait_with_output().unwrap();
-            assert_eq!((out.stdout, out.status.code()), want);
+            assert_eq!((out.stdout, out.status.code()), want, "round {round}");
         }
     }
+}
+
+/// A store that cannot be written (its folder is a file): every command
+/// prints what it prints without the cache, and says nothing of it.
+#[test]
+fn a_store_that_cannot_be_written_changes_nothing() {
+    let dir = support();
+    std::fs::create_dir_all(user(&dir)).unwrap();
+    std::fs::write(store(&dir), "not a folder").unwrap();
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
+    for _ in 0..2 {
+        let (out, err, code) = prom_with(&dir, &["check", "--json", "."], &[]);
+        assert_eq!((out.into_bytes(), code), want);
+        assert_eq!(err, "");
+    }
+    let test = prom(&dir, &["test", "--offline", "--no-cache"]);
+    assert_eq!(prom(&dir, &["test", "--offline"]), test);
 }

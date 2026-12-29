@@ -2212,7 +2212,10 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     fn field(&mut self, b: Reg, name: &str) -> Reg {
         let t = self.ty(b);
         match (self.get(t), &self.layouts.get(t).kind) {
-            (Type::Record { .. } | Type::Structural(_), Kind::Record { body, .. }) => {
+            (
+                Type::Record { .. } | Type::Structural(_) | Type::Builtin(_),
+                Kind::Record { body, .. },
+            ) => {
                 if let Some(&i) = body.index().get(name) {
                     let dst = self.temp(body.fields[i as usize].ty);
                     self.emit(Inst::Field {

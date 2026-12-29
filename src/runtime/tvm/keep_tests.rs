@@ -47,14 +47,22 @@ fn folder(name: &str) -> crate::test_temp::TempDir {
 
 const KEY: &str = "test typed program";
 
+/// The key of the program kept for `dir`: the store is the process's,
+/// whatever the folder, so each folder's program has a key of its own.
+fn key(dir: &std::path::Path) -> String {
+    format!("{KEY} {}", dir.display())
+}
+
 /// The project of `src`, keeping its typed program in `dir`, its program
 /// made (or read) and written as `prom check --selfhost` does.
 fn prepared(src: &str, dir: &std::path::Path) -> Project {
     let p = project(src);
-    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.keep_program_in(dir.to_path_buf(), key(dir));
     let mut rt = Runtime::new(&p, &NoAi);
     rt.engine = Engine::Vm;
     rt.prepare();
+    // Written to the store as a command ends.
+    crate::cache::store::flush();
     p
 }
 
@@ -64,7 +72,7 @@ fn was_read(p: &Project) -> bool {
 }
 
 fn entry(dir: &std::path::Path) -> std::path::PathBuf {
-    crate::cache::entry_path(dir, "typed", KEY, KEPT_TEXT)
+    crate::cache::entry_path("typed", &key(dir), KEPT_TEXT)
 }
 
 /// Every flow as the engines see it: its TIR (all of it), how it runs and
@@ -220,7 +228,7 @@ fn a_bad_entry_is_a_miss_and_is_written_again() {
 /// The payload of the entry of the program of `src`.
 fn payload(src: &str, dir: &std::path::Path) -> Vec<u8> {
     prepared(src, dir);
-    crate::cache::read_entry(&entry(dir), KEY, KEPT_TEXT)
+    crate::cache::read_entry(&entry(dir), &key(dir), KEPT_TEXT)
         .expect("written")
         .to_vec()
 }
@@ -341,10 +349,11 @@ fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
         .map(|(t, &u)| (t, u))
         .collect();
     let bytes = keep::encode(&types, layouts.closed(), &flows, &f.sigs).unwrap();
-    crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
+    crate::cache::write_entry(&entry(&dir), &key(&dir), KEPT_TEXT, &bytes);
+    crate::cache::store::flush();
 
     let p = project(&src);
-    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.keep_program_in(dir.to_path_buf(), key(&dir));
     let mut rt = Runtime::new(&p, &NoAi);
     rt.engine = Engine::Vm;
     let point = Value::record(
@@ -761,9 +770,9 @@ fn zeroing_is_the_same_as_before() {
 /// and verified meanwhile (`KeptAhead`, as `crate::selfhost` reads the
 /// selfhost programs', spec/typed.md §6.49).
 fn read_ahead(src: &str, dir: &std::path::Path) -> Project {
-    let ahead = KeptAhead::start(dir.to_path_buf(), KEY.into()).expect("a thread");
+    let ahead = KeptAhead::start(dir.to_path_buf(), key(dir)).expect("a thread");
     let p = project(src);
-    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.keep_program_in(dir.to_path_buf(), key(dir));
     p.shapes.read_program_ahead(ahead);
     p
 }
@@ -784,7 +793,7 @@ fn a_program_read_ahead_is_the_program_made() {
     // Read ahead for another key: not used, read here.
     let ahead = KeptAhead::start(dir.to_path_buf(), "another key".into()).unwrap();
     let p = project(&src);
-    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.keep_program_in(dir.to_path_buf(), key(&dir));
     p.shapes.read_program_ahead(ahead);
     assert!(was_read(&p));
     assert_eq!(flows(&p), want);
@@ -813,6 +822,7 @@ fn a_bad_entry_read_ahead_is_a_miss() {
         let mut rt = Runtime::new(&p, &NoAi);
         rt.engine = Engine::Vm;
         rt.prepare();
+        crate::cache::store::flush();
         assert_eq!(std::fs::read(entry(&dir)).unwrap(), good, "after {how}");
         assert!(was_read(&read_ahead(&src, &dir)), "read after {how}");
     }
@@ -848,7 +858,8 @@ fn a_program_read_ahead_that_is_not_sound_is_not_read() {
         .map(|(t, &u)| (t, u))
         .collect();
     let bytes = keep::encode(&types, layouts.closed(), &tirs, &f.sigs).unwrap();
-    crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
+    crate::cache::write_entry(&entry(&dir), &key(&dir), KEPT_TEXT, &bytes);
+    crate::cache::store::flush();
     let p = read_ahead(&src, &dir);
     assert!(!was_read(&p));
     assert_eq!(flows(&p), want);

@@ -5,3 +5,10 @@ name = "selfhost"
 # the project.
 [scan]
 exclude = ["samples"]
+
+# store.prom writes the store, the cache of what prom keeps by content
+# (spec/system.md §15). Its folder is known only when prom runs
+# (`PROM_CACHE_DIR`, else the user cache folder): prom grants the selfhost
+# programs that folder, and nothing else, in place of this line.
+[permissions]
+write = ["~/.cache/prom/store"]

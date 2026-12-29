@@ -1,31 +1,22 @@
-//! Keeping `.prom-cache/` clean and small.
+//! What is left of a project's `.prom-cache/`, and the end of a command.
 //!
-//! - **One folder per build.** Entries go in `.prom-cache/<build>/<kind>/`,
-//!   where `<build>` names the version and build of prom
-//!   ([`build_name`]). Another build never reads them, so a sweep can
-//!   remove another build's folder in one go, once it has not been used
-//!   for [`GRACE`] (two builds used side by side, an installed prom and a
-//!   development one, do not clear each other's entries). The folders of
-//!   the layout before (`.prom-cache/ast/` and the other kinds directly
-//!   under `.prom-cache/`) are removed by the first sweep.
-//! - **Last use.** An entry's modification time is the last time it was
-//!   written or read: a read sets it again when it is older than
-//!   [`REFRESH`], so a warm run costs no more than reading its entries.
-//! - **A size limit.** [`limit`]: 100 MB by default, `PROM_CACHE_LIMIT`
-//!   otherwise. When a sweep finds more, it removes the entries used least
-//!   recently until what is left is at most four fifths of the limit.
-//! - **When.** Never in a run that only reads the cache. After a `prom`
-//!   command that wrote entries ([`finish`]), a sweep runs when the last
-//!   one was more than [`INTERVAL`] ago or by another build of prom, or
-//!   when what it left plus what was written since is over the limit;
-//!   otherwise only that count is updated (`.prom-cache/sweep`).
-//! - `answers/` (`prom run --reuse-answers`) is the user's: no sweep
-//!   touches it, and it is not counted against the limit.
+//! What prom keeps by content is in the store, one for each user
+//! ([`super::store`], spec/system.md §15): written, bounded and collected
+//! by `selfhost/store.prom`. A project's `.prom-cache/` keeps only the
+//! saved AI answers (`answers/`, `prom run --reuse-answers`), which are
+//! the user's: never swept, never counted against a limit.
 //!
-//! Removing an entry while another `prom` reads it is safe: the reader
-//! has the whole file or none (a miss). Every failure (a file in use, a
-//! folder that cannot be written) is ignored: the cache never changes a
-//! result.
+//! - **The end of a command** ([`finish`]): it waits until the entries it
+//!   made are written to the store (they are written while it runs), and
+//!   `store.prom` sweeps the store when a sweep is due. A command that
+//!   made none writes nothing and runs nothing.
+//! - **The layout before the store.** `.prom-cache/<build>/<kind>/` (and,
+//!   before that, the kinds directly under `.prom-cache/`) held a copy of
+//!   each project's entries. A command that writes to the store removes
+//!   them from the projects it used: they are never read again.
+//! - **Last use** of an entry is its modification time: a read sets it
+//!   again when it is older than [`REFRESH`] ([`used`]), so a warm run
+//!   costs no more than reading its entries.
 
 use super::{DIR, MAGIC, build_key, hash128};
 use std::path::{Path, PathBuf};
@@ -35,22 +26,12 @@ use std::time::{Duration, SystemTime};
 /// An entry read that was last written or read longer ago than this has
 /// its modification time set again.
 pub const REFRESH: Duration = Duration::from_secs(10 * 60);
-/// Another build's folder is removed once none of its entries has been
-/// used for this long.
-pub const GRACE: Duration = Duration::from_secs(60 * 60);
-/// The most time between two sweeps of a cache that is written to.
-pub const INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// A file being written (`.tmp-…`) older than this was left by a process
-/// that stopped: a sweep removes it.
-const TMP_AGE: Duration = Duration::from_secs(60 * 60);
-/// The size limit when `PROM_CACHE_LIMIT` is not set.
-pub const DEFAULT_LIMIT: u64 = 100 << 20;
 /// The kinds of entries of the layout before the folder of each build.
 const LEGACY: &[&str] = &["ast", "selfhost", "selfhost-typed", "typed", "native"];
-/// The file where a sweep notes when it ran and how much it left.
+/// The file where the sweep of the layout before noted when it ran.
 const STATE: &str = "sweep";
 
-/// The folder of this build's entries under `.prom-cache/`:
+/// The folder of this build's entries in the store:
 /// `v<version>-<hash of the build key and the format of entries>`.
 pub fn build_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
@@ -60,32 +41,14 @@ pub fn build_name() -> &'static str {
     })
 }
 
-/// `.prom-cache/<build>/` under the project root `root`.
-pub fn build_folder(root: &Path) -> PathBuf {
-    root.join(DIR).join(build_name())
-}
-
-/// Whether a folder of `.prom-cache/` is the folder of a build.
+/// Whether a folder is the folder of a build (in the store, or of the
+/// layout before it under `.prom-cache/`).
 fn is_build(name: &str) -> bool {
     name.strip_prefix('v')
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains('-'))
 }
 
-/// The size limit: `PROM_CACHE_LIMIT` (`500KB`, `100MB`, `2GB`, a number
-/// of bytes, or `none`), [`DEFAULT_LIMIT`] when it is not set. `None` is
-/// no limit. A value that cannot be read is the default, and is the
-/// error of the result's second part.
-pub fn limit() -> (Option<u64>, Option<String>) {
-    match std::env::var("PROM_CACHE_LIMIT") {
-        Ok(v) if !v.trim().is_empty() => match parse_size(&v) {
-            Some(l) => (l, None),
-            None => (Some(DEFAULT_LIMIT), Some(v)),
-        },
-        _ => (Some(DEFAULT_LIMIT), None),
-    }
-}
-
-/// A size as `PROM_CACHE_LIMIT` takes it: a number, then `B`, `KB`, `MB`
+/// A size as `PROM_STORE_LIMIT` takes it: a number, then `B`, `KB`, `MB`
 /// or `GB` (powers of 1024; `K`, `M`, `G` too, any case), or `none`.
 pub fn parse_size(text: &str) -> Option<Option<u64>> {
     let t = text.trim().to_ascii_lowercase();
@@ -123,212 +86,78 @@ pub(crate) fn used(path: &Path, meta: &std::fs::Metadata) {
     }
 }
 
-/// The bytes written in this process, by cache folder (`.prom-cache/`).
-static WRITTEN: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+/// The roots of the projects whose cache this process used.
+static ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Called when an entry of `bytes` was written at `path`
-/// (`.prom-cache/<build>/<kind>/<xx>/<rest>`).
-pub(crate) fn written(path: &Path, bytes: u64) {
-    let Some(cache) = path.ancestors().nth(4) else {
-        return;
-    };
-    let mut w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    match w.iter_mut().find(|(d, _)| d == cache) {
-        Some((_, n)) => *n += bytes,
-        None => w.push((cache.to_path_buf(), bytes)),
+/// Notes that this process used the cache of the project at `root`: if it
+/// writes to the store, the project's `.prom-cache/` is cleared of the
+/// layout before the store ([`finish`]).
+pub(crate) fn used_by(root: &Path) {
+    let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if !roots.iter().any(|r| r == root) {
+        roots.push(root.to_path_buf());
     }
 }
 
-/// At the end of a `prom` command: for each cache it wrote to, a sweep
-/// when one is due (see the module), else the count of what it holds
-/// brought up to date. Nothing when it wrote nothing.
+/// At the end of a `prom` command: the entries it made written to the
+/// store, which is then swept when a sweep is due
+/// ([`super::store::flush`]);
+/// then, when it wrote any, the layout before the store removed from the
+/// projects it used. Nothing when it made none.
 pub fn finish() {
-    let written = std::mem::take(&mut *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()));
-    if written.is_empty() {
-        return;
+    let mut wrote = false;
+    // Writing runs the selfhost programs, which may make entries of their
+    // own (their machine code, where it is not linked into prom).
+    for _ in 0..3 {
+        crate::selfhost::wait_for_native_code();
+        match super::store::flush() {
+            Some(_) => wrote = true,
+            None => break,
+        }
     }
-    let (limit, _) = limit();
-    for (cache, bytes) in written {
-        let now = secs(SystemTime::now());
-        let due = match read_state(&cache) {
-            None => true,
-            Some((at, total, build)) => {
-                let total = total.saturating_add(bytes);
-                if build != build_name()
-                    || now.saturating_sub(at) >= INTERVAL.as_secs()
-                    || limit.is_some_and(|l| total > l)
-                {
-                    true
-                } else {
-                    write_state(&cache, at, total);
-                    false
-                }
-            }
-        };
-        if due {
-            sweep(&cache, limit);
+    if wrote {
+        let roots = std::mem::take(&mut *ROOTS.lock().unwrap_or_else(|e| e.into_inner()));
+        for root in roots {
+            retire(&root);
         }
     }
 }
 
-fn secs(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// When the last sweep of `cache` ran, how many bytes it counted then
-/// (with those written since), and the build of prom that ran it.
-fn read_state(cache: &Path) -> Option<(u64, u64, String)> {
-    let text = std::fs::read_to_string(cache.join(STATE)).ok()?;
-    let mut words = text.split_whitespace();
-    let at = words.next()?.parse().ok()?;
-    let total = words.next()?.parse().ok()?;
-    Some((at, total, words.next()?.to_string()))
-}
-
-fn write_state(cache: &Path, at: u64, total: u64) {
-    let tmp = cache.join(format!(".tmp-{STATE}-{}", std::process::id()));
-    if std::fs::write(&tmp, format!("{at} {total} {}\n", build_name())).is_err()
-        || std::fs::rename(&tmp, cache.join(STATE)).is_err()
-    {
-        let _ = std::fs::remove_file(&tmp);
-    }
-}
-
-/// An entry file found by a sweep.
-struct Entry {
-    path: PathBuf,
-    bytes: u64,
-    used: SystemTime,
-}
-
-/// The entry files (and files being written) under a build's folder:
-/// `<kind>/<xx>/<rest>`.
-fn walk_build(dir: &Path, out: &mut Vec<Entry>) {
-    let Ok(kinds) = std::fs::read_dir(dir) else {
+/// Removes the layout before the store from `.prom-cache/` under `root`:
+/// the folders of builds, the kinds that were directly under it, and the
+/// note of its sweeps. The answers stay; so does anything else. The
+/// folder itself goes when nothing is left in it.
+pub fn retire(root: &Path) {
+    let cache = root.join(DIR);
+    let Ok(top) = std::fs::read_dir(&cache) else {
         return;
     };
-    for kind in kinds.flatten() {
-        let Ok(subs) = std::fs::read_dir(kind.path()) else {
-            continue;
-        };
-        for sub in subs.flatten() {
-            let Ok(files) = std::fs::read_dir(sub.path()) else {
-                continue;
-            };
-            for f in files.flatten() {
-                let Ok(meta) = f.metadata() else { continue };
-                if !meta.is_file() {
-                    continue;
-                }
-                out.push(Entry {
-                    path: f.path(),
-                    bytes: meta.len(),
-                    used: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
-            }
-        }
-    }
-}
-
-/// Sweep the cache folder `cache` (a `.prom-cache/`): remove the layout
-/// before, other builds' folders unused for [`GRACE`], files left half
-/// written, and, over `limit`, the entries used least recently, down to
-/// four fifths of it. Returns the bytes left (`answers/` not counted).
-pub fn sweep(cache: &Path, limit: Option<u64>) -> u64 {
-    let now = SystemTime::now();
-    let age = |t: SystemTime| now.duration_since(t).unwrap_or_default();
-    let Ok(top) = std::fs::read_dir(cache) else {
-        return 0;
-    };
-    let mut entries = vec![];
     for e in top.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !e.file_type().is_ok_and(|t| t.is_dir()) || name == super::answers::DIR {
-            continue;
-        }
-        let path = e.path();
-        if LEGACY.contains(&name.as_str()) {
-            let _ = std::fs::remove_dir_all(&path);
-            continue;
-        }
-        if !is_build(&name) {
-            continue;
-        }
-        let mut found = vec![];
-        walk_build(&path, &mut found);
-        if name != build_name() {
-            let last = found
-                .iter()
-                .map(|f| f.used)
-                .max()
-                .or_else(|| e.metadata().and_then(|m| m.modified()).ok())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            if age(last) > GRACE {
-                let _ = std::fs::remove_dir_all(&path);
-                continue;
-            }
-        }
-        entries.extend(found);
-    }
-    // Files being written by a process that stopped.
-    entries.retain(|f| {
-        let tmp = f
-            .path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(".tmp-"));
-        if tmp && age(f.used) > TMP_AGE {
-            let _ = std::fs::remove_file(&f.path);
-            return false;
-        }
-        true
-    });
-    let mut total: u64 = entries.iter().map(|f| f.bytes).sum();
-    if let Some(limit) = limit.filter(|&l| total > l) {
-        let low = limit / 5 * 4;
-        entries.sort_by_key(|f| f.used);
-        for f in &entries {
-            if total <= low {
-                break;
-            }
-            if std::fs::remove_file(&f.path).is_ok() {
-                total -= f.bytes;
-                // The folders it leaves empty; not one that is not.
-                if let Some(sub) = f.path.parent()
-                    && std::fs::remove_dir(sub).is_ok()
-                    && let Some(kind) = sub.parent()
-                {
-                    let _ = std::fs::remove_dir(kind);
-                }
-            }
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && (is_build(&name) || LEGACY.contains(&name.as_str())) {
+            let _ = std::fs::remove_dir_all(e.path());
+        } else if !is_dir && (name == STATE || name.starts_with(".tmp-")) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
-    write_state(cache, secs(now), total);
-    total
+    let _ = std::fs::remove_dir(&cache);
 }
 
 /// What a `.prom-cache/` holds, for `prom cache size`.
 #[derive(Debug, Default)]
 pub struct Usage {
-    /// This build's entries by kind: name, files, bytes.
-    pub kinds: Vec<(String, u64, u64)>,
-    /// Other builds' folders: how many, files, bytes.
-    pub other_builds: (u64, u64, u64),
-    /// The layout before (`.prom-cache/ast/`…), and anything else that
-    /// is not `answers/`: files, bytes.
+    /// The layout before the store (`.prom-cache/<build>/`,
+    /// `.prom-cache/ast/`…), and anything else that is not `answers/`:
+    /// files, bytes.
     pub other: (u64, u64),
     /// `answers/`: files, bytes.
     pub answers: (u64, u64),
 }
 
 impl Usage {
-    /// Every byte but the answers'.
-    pub fn cache_bytes(&self) -> u64 {
-        self.kinds.iter().map(|k| k.2).sum::<u64>() + self.other_builds.2 + self.other.1
-    }
-
     pub fn total_bytes(&self) -> u64 {
-        self.cache_bytes() + self.answers.1
+        self.other.1 + self.answers.1
     }
 }
 
@@ -360,38 +189,18 @@ pub fn usage(root: &Path) -> Usage {
         return u;
     };
     for e in top.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
         let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-        if !is_dir {
-            if name != STATE {
-                u.other.0 += 1;
-                u.other.1 += e.metadata().map_or(0, |m| m.len());
-            }
-            continue;
-        }
-        if name == super::answers::DIR {
+        if is_dir && e.file_name() == super::answers::DIR {
             u.answers = tree_size(&e.path());
-        } else if name == build_name() {
-            let Ok(kinds) = std::fs::read_dir(e.path()) else {
-                continue;
-            };
-            for k in kinds.flatten() {
-                let (f, b) = tree_size(&k.path());
-                u.kinds
-                    .push((k.file_name().to_string_lossy().into_owned(), f, b));
-            }
-        } else if is_build(&name) {
-            let (f, b) = tree_size(&e.path());
-            u.other_builds.0 += 1;
-            u.other_builds.1 += f;
-            u.other_builds.2 += b;
-        } else {
+        } else if is_dir {
             let (f, b) = tree_size(&e.path());
             u.other.0 += f;
             u.other.1 += b;
+        } else {
+            u.other.0 += 1;
+            u.other.1 += e.metadata().map_or(0, |m| m.len());
         }
     }
-    u.kinds.sort();
     u
 }
 
@@ -419,9 +228,7 @@ pub fn clear(root: &Path, answers: bool) -> std::io::Result<u64> {
             std::fs::remove_file(&path)?;
         }
     }
-    if answers {
-        let _ = std::fs::remove_dir(&cache);
-    }
+    let _ = std::fs::remove_dir(&cache);
     Ok(removed)
 }
 
@@ -448,5 +255,31 @@ mod tests {
         for not in ["answers", "ast", "native", "v", "vx-1", "v1"] {
             assert!(!is_build(not), "{not}");
         }
+    }
+
+    #[test]
+    fn the_layout_before_the_store_is_retired_but_the_answers() {
+        let dir = std::env::temp_dir().join(format!("prom-retire-{}", std::process::id()));
+        let cache = dir.join(DIR);
+        for f in [
+            "v0.16.0-0123456789abcdef/typed/ab/cd",
+            "ast/ab/cd",
+            "answers/x.json",
+            "keep/me",
+        ] {
+            let p = cache.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        std::fs::write(cache.join(STATE), b"1 2 v").unwrap();
+        retire(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["answers", "keep"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

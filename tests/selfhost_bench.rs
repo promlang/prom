@@ -543,8 +543,8 @@ fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
 }
 
 /// With `PROM_BENCH_NATIVE_CACHE=<folder>`, the native engine keeps compiled
-/// code in `<folder>/.prom-cache/native/` and loads it from there on the
-/// next run.
+/// code in the store (spec/system.md §15), the program's pack under
+/// `<folder>`'s name, and loads it from there on the next run.
 fn native_cache() {
     if let Some(dir) = std::env::var_os("PROM_BENCH_NATIVE_CACHE") {
         prom::runtime::set_native_cache(Some(std::path::Path::new(&dir)));

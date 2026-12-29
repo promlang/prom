@@ -535,6 +535,9 @@ impl Server {
             start.elapsed().as_millis(),
             reply.trace.as_deref().unwrap_or("-")
         );
+        // What the run made for the store (its program and machine code, the
+        // first time) is written now: a server is stopped, not ended.
+        crate::cache::gc::finish();
     }
 
     fn route(

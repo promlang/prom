@@ -830,11 +830,11 @@ fn carried_types(p: &Project) -> crate::types::Types {
         .0
 }
 
-/// The typed program kept under `root` with `key`, read: its entry whole
+/// The typed program kept with `key` in the store, read: its entry whole
 /// and its type table one; its layouts made.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
-    let (payload, types, closed, at) = read_kept_types(root, key)?;
+fn read_kept(key: &str) -> Option<KeptRead> {
+    let (payload, types, closed, at) = read_kept_types(key)?;
     Some(KeptRead {
         layouts: Arc::new(Layouts::with_closed(&types, &closed)),
         types: Arc::new(types),
@@ -843,23 +843,22 @@ fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
     })
 }
 
-/// Whether there is an entry of a typed program kept under `root` with
-/// `key` (not read: it may still not be whole). A run that finds one reads
+/// Whether there is an entry of a typed program kept with `key` in the
+/// store (not read: it may still not be whole). A run that finds one reads
 /// its program from there rather than lowering, so needs no types from the
 /// checker (spec/typed.md §6.56).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn kept_program_there(root: &std::path::Path, key: &str) -> bool {
-    crate::cache::entry_path(root, "typed", key, KEPT_TEXT).is_file()
+pub(crate) fn kept_program_there(key: &str) -> bool {
+    crate::cache::entry_there(&crate::cache::entry_path("typed", key, KEPT_TEXT))
 }
 
-/// The entry of the typed program kept under `root` with `key`, whole, its
+/// The entry of the typed program kept with `key` in the store, whole, its
 /// type table, which record types are closed, and where the flows start.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_kept_types(
-    root: &std::path::Path,
     key: &str,
 ) -> Option<(crate::cache::Payload, crate::types::Types, Vec<bool>, usize)> {
-    let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
+    let path = crate::cache::entry_path("typed", key, KEPT_TEXT);
     let payload = crate::cache::read_entry(&path, key, KEPT_TEXT)?;
     let (types, closed, at) = super::tir::keep::decode_types_alone(&payload)?;
     Some((payload, types, closed, at))
@@ -895,12 +894,12 @@ impl KeptAhead {
     /// project (`tir::keep::decode_flows_alone`, spec/typed.md §6.49); what
     /// does is checked when the program is made of them.
     pub(crate) fn start(root: std::path::PathBuf, key: String) -> Option<KeptAhead> {
-        let (r, k) = (root.clone(), key.clone());
+        let k = key.clone();
         let (give, types) = std::sync::mpsc::sync_channel(1);
         let flows = std::thread::Builder::new()
             .name("prom-kept".into())
             .spawn(move || {
-                let Some((payload, types, closed, at)) = read_kept_types(&r, &k) else {
+                let Some((payload, types, closed, at)) = read_kept_types(&k) else {
                     let _ = give.send(None);
                     return None;
                 };
@@ -1844,7 +1843,7 @@ impl<'p> Runtime<'p, '_> {
             .map(KeptAhead::read);
         let read = match ahead {
             Some(read) => read,
-            None => read_kept(root, key),
+            None => read_kept(key),
         };
         let kept = read
             .filter(|r| super::tir::keep::types_declared(self.p, &r.types))
@@ -2028,7 +2027,7 @@ impl<'p> Runtime<'p, '_> {
     pub(crate) fn keep_program(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some((root, key)) = self.p.shapes.program_cache.get() else {
+            let Some((_, key)) = self.p.shapes.program_cache.get() else {
                 return;
             };
             let Some(prog) = self.p.shapes.typed.get() else {
@@ -2053,7 +2052,7 @@ impl<'p> Runtime<'p, '_> {
             if let Some(payload) =
                 super::tir::keep::encode(prog.types(self), prog.layouts.closed(), &flows, &k.sigs)
             {
-                let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
+                let path = crate::cache::entry_path("typed", key, KEPT_TEXT);
                 crate::cache::write_entry(&path, key, KEPT_TEXT, &payload);
             }
         }

@@ -109,6 +109,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The build cache is one store per user, written in prom (PROM-175, M12
+  C1; spec/system.md §15, spec/core.md §10, spec/typed.md §6.86). What
+  `.prom-cache/` kept by content (`selfhost`, `selfhost-typed`,
+  `selfhost-project`, `prom-asts`, `typed`, `native`) is kept in
+  `store/` in the user's cache instead, shared by every project, checkout
+  and worktree, written by `selfhost/store.prom` on threads of their own
+  while a command runs, capped at 1 GB (`PROM_STORE_LIMIT`), and swept
+  least recently used first; one `prom` sweeps at a time and none waits
+  for it.
+  `.prom-cache/` keeps only the saved answers. `prom cache size --store
+  [--json]` shows the store by kind and by build of prom, `prom cache
+  clear --store` deletes it. Checking this repository's selfhost programs
+  leaves 24.2 MB instead of 71.7 MB; everything in it checked, tested and
+  run, 35.0 MB instead of 159.7 MB; a second worktree doing the same adds
+  0.7 MB instead of 155 MB. A project checked as several targets no longer
+  keeps a copy of its typed modules for each (PROM-167). `PROM_CACHE_LIMIT`
+  is no longer read; the layout before the store is removed by the first
+  command that writes to it.
+
 - The first part of lowering is written in prom (PROM-169, PROM-156 step
   7a; spec/typed.md §6.82): `selfhost/lower.prom` works out the types
   each flow is lowered with (the type table, the type of every value and

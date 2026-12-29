@@ -15448,6 +15448,181 @@ decoding its bytes about 3.5 ms, against 8 to 9 ms for Rust's `types`.
 - *Decoding is a second pass* (3.5 ms), as in §6.84, until lowering
   itself is in prom.
 
+### 6.86. The store, as built (M12 C1, PROM-175)
+
+The cache step of the system layer (spec/system.md §15, §17 C1): what
+`.prom-cache/` kept by content is kept in one store per user, written by
+a program in prom, `selfhost/store.prom`. Where the build differs from
+§15's design, system.md §15.7 says what was chosen and why. (§6.85 is
+PROM-173's.)
+
+**Who does what.**
+
+- *Rust reads* (`src/cache/mod.rs` `read_entry`; the format is
+  `.prom-cache/`'s: `prom-cache 21`, key, text, checksum, payload). Reads
+  are on the path of every command, often hundreds per command; a call
+  into prom for each would cost more than the read. A read that finds
+  the entry sets its time of last use when it is more than 10 minutes
+  old.
+- *Rust makes an entry's bytes* when the entry is made
+  (`store::write`), once: it is the format it reads. The entry is kept in
+  memory under its file's path, and a read of that path in the same
+  command finds it there until it is written.
+- *prom names, places and writes entries.* Entries made are queued for
+  writer threads (at most four; each takes up to four entries or 4 MB at
+  a time), each of which hands its batch, as a list of `store_entry`
+  records (kind, key, text, the entry's bytes as `bytes`), to
+  `write_all` in `store.prom`. For each, `name_of` takes `digest of` the
+  kind, key and text, each after its LEB128 length, `as hex`;
+  `write_entry` writes the bytes to `<build>/<kind>/<hh>/<62 hex>` with
+  `write ... to file ..., private` (a file of its own renamed into place,
+  §6.83), making the folder with `make folder ..., private` only when
+  the write finds none (most writes do not need one; each operation on a
+  path costs its checks of links and grants).
+- *prom sweeps.* When the command ends (`gc::finish`; `prom serve` after
+  each run), `store::flush` waits for the writers, then runs `settle`
+  with the bytes written: it reads `.swept`, sweeps when due (`hold lock
+  on file .sweep, if free`), or else appends the bytes written to
+  `.swept`. The code of the selfhost programs, when it is compiled while
+  the command runs, can make entries of its own: `finish` flushes up to
+  three times.
+- *prom measures and clears* (`usage`, `clear`) for `prom cache size
+  --store` and `prom cache clear --store`; Rust prints.
+- The store program is granted `write` to the store's folder alone: the
+  host puts that folder in place of the placeholder grant in
+  `selfhost/prom.toml` when it loads the selfhost project.
+
+**Names and keys.** Rust computes the same name (`store::name`, BLAKE3 of
+the same framing, with the `blake3` crate the kernel's `digest of` uses);
+a unit test checks the framing against a hand-made digest, and every warm
+run in the tests reads what `write_all` wrote under the name Rust
+computes. Two changes make
+entries shareable across folders:
+
+- *The typed program* (`typed`): its key held each file's absolute path.
+  It now holds each path relative to the project's root, and the digest
+  of the key's parts, so two worktrees at the same commit share it. The
+  kept program (§6.49) holds no path of its own: its sources are named by
+  their module paths, relative already.
+- *The project's typed modules* (`selfhost-project`, §6.53, §6.54): the
+  entry was every module's `selfhost-typed` payload again, for each target
+  checked (`prom check selfhost` and `prom check selfhost/lower.prom` kept
+  two copies of the same 23 MB). It is now a head: the count of modules
+  and, for each, the 32-byte name of its `selfhost-typed` entry
+  (`put_typed_project`). `read_typed_project` reads the head, then each
+  module's entry by that name, with its text; any one missing or damaged
+  is a miss of the whole, as a damaged entry was. `is_for` compares the
+  modules' texts with the project's, as it did.
+
+The machine code of a whole program, its pack (§6.12), stays keyed by the
+project's folder: it is the one entry a second worktree writes again.
+
+**Concurrency and damage.**
+
+- Two processes that make the same entry write the same bytes under the
+  same name; either rename wins. A reader opens a name that is whole or
+  absent. On Windows, a rename over a file another process has open can
+  fail: `write_entry` gives 0 and the entry is made again next time.
+- Only one process sweeps (`if free`); the others skip the sweep, and none
+  waits. A file a sweep deletes while another process reads it is a miss
+  there.
+- Files being written (`.<name>.<pid>-<n>.prom-tmp`, hidden) are never
+  taken for entries, and are deleted by a sweep when more than an hour old
+  (their writer stopped).
+- A damaged entry (cut, changed, of another format, under a wrong name)
+  fails the key, text or checksum test, and is made again and written
+  over. A store folder that cannot be written (a file in its place, a full
+  disk) makes every command a cold one and changes no output.
+
+**Collection.** `settle` adds what the command wrote to the total in
+`.swept` (its first line, the time of the last sweep and what it left,
+plus a line appended by each command since) and sweeps when the last
+sweep was an hour ago, or the total is over the limit, or there is no
+`.swept`. A sweep deletes other builds' folders none
+of whose files was used for a week, temporary files more than an hour old,
+then, over the limit, files least recently used first down to four fifths
+of the limit (the files of every build counted), and writes `.swept`
+again with what is left. Before the store, a project's `.prom-cache/` had
+its own sweep in Rust (`gc::sweep`, 170 lines) and its own limit
+(`PROM_CACHE_LIMIT`); both are deleted. `gc::retire` removes the layout
+before the store from each project, and from the user's cache folder,
+once a command has written for it.
+
+**Two changes outside the store.**
+
+- *Fields of `folder entry` and `file details` are read typed.*
+  Lowering read a field of a record type it knew (`Type::Record`, a
+  structural type) with `Field`, and any other on `dyn`; the built-in
+  records of S5 (§6.83) have layouts like records, but `kind of e`, `name
+  of e` and `size of e` went through `to_dyn` and a dynamic field read.
+  `store.prom` reads them in every loop over a folder, and with it the
+  selfhost programs fell below the 99.8% typed that
+  `tests/tir.rs` holds them to (48,490 of 48,654 instructions). The
+  built-in records now take the same `Field` (`src/runtime/tir/lower.rs`
+  `field`); results do not change, on either engine.
+- *A write checks links once less.* The checks of a path for S5's
+  operations (`locate_at` in `src/runtime/system.rs`) followed the links
+  of the project's folder on every call, though only a read uses it (a
+  read in the project needs no grant; a write always does). It is now
+  followed for reads only.
+
+**Tests.** `tests/cache.rs`: eight processes filling one empty store at
+once, three rounds, for two projects (each prints what `--no-cache`
+prints, no temporary file is left, every entry is whole: a later run
+writes none of them again); processes reading while others sweep the store down
+to nothing (`PROM_STORE_LIMIT=0`); a second copy of a project reading the
+first one's entries and adding under 64 KB; sweeps of other builds,
+temporary files and the layout before the store, with the answers kept;
+least recently used removal and its order; a warm run that neither writes
+nor sweeps; damaged entries on both engines and with every value `dyn`
+(PROM-166's case); a store that cannot be written; `prom cache size` and
+`clear`, with and without `--store` and `--json`. `src/cache/mod.rs`:
+heads, missing modules, damaged entries before and after they are
+written. `tests/engines.rs`: native code damaged in the store.
+
+**Measured** (macOS, Apple silicon, release builds; the store in a
+temporary folder; `p175/footprint2.sh` and `p175/ab175.py` in the
+maintainers' scratch folder).
+
+- *Bytes on disk.*
+
+  | | Before (`.prom-cache/` per project) | After (the store) |
+  |---|---|---|
+  | `prom check selfhost`, then each of its six programs alone | 71.7 MB | 24.2 MB |
+  | then every example and offline fixture checked, tested and run | 159.7 MB | 35.0 MB |
+  | a second worktree doing all of the above again | +155.0 MB | +0.7 MB |
+  | cargo's `target/` for one checkout, for comparison | 7.8 to 9.1 GB | |
+
+  `prom cache size --store` after the last row: 588 files, 33.6 MB
+  (`selfhost-typed` 29.1 MB, `selfhost` 2.0 MB, `native` 1.8 MB,
+  `prom-asts` 0.5 MB, `typed` 0.2 MB, `selfhost-project` 81 KB).
+
+- *Time* (median of 12 runs, ms, base → this change). *Warm*: every
+  entry there. *Cold, store kept*: this build's entries deleted, the
+  store and its record of sweeps kept (an edit, a new branch). *Cold,
+  empty store*: no store at all (the first command of a new build of
+  prom, once per user), which also sweeps.
+
+SPEED_TABLE
+
+  Where the store is kept, a cold command is as fast as before, or
+  faster: the writer threads overlap the command's work. With no store at
+  all, a small project's first command is 0.3 to 1.5 ms slower: it makes
+  the store's folders, runs `store.prom` for the first time in the
+  process, and sweeps.
+
+- *Equivalence.* EQUIV
+
+- *Sizes.*
+
+  | | Base | This change | Change |
+  |---|---|---|---|
+  | `prom` | 13,306,368 B | 13,400,832 B | +0.71% |
+  | `prom`, stripped | 12,061,296 B | 12,143,984 B | +0.69% |
+  | Seed | 3,537,710 B | 3,575,795 B | +1.08% |
+  | Playground (`wasm-opt -Oz`) | 2,515,005 B | 2,515,395 B | +390 B |
+  | Playground, brotli | 749,026 B | 749,005 B | -21 B |
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

@@ -33,7 +33,7 @@
 //! In processes of their own: executables made by `prom build` do what
 //! `prom run` does, for the flow of each test of each example and fixture;
 //! `prom run` does the same on each engine as with every value `dyn`; and
-//! the caches of native code (`.prom-cache/native/`) are used, repaired
+//! the caches of native code (`native/` in the store) are used, repaired
 //! when damaged, and left alone with `--no-cache`.
 
 use prom::check_json;
@@ -882,7 +882,7 @@ fn compiled(stderr: &str) -> (usize, usize) {
     (num(words[1]), num(words[4]))
 }
 
-/// The cache of native code (`.prom-cache/native/`): a second run finds
+/// The cache of native code (`native/` in the store): a second run finds
 /// every flow compiled there and gives the same output; an entry that was
 /// damaged is compiled again and written again; `--no-cache` neither reads
 /// nor writes it.
@@ -906,6 +906,7 @@ fn compiled_code_is_cached() {
             .args(more)
             .env("PROM_NATIVE_STATS", "1")
             .env("PROM_NATIVE_BACKGROUND", "0")
+            .env("PROM_CACHE_DIR", dir.join(".user"))
             .arg("--native");
         let out = c.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -921,7 +922,8 @@ fn compiled_code_is_cached() {
 
     let entries = || {
         let mut out = vec![];
-        for d in files_in(&prom::cache::gc::build_folder(&dir).join("native")) {
+        let build = dir.join(".user/store").join(prom::cache::gc::build_name());
+        for d in files_in(&build.join("native")) {
             out.extend(files_in(&d));
         }
         out
@@ -954,7 +956,7 @@ fn compiled_code_is_cached() {
     assert_eq!(counts, (n, n), "and are written again");
 
     // `--no-cache`: nothing read, nothing written.
-    std::fs::remove_dir_all(dir.join(".prom-cache")).unwrap();
+    std::fs::remove_dir_all(dir.join(".user/store")).unwrap();
     let (off, counts) = run(&["--no-cache"]);
     assert_eq!(off, want);
     assert_eq!(counts, (n, 0));
