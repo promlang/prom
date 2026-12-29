@@ -607,11 +607,12 @@ fn lowering_takes_the_prom_checkers_types() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Lowering's types worked out by `selfhost/lower.prom` (`PROM_LOWER`,
-/// spec/typed.md §6.82): with `prom` and `compare`, on both engines, `run`,
-/// `test` and `build` of the examples print what they print by default,
-/// `compare` finds no difference, and lower.prom did run; a value that is
-/// not a mode is refused.
+/// Lowering's types, and the TIR of the flows it lowers, worked out by
+/// `selfhost/lower.prom` (`PROM_LOWER`, spec/typed.md §6.82 and §6.87):
+/// with `prom` and `compare`, on both engines, `run`, `test` and `build` of
+/// the examples print what they print by default, `compare` finds no
+/// difference, and lower.prom did run and lower flows; a value that is not
+/// a mode is refused.
 #[test]
 fn lowering_s_types_worked_out_in_prom_are_rusts() {
     // `prom build` links against the runtime library: give it one, the way
@@ -653,6 +654,13 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                     let what = format!("{case:?} in {name} on {engine}, PROM_LOWER={mode}");
                     assert!(
                         got_err.contains("worked out by lower.prom"),
+                        "{what}: {got_err}"
+                    );
+                    // lower.prom says which flows it left to the Rust
+                    // lowering and why: here every flow asks (§6.87).
+                    assert!(
+                        got_err.contains(" by lower.prom, ")
+                            && got_err.contains(" in Rust for `ask`"),
                         "{what}: {got_err}"
                     );
                     assert_eq!(want_out, got_out, "stdout of {what}");
@@ -702,6 +710,16 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 got_err.contains("worked out by lower.prom"),
                 "{what}: {got_err}"
             );
+            // lower.prom lowered flows itself, compared byte for byte with
+            // the Rust lowering's (§6.87).
+            let by_prom: usize = got_err
+                .lines()
+                .filter_map(|l| {
+                    let (_, rest) = l.split_once(" us: ")?;
+                    rest.split_once(" by lower.prom")?.0.parse::<usize>().ok()
+                })
+                .sum();
+            assert!(by_prom > 0, "{what}: {got_err}");
             assert_eq!(want_out, got_out, "{what}");
             assert_eq!(want.status.code(), got.status.code(), "{what}: {got_err}");
             let _ = std::fs::remove_dir_all(&dir);

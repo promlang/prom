@@ -2570,7 +2570,10 @@ impl<'p> Runtime<'p, '_> {
         let TreeDecl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
             panic!("declaration {decl} of module {m} is not a flow");
         };
-        let tir = lower::lower(self, m, decl, flow, layouts, dynamic);
+        let tir = match self.prom_lowered(m, decl, flow, layouts, dynamic) {
+            Some(t) => t,
+            None => lower::lower(self, m, decl, flow, layouts, dynamic),
+        };
         let v = Verifier {
             tir: &tir,
             types: self.checked_types(),
@@ -2584,6 +2587,106 @@ impl<'p> Runtime<'p, '_> {
             );
         }
         tir
+    }
+
+    /// The TIR `selfhost/lower.prom` made of flow `flow` (declaration
+    /// `decl` of module `m`), with `PROM_LOWER` set to `prom` or
+    /// `compare` (spec/typed.md §6.87): read, each register placed in the
+    /// frame and the shape of each input made, as lowering in Rust does.
+    /// With `compare`, the flow is lowered in Rust too and both TIRs are
+    /// compared byte for byte; a difference stops the process. `None`
+    /// when lower.prom left the flow to the Rust lowering, or was not run.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prom_lowered(
+        &self,
+        m: usize,
+        decl: usize,
+        flow: &'p crate::ast::FlowDecl,
+        layouts: &Layouts,
+        dynamic: bool,
+    ) -> Option<Tir> {
+        use crate::prom_types::{LowerMode, lower_failed, lower_mode};
+        if dynamic || lower_mode() == LowerMode::Rust {
+            return None;
+        }
+        let types = self.checked_types();
+        let Ok(bytes) = types.prom_tir(flow)? else {
+            return None;
+        };
+        let Some((mut tir, _)) = keep::read_any_tir(types.len(), m, decl, bytes) else {
+            lower_failed(&format!(
+                "lower.prom gave TIR of flow `{}` that cannot be read",
+                flow.name.name
+            ))
+        };
+        refit_frame(&mut tir, layouts);
+        let mut inputs = std::mem::take(&mut tir.bridge.inputs).into_vec();
+        for (_, ty, shape) in inputs.iter_mut() {
+            *shape = crate::typed::schema_of(self, self.p, types, *ty);
+        }
+        tir.bridge.inputs = inputs.into();
+        if lower_mode() == LowerMode::Compare {
+            let want = lower::lower(self, m, decl, flow, layouts, false);
+            let (a, b) = (keep::encode_any_tir(&want), keep::encode_any_tir(&tir));
+            if a != b {
+                let at = match (&a, &b) {
+                    (Some(a), Some(b)) => {
+                        a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
+                    }
+                    _ => 0,
+                };
+                lower_failed(&format!(
+                    "the TIR of flow `{}` (module {m}, declaration {decl}) differs between Rust (want) and lower.prom (got), from byte {at}:\n--- want\n{}\n--- got\n{}",
+                    flow.name.name,
+                    want.dump(types, layouts, self.p),
+                    tir.dump(types, layouts, self.p)
+                ));
+            }
+            return Some(want);
+        }
+        Some(tir)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn prom_lowered(
+        &self,
+        _: usize,
+        _: usize,
+        _: &'p crate::ast::FlowDecl,
+        _: &Layouts,
+        _: bool,
+    ) -> Option<Tir> {
+        None
+    }
+
+    /// `PROM_TYPED_STATS`: how many of `flows` lower.prom lowered, and why
+    /// it left each other one to the Rust lowering (spec/typed.md §6.87).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prom_lowered_stats(&self, flows: &[(usize, usize)], us: u128) {
+        if std::env::var_os("PROM_TYPED_STATS").is_none() {
+            return;
+        }
+        let types = self.checked_types();
+        let (mut by_prom, mut not_asked) = (0, 0);
+        let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+        for &(m, d) in flows {
+            let TreeDecl::Flow(f) = &self.p.modules[m].ast.decls[d] else {
+                continue;
+            };
+            match types.prom_tir(f) {
+                Some(Ok(_)) => by_prom += 1,
+                Some(Err(why)) => *left.entry(why).or_default() += 1,
+                None => not_asked += 1,
+            }
+        }
+        let mut line = format!("typed: {} flows lowered in {us} us", flows.len());
+        if not_asked < flows.len() {
+            let _ = write!(line, ": {by_prom} by lower.prom");
+            for (why, n) in &left {
+                let _ = write!(line, ", {n} in Rust for {why}");
+            }
+        }
+        eprintln!("{line}");
     }
 
     /// The TIR of every flow of the project, in the order they are
@@ -2814,12 +2917,16 @@ impl<'p> Runtime<'p, '_> {
         // of its own (lowering only reads the project).
         let (p, ai) = (self.p, self.ai);
         let shared = SharedLayouts(layouts);
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
         let mut made: Vec<Option<Tir>> = flows.iter().map(|_| None).collect();
         par_each(&mut made, |k, out| {
             let rt = Runtime::new(p, ai);
             let (m, d) = flows[k];
             *out = Some(rt.tir_lowered(m, d, shared.get(), false));
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prom_lowered_stats(&flows, started.elapsed().as_micros());
         made.into_iter().map(|t| t.expect("lowered")).collect()
     }
 

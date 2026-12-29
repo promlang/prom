@@ -15660,6 +15660,139 @@ maintainers' scratch folder).
   | Playground (`wasm-opt -Oz`) | 2,515,005 B | 2,515,395 B | +390 B |
   | Playground, brotli | 749,026 B | 749,005 B | -21 B |
 
+### 6.87. Lowering in prom: expressions and statements (PROM-176)
+
+Step 7b of PROM-156. §6.82 to §6.85 moved lowering's *types* to
+`selfhost/lower.prom`; Rust still turned every flow's body into TIR
+(`src/runtime/tir/lower.rs`). With `PROM_LOWER=prom` or `compare`,
+`lower.prom` now lowers the flows itself and hands Rust their TIR in the
+lowered program's own format (spec/tir-codec.md §7), which Rust only
+reads. The default (`PROM_LOWER` unset or `rust`) is unchanged: it runs
+none of `lower.prom`.
+
+**What lower.prom lowers.** A flow's inputs, variables and the flags of
+the variables that may be unset; every value but a record written out and
+`with` (literals, lists, variables, fields, `item`, operators, the
+built-ins and the kernels, the system's operations and what they fail
+with, `try`, `or stop`, `outcome of`, `otherwise`, `as` and the
+fixed-width numbers, `bytes`, conditions with `is one of` and the
+switches they make); and every line but `when`, `together` and `ask`
+(`set`, `set t[k]`, `add`, `remove`, `if`, the four
+kinds of `for each`, `repeat`, `run`, `hand over to`, `finish`, `fail`,
+`stop with`, locks and their release on every way out). Then what Rust's
+`finish` does to the blocks: jumps forwarded, blocks no path reaches left
+out, blocks and registers numbered again in the same order. The
+`R_*` reasons a flow's dynamic steps are counted under, the constants,
+texts, lists, calls and switches are kept in the order Rust keeps them,
+so the two TIRs are equal byte for byte: no part of the format had to be
+compared as a set.
+
+**What it leaves to Rust, and says so.** A flow with a record written
+out, `with`, `when`, `together` or `ask` (step 7c), or a field of a
+choice whose place among its options is not known, is lowered in Rust,
+as before; `lower.prom` says why for each one, and `PROM_TYPED_STATS`
+counts them:
+
+```
+typed: 1020 flows lowered in 6445 us: 444 by lower.prom, 190 in Rust for `when`, 130 in Rust for `with`, 256 in Rust for a record written out
+```
+
+**How it is carried.** The bytes of flow types (spec/tir-codec.md §9)
+are version 2: after the flows' types, each flow again with either its
+TIR or why there is none. The check gives `lower.prom` what its TIR
+names that the trees do not carry: each module's path (`Fail` and
+`stop` say where they are) and `max_repeat`. `lower.prom` lowers after
+it has worked out the types of every flow, keeping of each flow what
+lowering reads (the type, the next value and whether it may be unset
+for each value, the variables and their types, the targets and what
+each `run` sets). Three things are left for Rust to fill as it reads,
+because they come from the layouts of the record types, which the
+lowering in Rust does not decide either: every register's place in the
+frame and the frame's size (`refit_frame`, as for a kept program), and
+the shape of each input of the bridge. Then the TIR is verified like
+any other.
+
+**Compared.** With `PROM_LOWER=compare` each flow `lower.prom` lowered
+is lowered in Rust too and the two are encoded and compared byte for
+byte (`encode_any_tir`); the first difference stops the command with
+exit code 101, the byte where it starts and both TIRs. The sweep of
+§6.82 (every `.prom` file and folder of the repository and of v0.9.0,
+v0.12.0 and v0.15.0: 1,325 targets, 3,768 commands, of which 745
+lowered a project) lowered 17,141 flows in prom and left 11,783 to Rust,
+and found no difference on either engine (`native`, `vm`); with
+`PROM_LOWER=prom`, no failure.
+
+**Measured.** Release builds on macOS arm64 (base 06f11d5), `run
+lexer.prom` on a copy of the base's `selfhost/`, empty caches, runs
+alternated at random. The machine was heavily loaded throughout (load
+average 10 to 900 on 10 cores), so wall times spread widely; the CPU time
+of the process is steadier and is given too.
+
+- *End to end*, ms: medians of 41 runs each, two series, run when the
+  load average was 26 to 60:
+
+  | | `PROM_LOWER` unset | `rust` | `prom` |
+  |---|---|---|---|
+  | base | 262.3, 275.9 | 274.3, 286.9 | 285.0, 295.3 |
+  | this change | 268.0, 272.3 | 276.3, 279.5 | 301.5, 306.2 |
+
+  CPU time (medians, ms): base 482, 472 / 482, 479 / 490, 480; this
+  change 483, 482 / 489, 476 / 512, 510. The default path and `rust` are
+  unchanged within the noise (the quartiles of each cell are some 40 ms
+  apart); `prom` is about 25 ms (9%) slower than `rust` in wall time and
+  30 ms in CPU time, where it was 4% slower before.
+- *Inside the run* (`PROM_TYPED_STATS`, 15 runs each, medians): Rust
+  reads lower.prom's bytes in 7.4 ms (types and TIR; it was 7.3 for the
+  types alone) against 17.3 ms for Rust's own `types`; the TIR of the
+  whole project is made in 11.3 ms with `prom` and 12.0 with `rust`
+  (both lower the flows `lower.prom` leaves, in parallel). The cost is
+  in the check: a profile puts `tirs_of` at about 11 to 16% of the
+  check's thread, some 40 ms with the profiler on, against about 25%
+  for `types_of`.
+- *Sizes.*
+
+  | | Base | This change | Change |
+  |---|---|---|---|
+  | `prom` | 13,418,576 B | 14,396,592 B | +7.3% |
+  | Seed (against main 3f2cdc6) | 3,610,428 B | 4,377,740 B | +21.3% |
+  | Playground (`wasm-opt -Oz`) | 2,542,119 B | 2,542,112 B | 0.0% |
+  | Playground, brotli | 757,958 B | 756,438 B | -0.2% |
+
+  `lower.prom` grew from 2,574 to about 6,700 lines; the playground
+  leaves it out (§6.69).
+
+**Still slower than Rust, and why.** The aim was `prom` no slower than
+`rust`; it is not reached in this step.
+
+- *Lowering runs on one thread, inside the check.* Rust lowers the
+  flows in parallel, after the check, in about 12 ms of wall time for
+  the selfhost project; `lower.prom` lowers its 359 flows (of the 845 of the copy timed) one
+  after the other on the check's thread, which every command waits for. Until 7c
+  the Rust lowering still runs for the other 486 flows as well, so
+  nothing of it is saved yet.
+- *Bytes are written a byte at a time.* `finish_tir` and `put_inst`
+  write each number with `add byte`, each a call into the kernel (a
+  third of `tirs_of`'s samples are in the kernels, most of them there).
+  Writing LEB numbers inline in `bytes` would remove most of it.
+- *Names are text.* Variables, targets of `run` and built-ins are found
+  by their names (`vars`, `present`, `target_of`, `op_of`); a target's
+  flow is now found in a table made once per project, not by a walk of
+  its module's declarations, and a block's reach by a queue, not a list
+  cut down at each step. Handing over numbers instead of texts (the
+  checker's types, the names of variables) was not done here: with
+  lowering in prom the lookups it would remove are a small part of what
+  is left.
+- *The tests of the language server take longer.* `lower.prom` is the
+  biggest file of the selfhost project, which
+  `truncated_examples_never_panic` cuts at 40 places and checks whole
+  each time.
+
+**What is left.** Step 7c: records written out, `with`, `when`,
+`together` and `ask` in `lower.prom`, so that it lowers every flow and
+the Rust lowering is no longer needed for any. Step 8: `prom` the
+default, then (step 9) `src/runtime/tir/lower.rs`, `src/prom_types.rs`
+and the Rust AST removed.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

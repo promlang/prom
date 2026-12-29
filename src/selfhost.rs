@@ -1727,6 +1727,9 @@ impl Session {
             },
         };
         let lowering = Some(m) == selfhost().lower;
+        if lowering {
+            inputs.extend(crate::prom_types::lowering_inputs(p));
+        }
         let (out, taken) = match self.run_typed(m, flow, inputs, given, take) {
             Err(e) if lowering => {
                 crate::prom_types::lower_failed(&format!("the check with lower.prom failed: {e}"))

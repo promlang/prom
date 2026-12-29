@@ -760,7 +760,7 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
     let stop = |e: String| -> ! { lower_failed(&e) };
     let stats = std::env::var_os("PROM_TYPED_STATS").is_some();
     let started = std::time::Instant::now();
-    let from_prom = from_prom(p, typing).unwrap_or_else(|e| stop(e));
+    let mut from_prom = from_prom(p, typing).unwrap_or_else(|e| stop(e));
     if stats {
         eprintln!(
             "typed: lowering's types worked out by lower.prom in {} us",
@@ -771,7 +771,7 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
         return Ok(from_prom);
     }
     let started = std::time::Instant::now();
-    let from_rust = types(p, typing)?;
+    let mut from_rust = types(p, typing)?;
     if stats {
         eprintln!(
             "typed: lowering's types worked out in Rust in {} us",
@@ -783,6 +783,9 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
             "the types lowering takes differ between Rust (want) and lower.prom (got):\n{d}"
         ));
     }
+    // The flows lower.prom lowered, compared with those lowered in Rust
+    // as each is lowered (spec/typed.md §6.87).
+    from_rust.take_prom_tirs(&mut from_prom);
     Ok(from_rust)
 }
 
@@ -819,14 +822,13 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
         })
         .collect();
     let started = std::time::Instant::now();
-    let out = crate::selfhost::lower_run(
-        "flow_types",
-        vec![
-            ("sources", Value::list(sources)),
-            ("typing", typing.clone()),
-        ],
-    )
-    .map_err(|e| format!("lower.prom failed: {e}"))?;
+    let mut inputs = vec![
+        ("sources", Value::list(sources)),
+        ("typing", typing.clone()),
+    ];
+    inputs.extend(lowering_inputs(p));
+    let out = crate::selfhost::lower_run("flow_types", inputs)
+        .map_err(|e| format!("lower.prom failed: {e}"))?;
     let Value::Bytes(b) = out else {
         return Err("lower.prom gave what is not bytes".into());
     };
@@ -838,6 +840,22 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
         );
     }
     Ok(b.as_slice().to_vec())
+}
+
+/// What `selfhost/lower.prom` needs of `p` besides its trees and types to
+/// lower its flows (spec/typed.md §6.87): the path of each module's file,
+/// as a message of the TIR names it, and `max_repeat`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lowering_inputs(p: &Project) -> Vec<(&'static str, Value)> {
+    let paths = p
+        .modules
+        .iter()
+        .map(|m| Value::text(p.sources.get(m.file).path.display().to_string().as_str()))
+        .collect();
+    vec![
+        ("paths", Value::list(paths)),
+        ("max_repeat", Value::Int(p.config.max_repeat as i64)),
+    ]
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -884,7 +902,7 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
     if r.str() != Some(FLOW_TYPES) {
         return Err("lower.prom gave bytes that are not flow types".into());
     }
-    if r.uint() != Some(1) {
+    if r.uint() != Some(2) {
         return Err("lower.prom gave flow types of another version".into());
     }
     // A number that is not a count (a module, a declaration, a node).
@@ -934,7 +952,9 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
         stmts: vec![],
         exprs: vec![],
     };
+    let mut lowered = Vec::with_capacity(flows.len());
     for (m, d, f) in flows {
+        lowered.push((m, d, f));
         if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
             return Err(format!(
                 "lower.prom gave the types of another flow than `{}`",
@@ -1014,6 +1034,27 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
         if unsound {
             types.set_unsound(f);
         }
+    }
+    // Version 2: the TIR of each flow lower.prom lowered, or why it left
+    // the flow to the Rust lowering (spec/typed.md §6.87).
+    if r.len().ok_or_else(cut)? != lowered.len() {
+        return Err("lower.prom lowered another number of flows than the project has".into());
+    }
+    for (m, d, f) in lowered {
+        if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
+            return Err(format!(
+                "lower.prom gave the TIR of another flow than `{}`",
+                f.name.name
+            ));
+        }
+        let tir = match r.bool().ok_or_else(cut)? {
+            true => {
+                let n = r.len().ok_or_else(cut)?;
+                Ok(r.bytes(n).ok_or_else(cut)?.into())
+            }
+            false => Err(r.string().ok_or_else(cut)?.into()),
+        };
+        types.set_prom_tir(f, tir);
     }
     if !r.at_end() {
         return Err(cut());

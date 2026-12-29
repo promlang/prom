@@ -618,18 +618,19 @@ first time the module's declarations are read.
 processes (typed.md §6.10), its type table first, read on a thread of its own
 while the project is checked; a program that asks is kept too.
 
-## 9. Flow types (PROM-169)
+## 9. Flow types (PROM-169, PROM-176)
 
 What `selfhost/lower.prom` gives Rust (`flow_types`, spec/typed.md §6.82):
 the types a project's flows are lowered with, worked out in prom from the
-parser's trees and the checker's log of types. It is not kept anywhere:
-Rust reads it at once (`prom_types::decode`) into the same `Types` the
-Rust replay of the log makes (`prom_types::types`, then
+parser's trees and the checker's log of types, and since version 2 the
+TIR of each flow it lowers itself (spec/typed.md §6.87). It is not kept
+anywhere: Rust reads it at once (`prom_types::decode`) into the same
+`Types` the Rust replay of the log makes (`prom_types::types`, then
 `Types::finish_flow` for each flow), and lowers with it.
 
 ```
 str      magic        "prom flow types"
-uint     version      1
+uint     version      2
          the type table, as §4 writes it (its own version, 6, first);
          no record type closed
 list flow             every flow of the project, in the order of the
@@ -661,6 +662,23 @@ run:
   uint     number
   list uint             the names it sets, each by its place in the list of
                         names the flow makes, in order
+
+then (version 2):
+list lowered          every flow of the project again, in the same order
+
+lowered:
+  uint     module       its module's number
+  uint     place        its place among the module's declarations
+  bool     made         yes: lower.prom lowered it, then its TIR;
+                        no: it is left to the Rust lowering, then why
+  bytes    tir          (made) how many bytes, then the flow's TIR as
+                        §7 writes it (`encode_any_tir`), with three parts
+                        left for Rust to fill as it reads it: every
+                        register's place in the frame and the frame's size
+                        are 0, and no input of the bridge has a shape
+  str      why          (not made) the first thing in the flow lower.prom
+                        does not lower yet (`a record written out`,
+                        `with`, `when`, ...)
 ```
 
 **Numbers.** A flow's values and statements are numbered from 0 in the
