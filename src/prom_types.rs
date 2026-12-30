@@ -722,9 +722,8 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
 /// Where lowering takes its types and TIR from (`PROM_LOWER`, spec/typed.md
 /// §6.82, §6.91): `selfhost/lower.prom` (`prom`, the default), the
 /// lowering in Rust from what the checker gives (`rust`, kept as a way
-/// back), or both, stopping on the first difference (`compare`). A flow
-/// lowered with every value `dyn` (§6.74) is lowered in Rust whatever it
-/// says.
+/// back), or both, stopping on the first difference (`compare`). It says
+/// the same of the flows lowered with every value `dyn` (§6.74, §6.93).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LowerMode {
@@ -793,12 +792,11 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
         );
     }
     // A flow lower.prom left to the Rust lowering is lowered with the
-    // types of its variables as Rust works them out: lower.prom reads a
-    // task's, a channel's and a cell's as `dyn`, with which Rust would
-    // lower `for each` over a channel as over a list. So the project's
-    // types are then Rust's, with the TIR lower.prom made of every other
-    // flow, as with `compare`, which checks that both agree (spec/typed.md
-    // §6.91, step 8).
+    // types of its variables as Rust works them out. So the project's types
+    // are then Rust's, with the TIR lower.prom made of every other flow, as
+    // with `compare`, which checks that both agree (spec/typed.md §6.91,
+    // step 8). Since §6.93 lower.prom lowers tasks, channels and shared
+    // cells too, and no flow of the sweep is left to Rust.
     if mode == LowerMode::Prom && !from_prom.prom_left_any() {
         return Ok(from_prom);
     }
@@ -965,6 +963,89 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
         );
     }
     Ok(b.as_slice().to_vec())
+}
+
+/// The flows `roots` of `p` (by module and declaration; none: every flow
+/// lowering keeps) and every flow they run, in turn, lowered with every
+/// value `dyn` by `selfhost/lower.prom`
+/// (spec/typed.md §6.93), in the order [`crate::runtime::Runtime`] takes
+/// them: each flow's module, its place and its TIR, or why lower.prom did
+/// not lower it. With what the prom checker gave of `p`'s types when they
+/// were read ([`crate::runtime::Shapes::keep_typing`]), or, when they were
+/// not (the project's typed program was taken from its cache), what it
+/// gives when it checks `p` again; the files are read by the prom parser
+/// again.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dynamic_tirs(p: &Project, roots: &[(usize, usize)]) -> Result<DynamicTirs, String> {
+    let typing = match p.shapes.lowered_with() {
+        Some(typing) => typing,
+        None => {
+            let typing = crate::selfhost::typing_of(p)
+                .ok_or("the prom checker gave no types to lower the flows with")?;
+            p.shapes.keep_typing(typing.clone());
+            typing
+        }
+    };
+    let sources: Vec<Value> = p
+        .modules
+        .iter()
+        .map(|m| {
+            crate::selfhost::record(vec![
+                ("name", Value::text(m.rel.as_str())),
+                ("source", Value::text(p.sources.get(m.file).text())),
+            ])
+        })
+        .collect();
+    let roots = roots
+        .iter()
+        .map(|&(m, d)| Value::Int(((m as i64) << 16) | d as i64))
+        .collect();
+    let mut inputs = vec![
+        ("sources", Value::list(sources)),
+        ("typing", typing),
+        ("roots", Value::list(roots)),
+    ];
+    inputs.extend(lowering_inputs(p));
+    let out = crate::selfhost::lower_run("dynamic_tirs", inputs)
+        .map_err(|e| format!("lower.prom failed: {e}"))?;
+    let Value::Bytes(b) = out else {
+        return Err("lower.prom gave what is not bytes".into());
+    };
+    read_tirs(b.as_slice())
+}
+
+/// Flows lowered by `selfhost/lower.prom`: each one's module, its place
+/// and its TIR, or why it was not lowered.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type DynamicTirs = Vec<(usize, usize, Result<Vec<u8>, String>)>;
+
+/// [`DynamicTirs`] from the bytes `selfhost/lower.prom` writes them as
+/// (spec/tir-codec.md §9: how many, then for each its module, its place,
+/// and 1 with its TIR or 0 with why).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_tirs(bytes: &[u8]) -> Result<DynamicTirs, String> {
+    use crate::cache::bytes::Reader;
+    let cut = || "the TIR lower.prom gave is cut short".to_string();
+    let mut r = Reader::new(bytes);
+    let num = |r: &mut Reader| r.uint().and_then(|n| usize::try_from(n).ok());
+    let n = r.len().ok_or_else(cut)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let m = num(&mut r).ok_or_else(cut)?;
+        let d = num(&mut r).ok_or_else(cut)?;
+        let tir = match r.bool().ok_or_else(cut)? {
+            true => {
+                let n = r.len().ok_or_else(cut)?;
+                Ok(r.bytes(n).ok_or_else(cut)?.to_vec())
+            }
+            false => Err(r.string().ok_or_else(cut)?.to_string()),
+        };
+        out.push((m, d, tir));
+    }
+    if !r.at_end() {
+        return Err(cut());
+    }
+    Ok(out)
 }
 
 /// What `selfhost/lower.prom` needs of `p` besides its trees and types to

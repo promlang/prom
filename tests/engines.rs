@@ -1711,8 +1711,8 @@ fn processes_on_every_engine() {
 
 /// Tasks, channels and shared cells (spec/system.md §12): the tests of
 /// tests/fixtures/offline/tasks pass and print the same on every engine,
-/// every value `dyn`, with lowering in prom (the default), compared with
-/// Rust's and in Rust; a
+/// every value `dyn`, with lowering in prom (the default) and compared
+/// with Rust's, typed and with every value `dyn` (spec/typed.md §6.93); a
 /// program whose tasks all wait stops with the deadlock error, which names
 /// each wait, on every engine and in an executable, which also runs the
 /// pool as `prom run` does.
@@ -1736,11 +1736,20 @@ fn tasks_on_every_engine() {
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
             "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            "every value dyn, lowering in prom" => cmd
+                .env("PROM_ENGINE", "vm")
+                .env("PROM_EVERY_FLOW_DYN", "1")
+                .env("PROM_LOWER", "compare"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         ran(cmd.output().unwrap())
     };
-    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    let mut engines = vec![
+        "vm",
+        "every value dyn",
+        "lowering in prom",
+        "every value dyn, lowering in prom",
+    ];
     if Engine::native_available() {
         engines.push("native");
     }

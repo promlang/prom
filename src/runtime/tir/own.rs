@@ -35,7 +35,7 @@
 //! - **`together`.** Each branch borrows what the flow holds when it
 //!   starts; what a branch makes it drops or yields.
 
-use super::lower::{inst_regs, term_regs_mut};
+use super::regs::{inst_regs, term_regs_mut};
 use super::*;
 use crate::typed::Kind;
 use std::collections::{HashMap, HashSet};

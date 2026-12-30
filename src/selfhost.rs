@@ -1975,6 +1975,7 @@ impl TypedReads {
 /// Drop `v` on a thread of its own: the trees read from
 /// `.prom-cache/selfhost/` are a million values, a few milliseconds to let
 /// go that the command need not wait for (the process may end first).
+#[cfg(not(target_arch = "wasm32"))]
 fn drop_later<T: Send + 'static>(v: T) {
     // When no thread can be started, the closure, and `v`, are dropped here.
     let _ = std::thread::Builder::new()
@@ -2257,8 +2258,11 @@ fn prom_types(p: &Project) -> crate::types::Types {
             started.elapsed().as_micros()
         );
     }
-    // What is no longer needed, let go of on another thread.
-    drop_later(typing);
+    // Kept for the flows lowered with every value `dyn` (spec/typed.md
+    // §6.93): only a count is taken. Not in the playground, which lowers
+    // in Rust.
+    #[cfg(not(target_arch = "wasm32"))]
+    p.shapes.keep_typing(typing);
     match types {
         Ok(types) => types,
         Err(e) => {
@@ -2282,7 +2286,9 @@ fn types_again(p: &Project) -> crate::types::Types {
         .typing(true);
         s.check(p, &[], "")?;
         let typing = s.take_typing().ok_or("the prom checker gave no types")?;
-        crate::prom_types::types_lowering(p, &typing)
+        let types = crate::prom_types::types_lowering(p, &typing);
+        p.shapes.keep_typing(typing);
+        types
     });
     match out {
         Ok(types) => types,
@@ -2324,7 +2330,9 @@ pub fn types_of_project(p: &Project) -> crate::types::Types {
         let mut s = Session::once().typing(true);
         s.check(p, &[], "")?;
         let typing = s.take_typing().ok_or("the prom checker gave no types")?;
-        crate::prom_types::types_lowering(p, &typing)
+        let types = crate::prom_types::types_lowering(p, &typing);
+        p.shapes.keep_typing(typing);
+        types
     });
     match out {
         Ok(types) => types,

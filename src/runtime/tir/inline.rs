@@ -365,7 +365,7 @@ fn put_in_place(
     let mut set = vec![false; c.regs.len()];
     for cb in &c.blocks {
         for i in &cb.code {
-            if let Some(d) = lower::dst_of(i) {
+            if let Some(d) = super::regs::dst_of(i) {
                 set[d as usize] = true;
             }
             if let Inst::Push { list: d, .. }
@@ -479,7 +479,7 @@ fn put_in_place(
             .iter()
             .map(|i| {
                 let mut i = *i;
-                lower::inst_regs(&mut i, &mut |r| *r = reg(*r));
+                super::regs::inst_regs(&mut i, &mut |r| *r = reg(*r));
                 match &mut i {
                     Inst::Const { k, .. } => *k += k0,
                     Inst::Kernel { args, .. } | Inst::List { items: args, .. } => *args += l0,

@@ -38,10 +38,14 @@ mod lift;
 mod lower;
 mod lower_decls;
 pub(crate) mod lowered;
-pub(crate) use lower::R_NEVER;
-pub(crate) use lower::walk_stmts;
+mod regs;
+mod walk;
+/// A conversion that fails whatever the value: the flow runs with every
+/// value `dyn` (`tvm::NEVER_FITS`).
+pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
 pub use lower_decls::type_name;
 pub(crate) use lower_decls::{lower_decls, parts as name_parts};
+pub(crate) use walk::walk_stmts;
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -1410,7 +1414,7 @@ impl Tir {
         used: &mut impl FnMut(Reg),
         def: &mut impl FnMut(Reg),
     ) {
-        let dst = lower::dst_of(i);
+        let dst = regs::dst_of(i);
         let in_place = matches!(
             i,
             Inst::With { .. }
@@ -1421,7 +1425,7 @@ impl Tir {
         );
         let mut copy = *i;
         let mut seen_dst = false;
-        lower::inst_regs(&mut copy, &mut |r| {
+        regs::inst_regs(&mut copy, &mut |r| {
             // The destination is named first; it is read too when it is
             // changed in place.
             if Some(*r) == dst && !seen_dst && !in_place {
@@ -1454,7 +1458,7 @@ impl Tir {
 
     /// Calls `f` on every register terminator `t` reads.
     pub(crate) fn term_uses(&self, t: &Term, f: &mut impl FnMut(Reg)) {
-        lower::term_regs(t, f)
+        regs::term_regs(t, f)
     }
 
     /// How many copies, drops and moves ownership made ([`OwnCounts`]).
@@ -2576,6 +2580,11 @@ impl<'p> Runtime<'p, '_> {
             Some(t) => t,
             None => lower::lower(self, m, decl, flow, layouts, dynamic),
         };
+        self.verified(tir, layouts)
+    }
+
+    /// `tir`, verified (a failure panics, naming the flow).
+    fn verified(&self, tir: Tir, layouts: &Layouts) -> Tir {
         let v = Verifier {
             tir: &tir,
             types: self.checked_types(),
@@ -2584,7 +2593,7 @@ impl<'p> Runtime<'p, '_> {
         if let Err(e) = v.verify() {
             panic!(
                 "the TIR of flow `{}` is not sound: {e}\n{}",
-                flow.name.name,
+                tir.name,
                 tir.dump(self.checked_types(), layouts, self.p)
             );
         }
@@ -2607,7 +2616,7 @@ impl<'p> Runtime<'p, '_> {
         layouts: &Layouts,
         dynamic: bool,
     ) -> Option<Tir> {
-        use crate::prom_types::{LowerMode, lower_failed, lower_mode};
+        use crate::prom_types::{LowerMode, lower_mode};
         if dynamic || lower_mode() == LowerMode::Rust {
             return None;
         }
@@ -2615,10 +2624,33 @@ impl<'p> Runtime<'p, '_> {
         let Ok(bytes) = types.prom_tir(flow)? else {
             return None;
         };
+        let tir = self.read_prom_tir(m, decl, &flow.name.name, bytes, layouts);
+        if lower_mode() == LowerMode::Compare {
+            let want = lower::lower(self, m, decl, flow, layouts, false);
+            self.same_tir(&want, &tir, layouts, "");
+            return Some(want);
+        }
+        Some(tir)
+    }
+
+    /// The TIR `selfhost/lower.prom` made of flow `name` (declaration
+    /// `decl` of module `m`), read from `bytes`: each register placed in
+    /// the frame, what each question is told and the shape of each input
+    /// made, as lowering in Rust does. Bytes that cannot be read stop the
+    /// process ([`crate::prom_types::lower_failed`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_prom_tir(
+        &self,
+        m: usize,
+        decl: usize,
+        name: &str,
+        bytes: &[u8],
+        layouts: &Layouts,
+    ) -> Tir {
+        let types = self.checked_types();
         let Some((mut tir, _)) = keep::read_any_tir(types.len(), m, decl, bytes) else {
-            lower_failed(&format!(
-                "lower.prom gave TIR of flow `{}` that cannot be read",
-                flow.name.name
+            crate::prom_types::lower_failed(&format!(
+                "lower.prom gave TIR of flow `{name}` that cannot be read"
             ))
         };
         refit_frame(&mut tir, layouts);
@@ -2630,26 +2662,7 @@ impl<'p> Runtime<'p, '_> {
             *shape = crate::typed::schema_of(self, self.p, types, *ty);
         }
         tir.bridge.inputs = inputs.into();
-        if lower_mode() == LowerMode::Compare {
-            let want = lower::lower(self, m, decl, flow, layouts, false);
-            let (a, b) = (keep::encode_any_tir(&want), keep::encode_any_tir(&tir));
-            if a != b {
-                let at = match (&a, &b) {
-                    (Some(a), Some(b)) => {
-                        a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
-                    }
-                    _ => 0,
-                };
-                lower_failed(&format!(
-                    "the TIR of flow `{}` (module {m}, declaration {decl}) differs between Rust (want) and lower.prom (got), from byte {at}:\n--- want\n{}\n--- got\n{}",
-                    flow.name.name,
-                    want.dump(types, layouts, self.p),
-                    tir.dump(types, layouts, self.p)
-                ));
-            }
-            return Some(want);
-        }
-        Some(tir)
+        tir
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -2662,6 +2675,31 @@ impl<'p> Runtime<'p, '_> {
         _: bool,
     ) -> Option<Tir> {
         None
+    }
+
+    /// Stops the process ([`crate::prom_types::lower_failed`]) when `got`
+    /// (lowered by `selfhost/lower.prom`) is not `want` (lowered in Rust),
+    /// byte for byte, with `how` they were lowered.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn same_tir(&self, want: &Tir, got: &Tir, layouts: &Layouts, how: &str) {
+        let (a, b) = (keep::encode_any_tir(want), keep::encode_any_tir(got));
+        if a == b && (want.module, want.decl) == (got.module, got.decl) {
+            return;
+        }
+        let at = match (&a, &b) {
+            (Some(a), Some(b)) => a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count(),
+            _ => 0,
+        };
+        let types = self.checked_types();
+        crate::prom_types::lower_failed(&format!(
+            "the TIR of flow `{}` (module {}, declaration {}){how} differs between Rust (want) and lower.prom (got, `{}`), from byte {at}:\n--- want\n{}\n--- got\n{}",
+            want.name,
+            want.module,
+            want.decl,
+            got.name,
+            want.dump(types, layouts, self.p),
+            got.dump(types, layouts, self.p)
+        ));
     }
 
     /// `PROM_TYPED_STATS`: how many of `flows` lower.prom lowered, and why
@@ -2852,15 +2890,115 @@ impl<'p> Runtime<'p, '_> {
         layouts: &Layouts,
         roots: &[(usize, usize)],
     ) -> Result<Vec<Tir>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let carried = self.carried_dynamic().transpose()?;
+        #[cfg(target_arch = "wasm32")]
+        let carried: Option<&std::collections::HashMap<(usize, usize), Tir>> = None;
+        // Lowered by `selfhost/lower.prom` (spec/typed.md §6.93); with
+        // `PROM_LOWER=compare`, in Rust too, and compared.
+        #[cfg(not(target_arch = "wasm32"))]
+        if carried.is_none()
+            && crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Rust
+        {
+            return Ok(self.prom_dynamic(layouts, roots));
+        }
+        self.rust_dynamic_each(layouts, roots, carried)
+    }
+
+    /// The flows `roots` and every flow they run, lowered with every value
+    /// `dyn` by `selfhost/lower.prom`, in the order
+    /// [`Runtime::tir_dynamic_each`] takes them, each verified. A flow it
+    /// cannot lower, or with `PROM_LOWER=compare` one lowered otherwise in
+    /// Rust, stops the process ([`crate::prom_types::lower_failed`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prom_dynamic(&self, layouts: &Layouts, roots: &[(usize, usize)]) -> Vec<Tir> {
+        use crate::prom_types::lower_failed;
+        let started = std::time::Instant::now();
+        // Every flow of the project, lowered by lower.prom the first time
+        // one runs with every value `dyn` (it reads the project's files and
+        // works its types out again, so once), then read here for each.
+        let all = self.p.shapes.dyn_tirs.get_or_init(|| {
+            // The types first, as the Rust lowering takes them: when the
+            // project's typed program came from its cache, they are worked
+            // out now, and what the prom checker gave of them is kept for
+            // lower.prom (`Shapes::keep_typing`).
+            let _ = self.checked_types();
+            let flows = crate::prom_types::dynamic_tirs(self.p, &[])?;
+            Ok(flows.into_iter().map(|(m, d, t)| ((m, d), t)).collect())
+        });
+        let all = all.as_ref().unwrap_or_else(|e| lower_failed(e));
+        // The roots, then the flows each runs not met before, in order, and
+        // so on: the order of the Rust lowering (`rust_dynamic_each`).
+        let mut seen: std::collections::HashSet<(usize, usize)> = roots.iter().copied().collect();
+        let mut next = roots.to_vec();
+        let mut tirs = Vec::new();
+        while !next.is_empty() {
+            let mut later = Vec::new();
+            for &(m, d) in &next {
+                let name = match self.p.modules.get(m).and_then(|md| md.decls().decls.get(d)) {
+                    Some(Decl::Flow(f)) => f.name.clone(),
+                    _ => lower_failed(&format!(
+                        "declaration {d} of module {m}, run with every value `dyn`, is not a flow"
+                    )),
+                };
+                let bytes = match all.get(&(m, d)) {
+                    Some(Ok(bytes)) => bytes,
+                    Some(Err(why)) => lower_failed(&format!(
+                        "lower.prom did not lower flow `{name}` with every value `dyn`: {why}"
+                    )),
+                    None => lower_failed(&format!(
+                        "lower.prom did not lower flow `{name}` with every value `dyn`"
+                    )),
+                };
+                let tir = self.verified(self.read_prom_tir(m, d, &name, bytes, layouts), layouts);
+                for c in &tir.calls {
+                    if seen.insert((c.module, c.decl)) {
+                        later.push((c.module, c.decl));
+                    }
+                }
+                tirs.push(tir);
+            }
+            next = later;
+        }
+        if std::env::var_os("PROM_TYPED_STATS").is_some() {
+            eprintln!(
+                "typed: {} flow(s) lowered with every value `dyn` by lower.prom in {} us",
+                tirs.len(),
+                started.elapsed().as_micros()
+            );
+        }
+        if crate::prom_types::lower_mode() == crate::prom_types::LowerMode::Compare {
+            let want = self
+                .rust_dynamic_each(layouts, roots, None)
+                .unwrap_or_else(|e| lower_failed(&e));
+            if want.len() != tirs.len() {
+                lower_failed(&format!(
+                    "lower.prom lowered {} flows with every value `dyn`, Rust {}",
+                    tirs.len(),
+                    want.len()
+                ));
+            }
+            for (w, g) in want.iter().zip(&tirs) {
+                self.same_tir(w, g, layouts, " lowered with every value `dyn`");
+            }
+            return want;
+        }
+        tirs
+    }
+
+    /// [`Runtime::tir_dynamic_each`] in Rust, or from what the project
+    /// carries.
+    fn rust_dynamic_each(
+        &self,
+        layouts: &Layouts,
+        roots: &[(usize, usize)],
+        carried: Option<&std::collections::HashMap<(usize, usize), Tir>>,
+    ) -> Result<Vec<Tir>, String> {
         let mut seen: std::collections::HashSet<(usize, usize)> = roots.iter().copied().collect();
         let mut next = roots.to_vec();
         let mut tirs = vec![];
         let (p, ai) = (self.p, self.ai);
         let shared = SharedLayouts(layouts);
-        #[cfg(not(target_arch = "wasm32"))]
-        let carried = self.carried_dynamic().transpose()?;
-        #[cfg(target_arch = "wasm32")]
-        let carried: Option<&std::collections::HashMap<(usize, usize), Tir>> = None;
         // The flows found in turn, each lowered on its own (on threads, as
         // `tir_each` does), then the flows they run.
         while !next.is_empty() {

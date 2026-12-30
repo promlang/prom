@@ -191,6 +191,10 @@ pub struct Asked {
 ///
 /// And the types the checker worked out ([`crate::types::Types`]), which
 /// lowering uses ([`Runtime::checked_types`]).
+/// [`Shapes::dyn_tirs`]: each flow's TIR as bytes, or why not.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type DynTirs = HashMap<(usize, usize), Result<Vec<u8>, String>>;
+
 #[derive(Default)]
 pub struct Shapes {
     shapes: std::sync::RwLock<HashMap<DeclAt, Shape>>,
@@ -203,6 +207,17 @@ pub struct Shapes {
     /// What the prom checker gave of the types lowering takes, not read
     /// yet: read by `type_with` when a flow is first lowered.
     typing: Mutex<Option<Value>>,
+    /// What the prom checker gave of the types, once read: what
+    /// `selfhost/lower.prom` lowers the flows that run with every value
+    /// `dyn` with, when one first runs (spec/typed.md §6.93).
+    lowered_with: Mutex<Option<Value>>,
+    /// Every flow of the project lowered with every value `dyn` by
+    /// `selfhost/lower.prom`, by module and declaration: its TIR's bytes,
+    /// or why it was not lowered. Made the first time a flow runs that
+    /// way, in one run of lower.prom, then read for each flow it runs
+    /// (spec/typed.md §6.93).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dyn_tirs: std::sync::OnceLock<Result<DynTirs, String>>,
     /// The machine code of the flows of `typed` (`PROM_ENGINE=native`).
     /// Before `typed`, so that it goes first: a thread compiling it reads
     /// `typed` until it is stopped.
@@ -329,6 +344,12 @@ impl Shapes {
     /// choices, which were those of the old declarations.
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
+        self.lowered_with
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.dyn_tirs.take();
         self.shapes
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
@@ -369,6 +390,23 @@ impl Shapes {
     /// §6.56).
     pub(crate) fn give_typing(&self, typing: Value) {
         *self.typing.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
+    }
+
+    /// Keeps what the prom checker gave of the types once they are read,
+    /// for the flows lowered with every value `dyn` later
+    /// ([`Shapes::lowered_with`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keep_typing(&self, typing: Value) {
+        *self.lowered_with.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
+    }
+
+    /// What [`Shapes::keep_typing`] kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lowered_with(&self) -> Option<Value> {
+        self.lowered_with
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Takes what [`Shapes::give_typing`] kept.

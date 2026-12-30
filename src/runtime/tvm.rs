@@ -2614,7 +2614,11 @@ impl<'p> Runtime<'p, '_> {
         // `Value`s too: dropped, the run would read those files again and
         // give back more reads than the caller asked for, which it would
         // pair with the wrong files (PROM-166, spec/typed.md §6.80).
-        let runs_dyn = !fl.runs_typed() || runs_every_flow_dyn();
+        // Not prom's own programs, linked into it, which always run typed
+        // (spec/typed.md §6.93): `selfhost/lower.prom` lowers the flows
+        // that run with every value `dyn`.
+        let runs_dyn =
+            !fl.runs_typed() || (runs_every_flow_dyn() && self.p.shapes.linked().is_none());
         let given = match given {
             Some(g) => match fl.bridge_inputs().iter().position(|(n, ..)| n == g.input) {
                 Some(k) if !runs_dyn && Arc::ptr_eq(&g.layouts, &prog.layouts) => Some((k, g)),

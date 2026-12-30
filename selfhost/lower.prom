@@ -37,10 +37,14 @@
 # choices are told apart by a number, in a table keyed by integers.
 # Spec/typed.md §6.84 and §6.85 have the measurements.
 #
-# `PROM_LOWER=prom` takes these types, `PROM_LOWER=compare` works them
-# out both ways and stops on the first difference; by default (`rust`)
-# this file is not run. Then `check_sources` runs the check and works the
-# types out from the trees it has just read, in the same run. It is a tool
+# By default (`PROM_LOWER` unset or `prom`, §6.91) lowering takes these
+# types and this TIR; `PROM_LOWER=compare` works them out in Rust too and
+# stops on the first difference; `PROM_LOWER=rust` does not run this file.
+# `check_sources` runs the check and works the types out from the trees it
+# has just read, in the same run. Flows that run tasks, channels and shared
+# cells are lowered here too, and so are the flows lowered with every
+# value `dyn` (`dynamic_tirs`, §6.93); the browser playground still lowers
+# in Rust (§6.93 says why). It is a tool
 # (spec/typed.md §6.70): its flows are linked in a part of their own, read
 # the first time one of them runs.
 #
@@ -145,6 +149,18 @@ flow check_sources project as checker.project and sources as list of checker.sou
 
 # The types lowering takes for `modules`, whose checker gave `typing`.
 flow types_of modules as list of module_read and typing as checker.typing and paths as list of text and max_repeat as integer, gives bytes:
+    set ts to run types_state with modules: modules, typing: typing
+    set tirs to run tirs_of with st: st of ts, kept: kept of ts, paths: paths, max_repeat: max_repeat
+    finish with out of ts + tirs
+
+# The types worked out (`types_state`): the table, what lowering each flow
+# needs of them, and the bytes of both (spec/tir-codec.md, "Flow types").
+types_worked has:
+    st: state
+    kept: list of kept_flow
+    out: bytes
+
+flow types_state modules as list of module_read and typing as checker.typing, gives types_worked:
     set st to state:
         types: an empty list
         at: table of integer
@@ -197,8 +213,69 @@ flow types_of modules as list of module_read and typing as checker.typing and pa
         stop with "the prom checker typed more flows than the project has"
     set out to run table_bytes with st: st
     set out to run put with out: out, n: n
-    set tirs to run tirs_of with st: st, kept: kept, paths: paths, max_repeat: max_repeat
-    finish with (out as bytes) + (flows as bytes) + tirs
+    finish with types_worked { st: st, kept: kept, out: (out as bytes) + (flows as bytes) }
+
+# The flows `roots` (each its module times 65536 plus its place) and every
+# flow they run, in turn, lowered with every value `dyn` (spec/typed.md
+# §6.74), for the project of `sources` whose checker gave `typing`: as
+# `tirs_of` writes them, in the order `Runtime::tir_dynamic_each` takes
+# them: the roots, then the flows each of those runs that were not met
+# before, in order, and so on. With no roots, every flow lowering keeps, in
+# its order: what prom asks for, once for each project (§6.93).
+flow dynamic_tirs sources as list of source_in and typing as checker.typing and paths as list of text and max_repeat as integer and roots as list of integer, gives bytes:
+    set modules to an empty list
+    for each s in sources:
+        set read to run parser.read_of with source: source of s
+        add module_read { name: name of s, declarations: declarations of tree of read } to modules
+    set ts to run types_state with modules: modules, typing: typing
+    set st to st of ts
+    set kept to kept of ts
+    set at_flow to table of integer by integer
+    set k to 0
+    for each kf in kept:
+        set k to k + 1
+        set at_flow[m of kf * 65536 + d of kf] to k
+    set flow_ids to run flow_ids_of with st: st
+    set seen to table of integer by integer
+    set next to roots
+    # No roots: every flow lowering keeps, in its order.
+    if count of roots is 0:
+        set next to an empty list
+        for each kf in kept:
+            add m of kf * 65536 + d of kf to next
+    for each r in next:
+        set seen[r] to 1
+    set out to empty bytes
+    set n to 0
+    repeat while count of next is more than 0:
+        set later to an empty list
+        for each key in next:
+            set kk to at_flow[key]
+            if kk is missing:
+                stop with "flow " + (key mod 65536 as text) + " of module " + (key div 65536 as text) + " is not one lowering knows"
+            set at to kk otherwise 1
+            set kf to item at of kept
+            set out to run put_u with b: out, n: m of kf
+            set out to run put_u with b: out, n: d of kf
+            set path to ""
+            if m of kf is less than count of paths:
+                set path to item (m of kf + 1) of paths
+            set lf to run lower_flow with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, kf0: kf, path: path, max_repeat: max_repeat, dynamic: yes
+            if ok of lf:
+                add byte 1 to out
+                set out to run put_u with b: out, n: count of tir of lf
+                add tir of lf to out
+            else:
+                add byte 0 to out
+                set out to run put_s with b: out, t: why of lf
+            set n to n + 1
+            for each c in calls of lf:
+                if not (seen has c):
+                    set seen[c] to 1
+                    add c to later
+        set next to later
+    set head to run put_u with b: empty bytes, n: n
+    finish with head + out
 
 
 # ----- types as the checker writes them -----
@@ -2722,6 +2799,9 @@ lo has:
     lstart: list of integer    "where each list starts in `pool`"
     kbytes: bytes              "the constants, written (spec/tir-codec.md §7.6)"
     kcount: integer
+    klast: integer             "the kind of the last constant (`konst_to`)"
+    klast_n: integer
+    klast_s: text
     texts: list of text
     text_at: table of integer
     calls: list of call_made
@@ -2765,6 +2845,7 @@ lcx has:
     path: text
     max_repeat: integer
     line: integer              "where the flow is declared"
+    dynamic: yes/no            "every value `dyn`, whatever the checker's types (spec/typed.md §6.74)"
     dyn: integer
     int: integer
     num: integer
@@ -2970,7 +3051,7 @@ flow emit l as lo and tag as integer and a as integer and b as integer and c as 
 flow konst_to l as lo and dst as integer and kind as integer and n as integer and s as text and f as number, gives lo:
     set kb to kbytes of l
     set k to kcount of l
-    set now to l with kbytes: empty bytes, kcount: k + 1
+    set now to l with kbytes: empty bytes, kcount: k + 1, klast: kind, klast_n: n, klast_s: s
     if kind is less than 9:
         add byte kind to kb
     else:
@@ -2988,6 +3069,18 @@ flow konst_to l as lo and dst as integer and kind as integer and n as integer an
     else if kind is 9:
         set kb to run put_u with b: kb, n: 1
         add byte 5 to kb
+    else if kind is 14 or kind is 15:
+        # A whole number or a yes/no as a `dyn` value.
+        set v to empty bytes
+        if kind is 14:
+            add byte 1 to v
+            set v to run put_i with b: v, n: n
+        else if n is 1:
+            add byte 4 to v
+        else:
+            add byte 3 to v
+        set kb to run put_u with b: kb, n: count of v
+        add v to kb
     else if kind is 10 or kind is 11:
         set v to empty bytes
         if kind is 10:
@@ -3171,11 +3264,40 @@ flow never_widens cx as lcx and a as integer and b as integer, gives yes/no:
 flow as_dyn l as lo and cx as lcx and r as integer and why as text, gives lo:
     if item (r * 3 + 1) of regs of l is dyn of cx:
         finish with l with r: r
+    # With every value `dyn` (§6.74): a literal just written to a
+    # temporary is written as a `dyn` constant instead (the typed one left
+    # unread, then taken out: `own::drop_unread_consts`).
+    if dynamic of cx:
+        set dk to run just_written_const with l: l, cx: cx, r: r
+        if dk is not -1:
+            set now to run note with l: l, why: why
+            finish with run konst with l: now, ty: dyn of cx, kind: dk, n: klast_n of l, s: klast_s of l
     set now to run temp with l: l, ty: dyn of cx
     set dst to r of now
     set now to run note with l: now, why: why
     set now to run emit with l: now, tag: 5, a: dst, b: r, c: 0, d: 0, e: 0
     finish with now with r: dst
+
+# The kind of `dyn` constant (14 a whole number, 15 a yes/no, 11 a text)
+# of what the last instruction of the block wrote to temporary `r`, once:
+# a constant of that type; -1 for none (`L::just_written_const`).
+flow just_written_const l as lo and cx as lcx and r as integer, gives integer:
+    set last to item (cur of l * 6 + 5) of blocks of l
+    if last is -1:
+        finish with -1
+    set p to last * 8
+    if item (p + 2) of code of l is not 0 or item (p + 3) of code of l is not r or item (p + 4) of code of l is not kcount of l - 1:
+        finish with -1
+    if item (r * 3 + 3) of regs of l is not 1 or item (r * 3 + 2) of regs of l is not 4:
+        finish with -1
+    set t to item (r * 3 + 1) of regs of l
+    if klast of l is 0 and t is int of cx:
+        finish with 14
+    if klast of l is 2 and t is bool of cx:
+        finish with 15
+    if klast of l is 3 and t is text of cx:
+        finish with 11
+    finish with -1
 
 # `r`, a `dyn` value, as a value of type `ty`, checked for what `wk` and
 # `wn` say (spec/tir-codec.md §7.4, `why`).
@@ -3243,10 +3365,25 @@ flow coerce l as lo and cx as lcx and r as integer and want as integer and wk as
 # The checker's type of value `at`, when it knows one other than `dyn`;
 # -1 for none (`L::checked`).
 flow checked cx as lcx and at as integer, gives integer:
+    if dynamic of cx:
+        finish with -1
     set t to item (at * 3 + 1) of vi of fl of cx
     if t is -2:
         finish with -1
     finish with t
+
+# Whether quoted text `s` (value `at`) is an answer: the checker found a
+# value of a choice without fields there, and `s` is one of its answers
+# (`L::quoted_answer`).
+flow quoted_answer cx as lcx and at as integer and s as text, gives yes/no:
+    set t to item (at * 3 + 1) of vi of fl of cx
+    if t is less than 0:
+        finish with no
+    set is_v to run is_variant with cx: cx, t: t
+    if is_v:
+        finish with no
+    set ty to item (t + 1) of types of st of cx
+    finish with kind of ty is "choice" and s is one of names of ty
 
 # The number after the last value inside value `at`: the value after it.
 flow after cx as lcx and at as integer, gives integer:
@@ -4541,6 +4678,14 @@ flow expr_raw l as lo and cx as lcx and e as values.expr and at as integer, give
         set now to run konst_to with l: now, dst: dst, kind: 1, n: 0, s: "", f: value of e
         finish with now with r: dst
     when e is "text":
+        # Every value `dyn`: quoted text spelled like an answer where the
+        # checker found a choice is that answer as a `dyn` value.
+        if dynamic of cx:
+            set qa to run quoted_answer with cx: cx, at: at, s: value of e
+            if qa:
+                set ra to run r_answer
+                set now to run note with l: l, why: ra
+                finish with run konst with l: now, ty: dyn of cx, kind: 10, n: 0, s: value of e
         set c to run checked with cx: cx, at: at
         if c is not -1:
             set now to run option_of with l: l, cx: cx, t: c, n: value of e
@@ -6176,6 +6321,8 @@ flow run_inputs l as lo and cx as lcx and target as text and args as list of che
     set inputs to an empty list
     set gives to dyn of cx
     set kk to cx.at_flow[key]
+    if dynamic of cx:
+        set kk to missing
     if kk is not missing:
         set kf to item ((kk otherwise 1)) of kept of cx
         set gives to gives of kf
@@ -6568,6 +6715,8 @@ flow holds_dyn_e cx as lcx and e as values.expr and at as integer, gives yes/no:
     when e is "missing":
         finish with no
     otherwise:
+        if dynamic of cx:
+            finish with yes
         set t to item (at * 3 + 1) of vi of fl of cx
         if t is -1:
             finish with no
@@ -7425,6 +7574,7 @@ lowered_flow has:
     ok: yes/no
     why: text
     tir: bytes
+    calls: list of integer     "the flows it runs, each its module times 65536 plus its place, in order"
 
 flow finish_tir l as lo and cx as lcx and name as text and inputs as list of integer and in_names as list of text and gives as integer, gives lowered_flow:
     set blocks to blocks of l
@@ -7486,7 +7636,7 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
             set p to b * 6 + 1
             set tag to item p of blocks
             if tag is -1:
-                finish with lowered_flow { ok: no, why: "a block that does not end", tir: empty bytes }
+                finish with lowered_flow { ok: no, why: "a block that does not end", tir: empty bytes, calls: an empty list }
             if tag is 0:
                 add item (p + 1) of blocks to todo
             else if tag is 1:
@@ -7763,7 +7913,10 @@ flow finish_tir l as lo and cx as lcx and name as text and inputs as list of int
         else:
             add byte 0 to w
     add byte 0 to w
-    finish with lowered_flow { ok: yes, why: "", tir: w }
+    set runs to an empty list
+    for each c in calls of l:
+        add module of c * 65536 + decl of c to runs
+    finish with lowered_flow { ok: yes, why: "", tir: w, calls: runs }
 
 # Register `r` renumbered: none (2^32 - 1) when no code that runs names it
 # (`map_or_dead`).
@@ -7881,12 +8034,24 @@ flow put_inst w as bytes and code as list of integer and q as integer and new_re
 # ----- a flow lowered -----
 
 flow lowered_none why as text, gives lowered_flow:
-    finish with lowered_flow { ok: no, why: why, tir: empty bytes }
+    finish with lowered_flow { ok: no, why: why, tir: empty bytes, calls: an empty list }
 
 # Flow `kf` lowered to its TIR (`lower`), or why it is left to the Rust
 # lowering.
-flow lower_flow st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and kf as kept_flow and path as text and max_repeat as integer, gives lowered_flow:
-    set decl to item (d of kf + 1) of declarations of item (m of kf + 1) of modules of st
+flow lower_flow st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and kf0 as kept_flow and path as text and max_repeat as integer and dynamic as yes/no, gives lowered_flow:
+    set decl to item (d of kf0 + 1) of declarations of item (m of kf0 + 1) of modules of st
+    set kf to kf0
+    # Every value `dyn`: the types of the inputs, the variables and what
+    # the flow gives are `dyn`; those of its values are read only where
+    # lowering reads them whatever it trusts (`quoted_answer`).
+    if dynamic:
+        set ds to an empty list
+        for each t in in_types of kf0:
+            add dyn of st to ds
+        set dv to an empty list
+        for each t in var_types of kf0:
+            add dyn of st to dv
+        set kf to kf0 with in_types: ds, var_types: dv, gives: dyn of st
     when decl is "flow":
         set atn to at_n of st
         set cx to lcx:
@@ -7903,6 +8068,7 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             path: path
             max_repeat: max_repeat
             line: line of decl
+            dynamic: dynamic
             dyn: dyn of st
             int: ints of st
             num: atn[9] otherwise 0
@@ -7921,6 +8087,9 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             lstart: an empty list
             kbytes: empty bytes
             kcount: 0
+            klast: -1
+            klast_n: 0
+            klast_s: ""
             texts: [""]
             text_at: table of integer
             calls: an empty list
@@ -7954,7 +8123,9 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             set l to run new_reg with l: l, ty: ty, role: 0, name: name of i
             add r of l to inputs
             add name of i to in_names
-            if not (vars has name of i):
+            # Two inputs of one name: with every value `dyn` the last is
+            # kept, as the inputs are given in order.
+            if dynamic or not (vars has name of i):
                 set vars[name of i] to r of l
         set types_by to table of integer
         set nth to 0
@@ -7966,6 +8137,16 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
                 set l to run new_reg with l: l, ty: types_by[n] otherwise 0, role: 1, name: n
                 set vars[n] to r of l
         set cx to cx with vars: vars, inputs: in_names
+        # Every value `dyn`: the values given are checked first, each as
+        # its declaration says, in order (`vm_start`).
+        if dynamic:
+            set l to run new_list with l: l, regs: an empty list
+            set none to r of l
+            set nth to 0
+            for each r in inputs:
+                set l to run note with l: l, why: "an input of a flow whose types may not hold, checked as it starts"
+                set l to run emit with l: l, tag: 35, a: r, b: none, c: 17, d: nth, e: 0
+                set nth to nth + 1
         set fw to run flags_block with fw: flag_walk { xi: 0, si: 0, names: an empty list }, cx: cx, body: body of decl
         set present to table of integer
         set flagged to an empty list
@@ -8073,7 +8254,7 @@ flow tirs_part st as state and kept as list of kept_flow and at_flow as table of
         set path to ""
         if m of kf is less than count of paths:
             set path to item (m of kf + 1) of paths
-        set lf to run lower_flow with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, kf: kf, path: path, max_repeat: max_repeat
+        set lf to run lower_flow with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, kf0: kf, path: path, max_repeat: max_repeat, dynamic: no
         if ok of lf:
             add byte 1 to out
             set out to run put_u with b: out, n: count of tir of lf

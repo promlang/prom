@@ -687,9 +687,9 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
     }
     // Outcomes and system problems (spec/system.md §6), files, folders,
     // streams and locks (§8), programs, the environment and the standard
-    // streams (§9), child processes (§10), tasks (§12) and sockets (§13,
-    // whose flows lower.prom leaves to the Rust lowering): their types too,
-    // on both engines.
+    // streams (§9), child processes (§10), tasks, channels and shared
+    // cells (§12) and sockets (§13), lowered by lower.prom since §6.93:
+    // their types too, on both engines, typed and with every value `dyn`.
     let fixtures: [(&str, &[&str]); 6] = [
         ("outcomes", &["main.prom", "prom.toml", "data/note.txt"]),
         ("files", &["main.prom", "prom.toml", "data/lines.txt"]),
@@ -702,8 +702,8 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
         let from = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/offline")
             .join(name);
-        for engine in ["native", "vm"] {
-            let dir = TempDir::new(&format!("prom-cli-lower-{name}-{engine}"));
+        for (engine, dynamic) in [("native", ""), ("vm", ""), ("native", "1"), ("vm", "1")] {
+            let dir = TempDir::new(&format!("prom-cli-lower-{name}-{engine}-{dynamic}"));
             std::fs::create_dir_all(dir.join("data")).unwrap();
             for f in files {
                 std::fs::copy(from.join(f), dir.join(f)).unwrap();
@@ -712,15 +712,30 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
             let (want, want_out, _) = prom_env(
                 &dir,
                 &args,
-                &[("PROM_ENGINE", engine), ("PROM_LOWER", "rust")],
+                &[
+                    ("PROM_ENGINE", engine),
+                    ("PROM_LOWER", "rust"),
+                    ("PROM_EVERY_FLOW_DYN", dynamic),
+                ],
             );
             let env = [
                 ("PROM_ENGINE", engine),
                 ("PROM_LOWER", "compare"),
+                ("PROM_EVERY_FLOW_DYN", dynamic),
                 ("PROM_TYPED_STATS", "1"),
             ];
             let (got, got_out, got_err) = prom_env(&dir, &args, &env);
-            let what = format!("{name} on {engine}");
+            let what = format!("{name} on {engine}, PROM_EVERY_FLOW_DYN={dynamic}");
+            // No flow is left to the Rust lowering (§6.93).
+            assert!(!got_err.contains(" in Rust for "), "{what}: {got_err}");
+            // With every value `dyn`, lower.prom lowered them, compared
+            // with Rust's (§6.93).
+            if dynamic == "1" {
+                assert!(
+                    got_err.contains("lowered with every value `dyn` by lower.prom"),
+                    "{what}: {got_err}"
+                );
+            }
             assert!(
                 got_err.contains("worked out by lower.prom"),
                 "{what}: {got_err}"
