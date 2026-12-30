@@ -1895,16 +1895,22 @@ fn sockets_on_every_engine() {
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
             "lowering compared" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            "every value dyn, lowering compared" => cmd
+                .env("PROM_ENGINE", "vm")
+                .env("PROM_EVERY_FLOW_DYN", "1")
+                .env("PROM_LOWER", "compare"),
             "lowering in Rust" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "rust"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         ran(cmd.output().unwrap())
     };
-    // `vm` lowers in prom, the default (spec/typed.md §6.91, step 8).
+    // `vm` lowers in prom, the default (spec/typed.md §6.91, step 8);
+    // with every value `dyn` too since §6.93.
     let mut engines = vec![
         "vm",
         "every value dyn",
         "lowering compared",
+        "every value dyn, lowering compared",
         "lowering in Rust",
     ];
     if Engine::native_available() {
