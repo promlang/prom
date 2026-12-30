@@ -229,27 +229,29 @@ pub(crate) fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, P
 /// while it is accepted is skipped (after a pause, so that a system that
 /// refuses every one, out of files, is not asked again at once).
 fn accept(op: Op, l: &Listener, limit: Option<Duration>) -> Result<Value, Problem> {
-    let at = l.address().to_string();
+    // Written out only for a problem: an accept is on the path of every
+    // request a server answers.
+    let at = || l.address().to_string();
     loop {
         match l.accept(limit) {
             Ok(Accepted::Connection(s, from)) => return Ok(stream(from.to_string(), s)),
             Ok(Accepted::Closed) if op == Op::AcceptNext => return Ok(Value::Missing),
             Ok(Accepted::Closed) => {
                 return Err(Problem {
-                    path: Some(at),
+                    path: Some(at()),
                     ..Problem::bare("closed", "the listener is closed")
                 });
             }
             Ok(Accepted::TimedOut) => {
                 return Err(Problem {
-                    path: Some(at),
+                    path: Some(at()),
                     ..Problem::bare("timed out", "no connection came in the time given")
                 });
             }
             Err(_) if op == Op::AcceptNext => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(e) => return Err(problem(&e, &at)),
+            Err(e) => return Err(problem(&e, &at())),
         }
     }
 }

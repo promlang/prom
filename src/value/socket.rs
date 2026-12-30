@@ -36,6 +36,10 @@ struct Core {
     /// connection wakes one thread rather than all of them (as `accept`
     /// does when it blocks in the system).
     turn: std::sync::Mutex<()>,
+    /// Whether the last accept found no connection waiting: the next one
+    /// waits for the socket first, rather than asking the system for a
+    /// connection it will most likely not have.
+    idle: AtomicBool,
     /// The pipe `close` writes to, read end first.
     #[cfg(unix)]
     wake: [std::os::fd::OwnedFd; 2],
@@ -64,6 +68,7 @@ impl Listener {
             address: local,
             closed: AtomicBool::new(false),
             turn: std::sync::Mutex::new(()),
+            idle: AtomicBool::new(false),
             #[cfg(unix)]
             wake: pipe()?,
         })))
@@ -123,20 +128,29 @@ impl Listener {
             None => Some(self.0.turn.lock().unwrap_or_else(|e| e.into_inner())),
             Some(_) => None,
         };
+        let mut waited = self.0.idle.load(Ordering::Relaxed);
+        if waited {
+            self.ready(limit)?;
+        }
         loop {
             if self.is_closed() {
                 return Ok(Accepted::Closed);
             }
             match self.0.socket.accept() {
                 Ok((s, from)) => {
+                    // Found at once, or after a wait.
+                    self.0.idle.store(waited, Ordering::Relaxed);
                     if self.is_closed() {
                         return Ok(Accepted::Closed);
                     }
-                    // The connection blocks, whatever the listener does.
+                    // The connection blocks, whatever the listener does
+                    // (on Linux it does not take the listener's mode).
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
                     s.set_nonblocking(false)?;
                     return Ok(Accepted::Connection(Socket::new(s)?, from));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    waited = true;
                     let wait = match end {
                         None => None,
                         Some(end) => {
@@ -226,20 +240,18 @@ impl std::fmt::Debug for Listener {
 }
 
 /// A connection, as a stream holds it: read through a buffer, written
-/// as it is, each with the time limit last set.
+/// as it is (through the same socket, past the buffer), each with the
+/// time limit last set.
 pub struct Socket {
     pub reader: BufReader<TcpStream>,
-    writer: TcpStream,
     read_limit: Option<Duration>,
     write_limit: Option<Duration>,
 }
 
 impl Socket {
     fn new(s: TcpStream) -> std::io::Result<Socket> {
-        let writer = s.try_clone()?;
         Ok(Socket {
             reader: BufReader::with_capacity(READ_AHEAD, s),
-            writer,
             read_limit: None,
             write_limit: None,
         })
@@ -294,7 +306,7 @@ impl Socket {
     pub fn writes_within(&mut self, limit: Option<Duration>) -> std::io::Result<()> {
         if self.write_limit != limit {
             let l = limit.map(|d| d.max(Duration::from_micros(1)));
-            self.writer.set_write_timeout(l)?;
+            self.reader.get_ref().set_write_timeout(l)?;
             self.write_limit = limit;
         }
         Ok(())
@@ -302,11 +314,12 @@ impl Socket {
 
     /// Writes all of `data`.
     pub fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.writer.write_all(data)
+        // `&TcpStream` writes: no second handle on the socket.
+        (&mut self.reader.get_ref()).write_all(data)
     }
 
     /// `close writing of s`: the other side reads the end; reads go on.
     pub fn close_writing(&self) -> std::io::Result<()> {
-        self.writer.shutdown(Shutdown::Write)
+        self.reader.get_ref().shutdown(Shutdown::Write)
     }
 }

@@ -1624,7 +1624,9 @@ things (typed.md §6.94 has the rest):
   `prom serve` did. Tasks waiting to accept from the same listener take
   turns: one waits for the socket and the others for it, so that a
   connection wakes one task (§13's pool of workers, without a thundering
-  herd); one waiting with a limit waits for the socket beside it.
+  herd); one waiting with a limit waits for the socket beside it. On
+  Windows, which has no `poll` here, `accept from l, waiting at most n`
+  fails with kind `"not available"`; everything else is the same.
 - **The `network` permission is effective** (§7.2). `listen <address>`
   and `connect <address>`, where the address is a host and, if a port is
   given, that port only (`listen 127.0.0.1` grants every port of
