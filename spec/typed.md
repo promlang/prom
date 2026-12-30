@@ -16449,7 +16449,7 @@ larger front end, which executables carry, and `value/task.rs` and
 playground after `wasm-opt -Oz` 2 627 464 → 2 694 141 bytes (+2.5%;
 brotli 779 432 → 797 119, +18 kB).
 
-### 6.93. Lowering in prom: tasks, channels, shared cells and every value `dyn` (PROM-184)
+### 6.93. Lowering in prom: tasks, channels, shared cells, sockets and every value `dyn` (PROM-184)
 
 Step 9 of PROM-156 is to lower everything in `selfhost/lower.prom`, so
 that the lowering in Rust can be deleted. After §6.91 three things still
@@ -16478,6 +16478,18 @@ for each Rust function:
 
 The tables of system operations gain operations 58 to 69 (their names,
 arities, what they take and give, and whether they can be tried).
+
+**Sockets.** §6.94 (PROM-185) landed while this change was under way,
+with lower.prom leaving the flows that use a socket or a listener to
+Rust as tasks were. They are lowered here too. The phrases are system
+operations 70 to 81 in the same tables (`listen on` and `connect to`
+take a text first; `local address of` gives a text; the reads with a
+time limit give bytes or an optional text; an accept or a connection is
+a stream, `dyn`). `accept next` (74), which no phrase names, is the
+loop's. A `listener` is a third kind of handle (bit 8 beside the
+channel's 2 and the task's 4), and `for each c in l` over one is
+`for_each_accepted`, `L::for_each_accepted`'s loop: operation 74 until
+it gives `missing`. `kernel_result` takes operations below 82.
 `lower_flow` no longer leaves such a flow to Rust (`lowered_none "tasks
 ..."` is gone). So `types_lowering` no longer falls back to Rust's types
 for a project with tasks. The fallback stays for any flow `lower.prom`
@@ -16721,12 +16733,11 @@ compares whole replies (status line, headers, body) for keep-alive,
 411, 415, two lengths, 413, a body that is not JSON, 404, 405, a path
 that is not UTF-8, 421, 431, `HTTP/2.0`, a trace that is not there, a
 header that is not UTF-8 and a connection that sends nothing.
-`selfhost/lower.prom` reads `listener` as `dyn` and leaves a flow that
-uses a socket phrase or a listener to the Rust lowering (`lowered_none
-"sockets (spec/system.md §13)"`), a narrow change: with lowering in prom
-the default (§6.91, step 8), a project with such a flow takes lowering's
-types from Rust and lower.prom's TIR of every other flow, as it does for
-tasks.
+As first built, `selfhost/lower.prom` read `listener` as `dyn` and left a
+flow that uses a socket phrase or a listener to the Rust lowering. Since
+§6.93 it lowers them: the phrases are system operations 70 to 81 in its
+tables, a listener is a handle it keeps value by value (`Types::handle`),
+and `for each c in l` is a loop on operation 74.
 
 **The same replies.** A differential test of release builds of main
 (6a44a09) and this branch: 76 raw requests (every check above, keep-alive,

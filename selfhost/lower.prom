@@ -41,10 +41,10 @@
 # types and this TIR; `PROM_LOWER=compare` works them out in Rust too and
 # stops on the first difference; `PROM_LOWER=rust` does not run this file.
 # `check_sources` runs the check and works the types out from the trees it
-# has just read, in the same run. Flows that run tasks, channels and shared
-# cells are lowered here too, and so are the flows lowered with every
-# value `dyn` (`dynamic_tirs`, §6.93); the browser playground still lowers
-# in Rust (§6.93 says why). It is a tool
+# has just read, in the same run. Flows that run tasks, channels, shared
+# cells and sockets are lowered here too, and so are the flows lowered with
+# every value `dyn` (`dynamic_tirs`, §6.93); the browser playground still
+# lowers in Rust (§6.93 says why). It is a tool
 # (spec/typed.md §6.70): its flows are linked in a part of their own, read
 # the first time one of them runs.
 #
@@ -298,8 +298,8 @@ flow ty_new st as state and text as text, gives state:
     set simple to ""
     if text is one of "text", "bytes", "number", "integer", "yes/no", "missing", "nothing":
         set simple to text
-    # A stream (spec/system.md §8.5) and a process (§10.2), handles, are
-    # held as `dyn` values.
+    # A stream (spec/system.md §8.5), a process (§10.2) and a listener
+    # (§13), handles, are held as `dyn` values.
     if text is one of "unknown", "stream", "process", "listener":
         set simple to "dyn"
     # Channels, tasks and shared cells (spec/system.md §12) too.
@@ -1737,6 +1737,9 @@ flow replay st as state and old_stamp as integer and old_slots as list of intege
             else if tt starts with "task of ":
                 add at to handles
                 add 4 to handles
+            else if tt is "listener":
+                add at to handles
+                add 8 to handles
         else if how is 2:
             set line to start_at div 16777216
             set found_ask to -1
@@ -3396,7 +3399,7 @@ flow maybe_unset cx as lcx and at as integer, gives yes/no:
 # Whether value `at` is a channel (2) or a task (4), as the checker typed
 # it (`Types::handle`).
 flow handle_is cx as lcx and at as integer and h as integer, gives yes/no:
-    finish with item (at * 3 + 3) of vi of fl of cx bit and 6 is h
+    finish with item (at * 3 + 3) of vi of fl of cx bit and 14 is h
 
 
 # ----- statements -----
@@ -3962,6 +3965,9 @@ flow l_for_each l as lo and cx as lcx and s as statements.statement, gives lo:
         if run handle_is with cx: cx, at: iv, h: 2:
             set now to run expr with l: now, cx: cx, e: it, at: iv
             finish with run for_each_received with l: now, cx: cx, var: var, c: r of now, line: line of it, body: body of s
+        if run handle_is with cx: cx, at: iv, h: 8:
+            set now to run expr with l: now, cx: cx, e: it, at: iv
+            finish with run for_each_accepted with l: now, cx: cx, var: var, ls: r of now, body: body of s
         set fname to ""
         when it is call:
             set f to function of it
@@ -5356,14 +5362,14 @@ flow int_kind_of words as text, gives integer:
 # The system operations (`system::OPS`): name, how many values, whether
 # `try` may go before it; an operation's number is its place, from 0.
 flow op_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most", "end process", "channel of", "channel of, holding", "send", "receive from", "receive from, waiting at most", "wait for task", "shared", "snapshot of", "change", "change done", "tasks of the flow" and "wait for the tasks"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most", "end process", "channel of", "channel of, holding", "send", "receive from", "receive from, waiting at most", "wait for task", "shared", "snapshot of", "change", "change done", "tasks of the flow", "wait for the tasks", "listen on", "local address of", "accept from", "accept from, waiting at most", "accept next", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most" and "read all of, waiting at most"
 
 flow op_arity op as integer, gives integer:
-    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2, 1, 0, 1, 3, 2, 3, 2, 1, 1, 1, 2, 0 and 2
+    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2, 1, 0, 1, 3, 2, 3, 2, 1, 1, 1, 2, 0, 2, 1, 1, 1, 2, 1, 1, 2, 1, 3, 2, 3 and 2
     finish with item (op + 1) of a
 
 flow op_tryable op as integer, gives yes/no:
-    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51, 57, 58, 59, 61, 64, 65, 66, 67, 68, 69:
+    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51, 57, 58, 59, 61, 64, 65, 66, 67, 68, 69, 71, 74:
         finish with no
     finish with yes
 
@@ -5387,6 +5393,11 @@ flow op_takes_text op as integer and i as integer, gives yes/no:
         finish with i is 1
     if op is one of 58, 59, 64, 65, 66, 67, 68:
         finish with no
+    # Sockets (spec/system.md §13): an address, written first.
+    if op is one of 70, 75, 76:
+        finish with i is 0
+    if op is more than 70:
+        finish with no
     if op is one of 18, 37, 38, 39, 40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57:
         finish with no
     finish with yes
@@ -5394,9 +5405,9 @@ flow op_takes_text op as integer and i as integer, gives yes/no:
 # The type operation `op` gives (`Op::gives`); -1 when the table does not
 # have it.
 flow op_gives cx as lcx and op as integer, gives integer:
-    if op is one of 0, 1, 7, 9, 10, 12, 13, 14, 15, 44:
+    if op is one of 0, 1, 7, 9, 10, 12, 13, 14, 15, 44, 71:
         finish with text of cx
-    if op is one of 2, 18, 39, 40:
+    if op is one of 2, 18, 39, 40, 80, 81:
         finish with run find_k with cx: cx, k: "bytes", inner: 0
     if op is one of 3, 4, 8, 31, 32, 50:
         finish with bool of cx
@@ -5413,9 +5424,9 @@ flow op_gives cx as lcx and op as integer, gives integer:
         finish with run find_k with cx: cx, k: "list", inner: e
     if op is 6:
         finish with run find_builtin with cx: cx, k: "details"
-    if op is one of 38, 45:
+    if op is one of 38, 45, 79:
         finish with run find_k with cx: cx, k: "optional", inner: text of cx
-    if op is one of 34, 35, 36, 47, 48, 49, 54, 58, 59, 61, 62, 63, 64, 65, 66, 68:
+    if op is one of 34, 35, 36, 47, 48, 49, 54, 58, 59, 61, 62, 63, 64, 65, 66, 68, 70, 72, 73, 74, 75, 76:
         finish with dyn of cx
     if op is one of 52, 53, 55, 56:
         finish with run find_builtin with cx: cx, k: "finished"
@@ -5555,7 +5566,7 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         finish with -1
     if f is 52:
         set op to arg div 2
-        if op is at least 70:
+        if op is at least 82:
             finish with -1
         set tried to arg mod 2 is 1
         set tryable to run op_tryable with op: op
@@ -5935,8 +5946,6 @@ flow system_call l as lo and cx as lcx and fname as text and args as list of val
             when f is name:
                 set op to run op_of with name: name of f
                 if op is -1:
-                    if name of f is one of "listen on", "accept from", "accept from, waiting at most", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most", "read all of, waiting at most":
-                        finish with run unsupported with l: l, why: "sockets (spec/system.md §13)"
                     finish with missing
                 set tryable to run op_tryable with op: op
                 set arity to run op_arity with op: op
@@ -5953,9 +5962,6 @@ flow system_call l as lo and cx as lcx and fname as text and args as list of val
     else if fname is not "read_file":
         set op to run op_of with name: fname
         if op is -1:
-            # Sockets (spec/system.md §13) are the Rust lowering's.
-            if fname is one of "listen on", "local address of", "accept from", "accept from, waiting at most", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most", "read all of, waiting at most":
-                finish with run unsupported with l: l, why: "sockets (spec/system.md §13)"
             finish with missing
         set arity to run op_arity with op: op
         if arity is not n:
@@ -6650,6 +6656,27 @@ flow for_each_received l as lo and cx as lcx and var as text and c as integer an
     set now to run place with l: now, b: head
     set now to run written_at with l: now, cx: cx, line: line
     set now to run task_op with l: now, cx: cx, op: 61, tried: no, regs: [c, r of now]
+    set v to r of now
+    set now to run is_missing with l: now, cx: cx, r: v, ne: no
+    set now to run end_with with l: now, tag: 1, x: r of now, y: exit, z: round
+    set now to now with cur: round
+    set now to run emit with l: now, tag: 1, a: it, b: v, c: 0, d: 0, e: 0
+    finish with run loop_body with l: now, cx: cx, var: var, it: it, body: body, head: head, exit: exit
+
+# `for each var in ls`, `ls` a listener (register `ls`, spec/system.md
+# §13): each connection accepted, until the listener is closed
+# (`L::for_each_accepted`).
+flow for_each_accepted l as lo and cx as lcx and var as text and ls as integer and body as list of statements.statement, gives lo:
+    set now to run new_reg with l: l, ty: dyn of cx, role: 3, name: var
+    set it to r of now
+    set now to run new_block with l: now
+    set head to r of now
+    set now to run new_block with l: now
+    set round to r of now
+    set now to run new_block with l: now
+    set exit to r of now
+    set now to run place with l: now, b: head
+    set now to run task_op with l: now, cx: cx, op: 74, tried: no, regs: [ls]
     set v to r of now
     set now to run is_missing with l: now, cx: cx, r: v, ne: no
     set now to run end_with with l: now, tag: 1, x: r of now, y: exit, z: round
