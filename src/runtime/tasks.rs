@@ -270,6 +270,8 @@ impl<'p> Runtime<'p, '_> {
         let watch = core.watch();
         let lent = Lent(self.p, self.ai);
         let (record, engine) = (self.record, self.engine);
+        #[cfg(target_arch = "wasm32")]
+        let max_depth = self.max_depth;
         let mine = core.clone();
         let job = move || {
             let lent = lent;
@@ -280,6 +282,8 @@ impl<'p> Runtime<'p, '_> {
                 path: vec![],
                 trace: vec![],
                 depth: 1,
+                #[cfg(target_arch = "wasm32")]
+                max_depth,
                 in_order: false,
                 record,
                 engine,
@@ -329,8 +333,10 @@ impl<'p> Runtime<'p, '_> {
 /// §16.1): one for each running task, each with a large stack, kept when
 /// its work is done for the next one.
 pub(crate) mod pool {
+    use std::sync::Mutex;
     use std::sync::mpsc::{Sender, channel};
-    use std::sync::{Arc, Condvar, Mutex};
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::sync::{Arc, Condvar};
 
     type Job = Box<dyn FnOnce() + Send + 'static>;
 
@@ -373,12 +379,14 @@ pub(crate) mod pool {
     }
 
     /// A job of [`run_all`], which may borrow what its caller holds.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) type Ran<'s, R> = Box<dyn FnOnce() -> R + Send + 's>;
 
     /// Runs each of `jobs` on a thread of the pool at the same time, and
     /// waits for all: what each gave, or why it did not (it could not
     /// start: the message; it crashed: `None`). The jobs may borrow what
     /// the caller holds: none outlives this call.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run_all<'s, R: Send + 's>(
         jobs: Vec<Ran<'s, R>>,
     ) -> Vec<Result<R, Option<String>>> {

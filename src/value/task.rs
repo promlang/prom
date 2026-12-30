@@ -218,6 +218,7 @@ impl Scope {
 
     /// A run of its own on this thread, whatever it ran before: a branch
     /// of `together`, whose branches share no channel (E0301).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn fresh() -> Scope {
         HERE.with(|h| *h.borrow_mut() = None);
         Scope { made: true }
