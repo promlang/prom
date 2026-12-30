@@ -801,10 +801,101 @@ pub(crate) fn from_prom(p: &Project, typing: &Value) -> Result<Types, String> {
     decode(p, &prom_bytes(p, typing)?)
 }
 
+/// The bytes of [`lower_aside`] being worked out: for the `typing` held at
+/// this address, on the thread that works them out.
+#[cfg(not(target_arch = "wasm32"))]
+type Aside = (usize, std::thread::JoinHandle<Result<Vec<u8>, String>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+static ASIDE: std::sync::Mutex<Option<Aside>> = std::sync::Mutex::new(None);
+
+/// Starts working out the bytes `selfhost/lower.prom` gives for `p`, whose
+/// check gave `reads` (each module's tokens and tree) and `typing`, on a
+/// thread of its own (spec/typed.md §6.91): while the check's thread reads
+/// the trees into Rust's, which lowering in prom does not need.
+/// [`prom_bytes`] waits for them when it is given that `typing`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lower_aside(p: &Project, reads: &[Value], typing: &Value) {
+    let Value::Record(r) = typing else {
+        return;
+    };
+    if reads.len() != p.modules.len() {
+        return;
+    }
+    let modules: Vec<Value> = p
+        .modules
+        .iter()
+        .zip(reads)
+        .map(|(m, read)| {
+            let declarations = match read {
+                Value::Record(r) => match r.get("tree") {
+                    Some(Value::Record(t)) => t.get("declarations").cloned(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            crate::selfhost::record(vec![
+                ("name", Value::text(m.rel.as_str())),
+                (
+                    "declarations",
+                    declarations.unwrap_or_else(|| Value::list(vec![])),
+                ),
+            ])
+        })
+        .collect();
+    let mut inputs = vec![
+        ("modules", Value::list(modules)),
+        ("typing", typing.clone()),
+    ];
+    inputs.extend(lowering_inputs(p));
+    let addr = r.addr();
+    let work = std::thread::Builder::new()
+        .name("prom-lower".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let out = crate::selfhost::lower_run("types_of", inputs)
+                .map_err(|e| format!("lower.prom failed: {e}"))
+                .and_then(|out| match out {
+                    Value::Bytes(b) => Ok(b.as_slice().to_vec()),
+                    _ => Err("lower.prom gave what is not bytes".to_string()),
+                });
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!(
+                    "typed: lower.prom ran beside the reading of the trees in {} us",
+                    started.elapsed().as_micros()
+                );
+            }
+            out
+        });
+    if let Ok(work) = work {
+        *ASIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some((addr, work));
+    }
+}
+
 /// The bytes `selfhost/lower.prom` gives for `p` and `typing`
 /// (spec/tir-codec.md §9).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
+    // Worked out beside the reading of the trees ([`lower_aside`]).
+    if let Value::Record(r) = typing {
+        let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
+        if aside.as_ref().is_some_and(|(at, _)| *at == r.addr())
+            && let Some((_, work)) = aside.take()
+        {
+            drop(aside);
+            let started = std::time::Instant::now();
+            let out = work
+                .join()
+                .unwrap_or_else(|_| Err("lower.prom panicked".to_string()));
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!(
+                    "typed: lower.prom's bytes waited for {} us",
+                    started.elapsed().as_micros()
+                );
+            }
+            return out;
+        }
+    }
     // Worked out by the check already (`lower.check_sources`).
     if let Value::Record(r) = typing
         && let Some(Value::Bytes(b)) = r.get("lowered")

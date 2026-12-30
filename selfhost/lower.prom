@@ -7653,10 +7653,9 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
 # The TIR of each flow of `kept`, or why it is left to the Rust lowering,
 # as bytes (spec/tir-codec.md §9, version 2): how many flows, then for
 # each its module, its place, and 1 with its TIR (how many bytes, then
-# them) or 0 with why. The flows are lowered in eight parts at the same
-# time (`together`), each about as many values as the others, one after
-# the other in each part: each flow is lowered on its own, so the bytes
-# are the same whatever runs first.
+# them) or 0 with why. A large project's flows are lowered in eight parts
+# at the same time (`tirs_together`); a small one's one after the other,
+# here, where starting threads would take longer than lowering them.
 flow tirs_of st as state and kept as list of kept_flow and paths as list of text and max_repeat as integer, gives bytes:
     set at_flow to table of integer by integer
     set total to 0
@@ -7666,6 +7665,18 @@ flow tirs_of st as state and kept as list of kept_flow and paths as list of text
         set at_flow[m of kf * 65536 + d of kf] to k
         set total to total + count of vi of kf + 30
     set flow_ids to run flow_ids_of with st: st
+    if total is at least 20000:
+        finish with run tirs_together with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, total: total
+    set out to run put_u with b: empty bytes, n: count of kept
+    set part to run tirs_part with st: st, kept: kept, at_flow: at_flow, flow_ids: flow_ids, paths: paths, max_repeat: max_repeat, from: 1, to: count of kept
+    add part to out
+    finish with out
+
+# `tirs_of` for a large project (`total` values, counted as there): its
+# flows in eight parts of about as many values each, lowered at the same
+# time (`together`), each part one flow after the other. Each flow is
+# lowered on its own, so the bytes are the same whatever part ends first.
+flow tirs_together st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and paths as list of text and max_repeat as integer and total as integer, gives bytes:
     # Where each part ends: about an eighth of the values each.
     set ends to an empty list
     set sum to 0

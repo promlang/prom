@@ -1028,6 +1028,11 @@ pub struct Session {
     /// What the last check gave of them, `checked.typing`: taken by
     /// [`Session::take_typing`].
     typed: Option<Value>,
+    /// Whether, with `PROM_LOWER` set to `prom` or `compare`, the check
+    /// itself works out the types and the TIR lowering takes
+    /// (`lower.check_sources`); not when they are worked out beside what
+    /// follows the check ([`crate::prom_types::lower_aside`]).
+    lower_in_check: bool,
     /// Whether the lists a run is given are kept among the crossings of
     /// the selfhost programs' runs ([`Session::keeping_given`]).
     keep_given: bool,
@@ -1309,6 +1314,7 @@ impl Default for Session {
             read_ahead: None,
             typing: false,
             typed: None,
+            lower_in_check: true,
             keep_given: false,
         }
     }
@@ -1354,6 +1360,17 @@ impl Session {
     /// (spec/typed.md §6.56), taken by [`Session::take_typing`].
     pub fn typing(self, typing: bool) -> Self {
         Session { typing, ..self }
+    }
+
+    /// The same session, its checks leaving lowering's types and TIR to be
+    /// worked out after them, on a thread of their own
+    /// ([`crate::prom_types::lower_aside`], spec/typed.md §6.91).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lowering_aside(self) -> Self {
+        Session {
+            lower_in_check: false,
+            ..self
+        }
     }
 
     /// The same session, its runs keeping the lists they are given among
@@ -1719,7 +1736,9 @@ impl Session {
             // (`lower.check_sources`, spec/typed.md §6.84).
             None => match (self.typing, selfhost().lower) {
                 (true, Some(lower))
-                    if crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Rust =>
+                    if self.lower_in_check
+                        && crate::prom_types::lower_mode()
+                            != crate::prom_types::LowerMode::Rust =>
                 {
                     (lower, "check_sources")
                 }
@@ -2537,6 +2556,12 @@ impl KeptTrees {
     }
 }
 
+/// How many bytes of source a project has at least for lowering in prom
+/// to run beside the reading of its trees ([`front_end`], spec/typed.md
+/// §6.91).
+#[cfg(not(target_arch = "wasm32"))]
+const LOWER_ASIDE_BYTES: usize = 64 << 10;
+
 /// Load the project of `target` (listing its files, not reading them), and
 /// check it with the prom lexer, parser and checker,
 /// on a thread with a large stack; with `trees`, also the prom parser's
@@ -2597,6 +2622,21 @@ fn front_end<T: Send + 'static>(
             a.work();
         }
         let (project, earlier, root, read, reads, typing): Given = given.take();
+        // With `PROM_LOWER` set, lowering's types and TIR are worked out in
+        // prom from the trees the check gives back, on a thread of their
+        // own while this one reads the trees into Rust's (spec/typed.md
+        // §6.91); in the check itself when it gives none back, or for a
+        // small project, where starting that thread takes longer than
+        // lowering it.
+        let aside = reads
+            && typing
+            && crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Rust
+            && project
+                .modules
+                .iter()
+                .map(|m| project.sources.get(m.file).text().len())
+                .sum::<usize>()
+                >= LOWER_ASIDE_BYTES;
         let mut s = match use_cache {
             true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
             false => Session::once(),
@@ -2604,6 +2644,9 @@ fn front_end<T: Send + 'static>(
         .exiting()
         .with_read(read)
         .typing(typing);
+        if aside {
+            s = s.lowering_aside();
+        }
         let show = show.map(|(cwd, colour, json)| Show {
             files: crate::output::shown_files(&project, &cwd),
             colour,
@@ -2612,6 +2655,10 @@ fn front_end<T: Send + 'static>(
         let out = s
             .check_showing(&project, &earlier, &root, reads, show)
             .and_then(|(report, reads, printed)| {
+                let typing = s.take_typing();
+                if aside && let Some(typing) = &typing {
+                    crate::prom_types::lower_aside(&project, &reads, typing);
+                }
                 let read: Trees = project
                     .modules
                     .iter()
@@ -2619,7 +2666,7 @@ fn front_end<T: Send + 'static>(
                     .map(|(m, r)| tree_of(project.sources.get(m.file), m.file, r))
                     .collect();
                 let made = then(&project, report, printed)?;
-                Ok((made, read, s.take_typing()))
+                Ok((made, read, typing))
             });
         (project, out)
     })
