@@ -16449,6 +16449,188 @@ larger front end, which executables carry, and `value/task.rs` and
 playground after `wasm-opt -Oz` 2 627 464 → 2 694 141 bytes (+2.5%;
 brotli 779 432 → 797 119, +18 kB).
 
+### 6.94. Sockets, and `prom serve` written in prom, as built (M12 S9, PROM-185)
+
+The ninth step of the system layer (spec/system.md §17): TCP sockets
+(§13 there) on both engines and in executables, and the HTTP/1.1 server
+of `prom serve` written in prom on them (`selfhost/serve.prom`). The
+language side is in core.md §5.22; where the design left a choice,
+system.md's *As built (S9)* says what was chosen. LSP framing, the third
+part of the step, moved to a step of its own (PROM-186). (§6.93 is
+PROM-179's.)
+
+**Names.** As in S4 to S8, each phrase is a call of the built-in its
+words name: `listen on`, `local address of`, `accept from`, `accept
+from, waiting at most`, `connect to`, `connect to, waiting at most`,
+`close writing of`, and the reads and writes of §9.4 with `, waiting at
+most n` after them (`read line from, waiting at most`, `read up to bytes
+from, waiting at most`, `read all of, waiting at most`, `write to,
+waiting at most`), the limit their last value. The parser reads them in
+`parser.socket_phrase` (where `listen`, `local`, `accept` or `connect`
+starts a phrase, and only when the rest of its words follow) and
+`parser.waiting_call` (after a read or a write); `close writing of s` is
+a statement beside `close s`. The one new type is `listener`, a named
+type like `stream` (`checker.resolve_type`); no node is new.
+
+**The checker** (`calls.prom`, `statements.prom`). The phrases are typed
+with the system operations of S4 (`calls.system_ops`: `listener`, a
+`stream`, a text, nothing), with `try` before each that can fail. Each
+marks the flow `uses the network` (the summary; a wait for E0415), and
+`listen on` and `connect to` check the address: E0420 when the project
+grants no `network` line for it (`calls.outside_network`, with the line
+to add in the help; an address worked out while running is left to the
+run), E0421 in the playground. `calls.host_port` and
+`calls.network_granted` are `sockets::host_port` and `sockets::granted`
+in prom, and agree with them on every grant of the tests. A connection
+is a stream, so it is an owned handle (E0410 to E0412); a listener is
+shared. `for each c in l`, `l` a listener, gives a `stream` each time.
+
+**Values** (`value/socket.rs`). `Value::Listener` is an `Arc` of the
+socket, its address, a flag set by `close`, a turn (a mutex) and, on
+Unix, a pipe: the socket does not block, and an accept without a limit
+takes the turn, then asks for a connection and, when none is there,
+waits with `poll` on the socket and the pipe's reading end (when the
+last accept had to wait, it waits first); `close` sets the flag and
+writes a byte to the pipe, which wakes every wait at once. Elsewhere
+(Windows) the socket blocks, `close` connects to the listener itself to
+wake the accept, and `accept from l, waiting at most n` fails with kind
+`not available` (`this system cannot wait for a connection with a time
+limit`). A connection is a stream (`value/stream.rs`) of a new state,
+`Socket`: a 64 KiB `BufReader` of the socket, written past the buffer
+through the same socket, with the limits last set, so that a read or a
+write with the same limit as before makes no system call to set it. Their `to_json` is a text (`<listener on 127.0.0.1:8080>`;
+a connection is a stream); in a trace they are kept as that text, and in
+the cache's values not at all.
+
+**Running** (`runtime/sockets.rs`, `runtime/system.rs`). The operations
+are system operations 70 to 81 (tir-codec.md §7.4); the format does not
+change version. `sockets::run` checks the grant (`granted`, on the
+address as written, never resolved), then binds, accepts or connects,
+and maps each error to a kind (`problem`: `timed out`, `refused`,
+`closed`, `already exists`, `not valid`, `not found`, `not allowed`,
+`not available`, `other`). A read or a write with a limit sets the
+socket's timeout and goes through the stream's own operation
+(`on_stream`), so the reads of a connection are those of a file.
+`for each c in l` lowers to a loop on operation 74 (`accept next`),
+which gives `missing` once the listener is closed and, on any other
+failure, waits 100 ms and accepts again. The playground's build has no
+sockets: each phrase fails with kind `not available`.
+
+**`prom serve`.** `cli/serve.rs` reads the options, loads the project and
+lists its flows and routes as before, then runs the flow `serve` of
+`selfhost/serve.prom` (`selfhost::serve_run`) on a record of the
+settings and a channel. serve.prom listens, starts `--workers` tasks
+that take connections from the same listener (`for each conn in l`),
+and does everything HTTP: it reads the head (16 384 bytes at most, 30 s
+for each read), checks it (method, path, version, `Host`, the length,
+`Content-Type`, the token, compared in constant time), reads the body,
+routes the path, writes the reply and its log line, and drains what is
+left, byte for byte as the Rust server did (`json_text` escapes a text as
+`serde_json` does; `percent_decoded` keeps the old decoder's quirks). For
+a run or a trace a worker sends the host what it asks (`serve.asked`: the
+route, the body, a shared cell, a channel for the answer) and waits at
+most `--timeout` seconds; the host's threads (a pool, always one more
+waiting than busy, as many as the workers to begin with) run the flow
+with its deadline for questions and its trace, putting the trace's name
+in the cell as the run starts, so that a reply that comes too late (504)
+names it. What stays in Rust is what a request runs: the options, the
+project, the routes, the body of `GET /`, a run and a trace read; 892
+lines become 631, and serve.prom is 699. Running a flow from prom on
+behalf of Rust (a `run` of a flow named at run time, with inputs from
+JSON) is the piece the language does not have yet.
+
+**Fixed with it** (S8): a send now wakes a receive that waits with a
+time limit (`ChannelState::timed`, and a unit test); before, only a
+receive without a limit was woken, and one with a limit waited all of
+it.
+
+**Tests.** `tests/fixtures/offline/sockets/` (a server with a task for
+each connection, eight clients at once, closing the writing half, a
+listener held twice, and what fails, with its kinds) listens on
+127.0.0.1 port 0, runs on every engine (`the_engines_agree`), is carried
+(`tvm/carry_tests.rs`) and compared with `PROM_LOWER=compare`
+(tests/cli.rs). `sockets_on_every_engine` (tests/engines.rs) runs it
+with the `prom` binary on the VM, every value `dyn`, lowering in prom
+and natively, a program that serves and asks, with `prom run`, with
+`--allow`, and as an executable. Error fixtures: `sockets_ungranted.prom`
+and `sockets_granted/` (E0420); the playground's
+`sockets_in_the_playground` (E0421). tests/serve.rs: the fourteen tests
+of before (the same answers) and `every_reply_byte_for_byte`, which
+compares whole replies (status line, headers, body) for keep-alive,
+411, 415, two lengths, 413, a body that is not JSON, 404, 405, a path
+that is not UTF-8, 421, 431, `HTTP/2.0`, a trace that is not there, a
+header that is not UTF-8 and a connection that sends nothing.
+`selfhost.prom`'s `lower.prom` reads `listener` as `dyn` and leaves a flow
+that uses a socket phrase or a listener to the Rust lowering (`lowered_none
+"sockets (spec/system.md §13)"`), a narrow change while PROM-179 rewrites
+it.
+
+**The same replies.** A differential test of release builds of main
+(6a44a09) and this branch: 76 raw requests (every check above, keep-alive,
+HTTP/1.0, pipelined bytes, bodies cut short, the token right and wrong,
+traces) against five setups (a file, a folder, a one-module folder, a
+token, `--no-trace`), trace names, times and ports masked: the same
+bytes for each, and the same log lines, but for one request of 18 000
+bytes of line ends with no request line, where main closed with the
+bytes unread (a reset the client sees) and serve.prom has read them into
+its 64 KiB buffer and closes cleanly. A client that sends too slowly
+gets the same 408. Intended differences: `prom serve` on an address in
+use says it in prom's words (`cannot listen on 127.0.0.1 port 8080:
+the address is in use`), and the logs of an accept that failed and of a
+worker that crashed are gone (an accept that fails is retried, and a
+worker is prom code that cannot crash).
+
+**Equivalence** (release builds of main 6a44a09 and this branch, each on
+its own copy of the repository at 6a44a09 and of v0.9.0, v0.12.0 and
+v0.15.0, on the native engine and the VM, each with and without every
+value `dyn`, the harness of §6.88, which also runs `prom serve` on each
+file with tests: `GET /`, a `POST` for each test, a flow that is not
+there, and the first flow with no inputs): 29 216 commands (3 471 traces
+with their `prom trace` and `prom replay`) give the same exit code,
+output and messages byte for byte, and every `prom serve` the same
+replies and log, but for 210, all in `tests/fixtures/offline/`, whose
+own output is the same and which differ only in the trace files picked
+up afterwards (the race of §6.86). That folder alone, one command at a
+time: 5 608 commands (2 188 traces), no difference. No difference was
+intended but those of `prom serve` above.
+
+**Speed** (release builds, one machine; medians). `prom serve` against
+main, `ab` on one flow that answers at once (`--workers 8`; 5 rounds,
+the two builds in turn):
+
+| | main | this | |
+|---|---|---|---|
+| `GET /`, one client (ms) | 0.102 | 0.114 | 1.12 |
+| `GET /`, 16 clients (requests/s) | 23 665 | 23 302 | 0.98 |
+| `POST`, one client, `--no-trace` (ms) | 0.200 | 0.181 | 0.91 |
+| `POST`, 16 clients, `--no-trace` (requests/s) | 16 105 | 18 893 | 1.17 |
+| `POST`, 16 clients, traces (requests/s) | 5 523 | 5 870 | 1.06 |
+
+With many clients the server in prom is as fast or faster, and uses less
+of the system (sys time 0.43 s against 0.61 for 20 000 `GET /`): a
+connection wakes one waiting task, where every thread blocked in
+`accept` woke before. One client at a time, a `GET /` (which runs
+nothing) takes 12 µs more: the time of serve.prom itself (16 µs of CPU
+in user code for a request, against 7 for main: reading its lines,
+checking them, and writing the reply and the log line through the
+system layer, with about as many system calls), which a run hides (a `POST` one at a time is 9% faster: no thread is
+started for each run). The rest is unchanged: `check selfhost`, `check
+examples/shop`, `test examples --offline` and a run, warm and cold, on
+both engines: 0.98 to 1.04 of main (medians of 10). The language server
+(its framing still in Rust, PROM-186): hover, definition, completion and
+symbols at 27 files, 6 rounds, the same medians (0.044, 0.038, 0.23 and
+0.23 ms), and a keystroke checked 81.8 against 82.8 ms (selfhost files),
+noise.
+
+**Sizes** (base → pr): `prom` 15 230 128 → 15 452 560 bytes (+222 kB,
++1.5%; stripped 13 927 976 → 14 159 208); `libprom_rt.a` 22 945 512 →
+23 270 088; an executable (`fib`) 14 384 808 → 14 692 888 (+308 kB): the
+larger front end, which executables carry, and the sockets. The seed
+4 776 639 → 4 927 266 bytes (+3.2%: serve.prom; brotli 1 212 672 →
+1 256 617). The playground after `wasm-opt -Oz` 2 694 141 → 2 732 501
+bytes (+1.4%; brotli 796 786 → 806 049, +9 kB): the checker's phrases;
+serve.prom is not in it.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
