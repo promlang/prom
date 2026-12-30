@@ -985,14 +985,18 @@ flow flow_of st as state and stamp as integer and slots as list of integer and v
             set i to i + 1
         for each u in unset of w:
             set item (u * 3 + 3) of vi to 1
-        set tasks to no
-        for each tt in type_texts of typed:
-            if tt contains "channel of " or tt contains "task of " or tt contains "shared cell of " or tt contains "listener":
-                set tasks to yes
-        set kept to kept_flow { m: m, d: d, vi: vi, var_names: names of sc, var_types: vars of rf, in_types: in_types of info, gives: gives of info, targets: targets of w, runs: runs of w, tasks: tasks }
+        # A channel or a task: 2 or 4 added to the third (the last of a
+        # value's kept, as the checker's log says last).
+        set hs to handles of info
+        set k to 1
+        repeat while k is less than count of hs:
+            set hat to item k of hs
+            set item (hat * 3 + 3) of vi to (item (hat * 3 + 3) of vi bit and 1) + item (k + 1) of hs
+            set k to k + 2
+        set kept to kept_flow { m: m, d: d, vi: vi, var_names: names of sc, var_types: vars of rf, in_types: in_types of info, gives: gives of info, targets: targets of w, runs: runs of w }
         finish with flow_done { st: st of rf, out: now, stamp: now_stamp, slots: slots of info, vals: fvals, kept: kept }
     otherwise:
-        finish with flow_done { st: st, out: out, stamp: stamp, slots: slots, vals: vals, kept: kept_flow { m: m, d: d, vi: an empty list, var_names: an empty list, var_types: an empty list, in_types: an empty list, gives: 0, targets: an empty list, runs: an empty list, tasks: no } }
+        finish with flow_done { st: st, out: out, stamp: stamp, slots: slots, vals: vals, kept: kept_flow { m: m, d: d, vi: an empty list, var_names: an empty list, var_types: an empty list, in_types: an empty list, gives: 0, targets: an empty list, runs: an empty list } }
 
 # `b`, at least `size` items long; what is past its end is not set.
 flow grown b as list of integer and size as integer, gives list of integer:
@@ -1536,6 +1540,7 @@ replay_info has:
     in_names: list of text
     in_types: list of integer
     gives: integer
+    handles: list of integer      "pairs: a value the checker typed as a channel (2) or a task (4), and which (`Types::handle`)"
 
 # The answer type of the `ask` of line `at` of a flow.
 ask_type has:
@@ -1608,6 +1613,7 @@ flow replay st as state and old_stamp as integer and old_slots as list of intege
     set input_names to an empty list
     set input_types to an empty list
     set gives to -1
+    set handles to an empty list
     for each k from 1 to count of log div 3:
         set code to item (k * 3 - 2) of log
         set start_at to item (k * 3 - 1) of log
@@ -1647,6 +1653,13 @@ flow replay st as state and old_stamp as integer and old_slots as list of intege
                         set now to run structural_at with st: now, vals: vals, fields: fields of u
                         set id to got of now
             set item (at * 5 + 3) of vals to id + 1
+            set tt to item t of texts
+            if tt starts with "channel of ":
+                add at to handles
+                add 2 to handles
+            else if tt starts with "task of ":
+                add at to handles
+                add 4 to handles
         else if how is 2:
             set line to start_at div 16777216
             set found_ask to -1
@@ -1670,7 +1683,7 @@ flow replay st as state and old_stamp as integer and old_slots as list of intege
         stop with "flow `" + name + "`: its inputs were not all typed"
     if gives is -1:
         stop with "flow `" + name + "`: what it gives was not typed"
-    set info to replay_info { stamp: stamp, slots: slots, asks: asks, in_names: input_names, in_types: input_types, gives: gives }
+    set info to replay_info { stamp: stamp, slots: slots, asks: asks, in_names: input_names, in_types: input_types, gives: gives, handles: handles }
     finish with replayed { st: now, vals: vals, info: info }
 
 # The structural type of a record written out without a type and without
@@ -2669,14 +2682,13 @@ flow asks_bytes out as list of integer and asks as list of ask_type, gives list 
 kept_flow has:
     m: integer
     d: integer
-    vi: list of integer        "three for each value: its type (-1: none, -2: `dyn`), the number after the last value in it, 1 when it reads a variable that may have no value"
+    vi: list of integer        "three for each value: its type (-1: none, -2: `dyn`), the number after the last value in it, and 1 when it reads a variable that may have no value, plus 2 for a channel or 4 for a task"
     var_names: list of text    "the variables of the flow (`made`), in the order of the scope"
     var_types: list of integer
     in_types: list of integer
     gives: integer
     targets: list of integer   "the `add`, `set t[k] to` and `remove` lines whose list or table may have no value"
     runs: list of run_set
-    tasks: yes/no              "whether it has a channel, a task or a shared cell (spec/system.md §12), which only the Rust lowering lowers"
 
 # A flow run: its module, its place there, its name, the values given to
 # it (registers), the type of each input and what it gives.
@@ -2723,6 +2735,8 @@ lo has:
     togethers: list of list of integer  "for each `together`, a register and a block for each branch"
     asks: list of ask_made
     why: text                  "why the flow is left to the Rust lowering; empty while it is not"
+    group: integer             "the tasks the flow starts on lines of their own, waited for before it finishes; -1 when it starts none"
+    changes: list of integer   "pairs: the cell held by each `change` block around, innermost last, and the register of its name"
     si: integer                "the number of the next line"
     xi: integer                "the number of the next value"
 
@@ -2750,6 +2764,7 @@ lcx has:
     inputs: list of text
     path: text
     max_repeat: integer
+    line: integer              "where the flow is declared"
     dyn: integer
     int: integer
     num: integer
@@ -3239,7 +3254,12 @@ flow after cx as lcx and at as integer, gives integer:
 
 # Whether value `at` reads a variable that may have no value there.
 flow maybe_unset cx as lcx and at as integer, gives yes/no:
-    finish with item (at * 3 + 3) of vi of fl of cx is 1
+    finish with item (at * 3 + 3) of vi of fl of cx bit and 1 is 1
+
+# Whether value `at` is a channel (2) or a task (4), as the checker typed
+# it (`Types::handle`).
+flow handle_is cx as lcx and at as integer and h as integer, gives yes/no:
+    finish with item (at * 3 + 3) of vi of fl of cx bit and 6 is h
 
 
 # ----- statements -----
@@ -3341,7 +3361,15 @@ flow l_stmt l as lo and cx as lcx and s as statements.statement, gives lo:
         finish with run mark_set with l: now, cx: cx, name: name of s
     when s is expression:
         set now to now with xi: item (v * 3 + 2) of vi of fl of cx
-        finish with run expr with l: now, cx: cx, e: value of s, at: v
+        set ev to value of s
+        set started to run is_start_run with e: ev
+        if group of now is not -1 and started:
+            when ev is call:
+                set a0 to run arg_at with cx: cx, at: v, k: 0
+                finish with run start_run with l: now, cx: cx, e: first of arguments of ev, at: a0, group: group of now
+            otherwise:
+                finish with now
+        finish with run expr with l: now, cx: cx, e: ev, at: v
     when s is "add":
         finish with run l_add with l: now, cx: cx, s: s
     when s is set_entry:
@@ -3396,7 +3424,9 @@ flow l_stmt l as lo and cx as lcx and s as statements.statement, gives lo:
 # `finish with r`: the locks of the `hold lock` blocks around let go, then
 # the flow gives `r`.
 flow finished l as lo and cx as lcx and r as integer, gives lo:
-    set now to run let_locks_go with l: l, cx: cx
+    set now to run changes_done with l: l, cx: cx
+    set now to run let_locks_go with l: now, cx: cx
+    set now to run wait_tasks with l: now, cx: cx
     finish with run end_with with l: now, tag: 3, x: r, y: 0, z: 0
 
 # The number after the values given to a flow run, the first of which is
@@ -3783,6 +3813,18 @@ flow l_for_each l as lo and cx as lcx and s as statements.statement, gives lo:
         set now to run forget_set_in with l: now, cx: cx, body: body of s
         set var to variable of s
         set it to in of s
+        when it is call:
+            set f to function of it
+            when f is name:
+                if name of f is "change" and count of arguments of it is 1:
+                    finish with run l_change with l: now, cx: cx, var: var, cell: first of arguments of it, at: item ((iv + 1) * 3 + 2) of vi of fl of cx, body: body of s
+            otherwise:
+                set nothing_here to yes
+        otherwise:
+            set nothing_here to yes
+        if run handle_is with cx: cx, at: iv, h: 2:
+            set now to run expr with l: now, cx: cx, e: it, at: iv
+            finish with run for_each_received with l: now, cx: cx, var: var, c: r of now, line: line of it, body: body of s
         set fname to ""
         when it is call:
             set f to function of it
@@ -5169,14 +5211,14 @@ flow int_kind_of words as text, gives integer:
 # The system operations (`system::OPS`): name, how many values, whether
 # `try` may go before it; an operation's number is its place, from 0.
 flow op_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most" and "end process"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "let lock go", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most", "end process", "channel of", "channel of, holding", "send", "receive from", "receive from, waiting at most", "wait for task", "shared", "snapshot of", "change", "change done", "tasks of the flow" and "wait for the tasks"
 
 flow op_arity op as integer, gives integer:
-    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2 and 1
+    set a to 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2, 1, 0, 1, 3, 2, 3, 2, 1, 1, 1, 2, 0 and 2
     finish with item (op + 1) of a
 
 flow op_tryable op as integer, gives yes/no:
-    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51, 57:
+    if op is one of 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 43, 44, 46, 47, 48, 49, 50, 51, 57, 58, 59, 61, 64, 65, 66, 67, 68, 69:
         finish with no
     finish with yes
 
@@ -5193,6 +5235,13 @@ flow op_of name as text, gives integer:
 flow op_takes_text op as integer and i as integer, gives yes/no:
     if op is one of 19, 20, 21:
         finish with i is 1
+    # Tasks, channels and cells: where the operation is written last.
+    if op is one of 60, 62:
+        finish with i is 2
+    if op is one of 61, 63, 69:
+        finish with i is 1
+    if op is one of 58, 59, 64, 65, 66, 67, 68:
+        finish with no
     if op is one of 18, 37, 38, 39, 40, 41, 42, 50, 51, 52, 53, 54, 55, 56, 57:
         finish with no
     finish with yes
@@ -5221,7 +5270,7 @@ flow op_gives cx as lcx and op as integer, gives integer:
         finish with run find_builtin with cx: cx, k: "details"
     if op is one of 38, 45:
         finish with run find_k with cx: cx, k: "optional", inner: text of cx
-    if op is one of 34, 35, 36, 47, 48, 49, 54:
+    if op is one of 34, 35, 36, 47, 48, 49, 54, 58, 59, 61, 62, 63, 64, 65, 66, 68:
         finish with dyn of cx
     if op is one of 52, 53, 55, 56:
         finish with run find_builtin with cx: cx, k: "finished"
@@ -5361,7 +5410,7 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         finish with -1
     if f is 52:
         set op to arg div 2
-        if op is at least 58:
+        if op is at least 70:
             finish with -1
         set tried to arg mod 2 is 1
         set tryable to run op_tryable with op: op
@@ -5527,6 +5576,9 @@ flow call l as lo and cx as lcx and e as values.expr and at as integer, gives lo
         set args to arguments of e
         set n to count of args
         set a0 to run arg_at with cx: cx, at: at, k: 0
+        set tk to run task_call with l: l, cx: cx, fname: fname, args: args, first: a0, line: line of callee
+        if tk is not missing:
+            finish with tk otherwise l
         set sys to run system_call with l: l, cx: cx, fname: fname, args: args, first: a0
         if sys is not missing:
             finish with sys otherwise l
@@ -6076,9 +6128,40 @@ flow callee_decl st as state and key as integer, gives checker.declaration:
 # A flow run (`L::run`): `target` given `args`, whose values are numbered
 # from `first`; `expr` and `place` name the run as `surely_set_at` does.
 flow l_run l as lo and cx as lcx and target as text and args as list of checker.argument and first as integer and expr as yes/no and place as integer, gives lo:
+    set ri to run run_inputs with l: l, cx: cx, target: target, args: args, first: first, expr: expr, place: place
+    set now to l of ri
+    if failed of ri:
+        finish with now
+    set calls to calls of now
+    set now to now with calls: an empty list
+    set c to count of calls
+    add call_made { module: key of ri div 65536, decl: key of ri mod 65536, fname: cname of ri, args: regs of ri, inputs: inputs of ri, gives: gives of ri } to calls
+    set now to now with calls: calls
+    set now to run temp with l: now, ty: gives of ri
+    set dst to r of now
+    set now to run emit with l: now, tag: 31, a: dst, b: c, c: 0, d: 0, e: 0
+    finish with now with r: dst
+
+# What `run_inputs` gives: the flow run (by its module times 65536 plus
+# its place) and its name, the values given to it (registers), one for
+# each input in order, each of the type it declares; the types of its
+# inputs and of what it gives. When the flow is not there or an input is
+# not given, `failed`, and the run's failure in `r of l`.
+ran has:
+    l: lo
+    failed: yes/no
+    key: integer
+    cname: text
+    regs: list of integer
+    inputs: list of integer
+    gives: integer
+
+# The flow a run runs and the values given to it (`L::run_inputs`).
+flow run_inputs l as lo and cx as lcx and target as text and args as list of checker.argument and first as integer and expr as yes/no and place as integer, gives ran:
     set key to run target_of with cx: cx, m: m of cx, target: target
     if key is -1:
-        finish with run fail with l: l, msg: "no flow `" + target + "`", ty: dyn of cx
+        set now to run fail with l: l, msg: "no flow `" + target + "`", ty: dyn of cx
+        finish with ran { l: now, failed: yes, key: 0, cname: "", regs: an empty list, inputs: an empty list, gives: 0 }
     set callee to run callee_decl with st: st of cx, key: key
     set in_names to an empty list
     set cname to ""
@@ -6087,7 +6170,8 @@ flow l_run l as lo and cx as lcx and target as text and args as list of checker.
         for each i in inputs of callee:
             add name of i to in_names
     otherwise:
-        finish with run fail with l: l, msg: "no flow `" + target + "`", ty: dyn of cx
+        set now to run fail with l: l, msg: "no flow `" + target + "`", ty: dyn of cx
+        finish with ran { l: now, failed: yes, key: 0, cname: "", regs: an empty list, inputs: an empty list, gives: 0 }
     set n to count of in_names
     set inputs to an empty list
     set gives to dyn of cx
@@ -6157,7 +6241,8 @@ flow l_run l as lo and cx as lcx and target as text and args as list of checker.
             set msg to "flow `" + cname + "` needs input `" + nm + "`"
             set r to run lookup with l: now, cx: cx, name: nm
             if r is -1:
-                finish with run fail with l: now, msg: msg, ty: gives
+                set now to run fail with l: now, msg: msg, ty: gives
+                finish with ran { l: now, failed: yes, key: 0, cname: "", regs: an empty list, inputs: an empty list, gives: 0 }
             set surely to nm is one of loop_names of now
             if not surely:
                 set surely to run surely_set_at with cx: cx, expr: expr, place: place, name: nm
@@ -6171,15 +6256,259 @@ flow l_run l as lo and cx as lcx and target as text and args as list of checker.
         set now to run text_id with l: now, s: nm
         set now to run coerce with l: now, cx: cx, r: item nth of given, want: item nth of inputs, wk: 4, wn: r of now
         add r of now to regs
-    set calls to calls of now
-    set now to now with calls: an empty list
-    set c to count of calls
-    add call_made { module: key div 65536, decl: key mod 65536, fname: cname, args: regs, inputs: inputs, gives: gives } to calls
-    set now to now with calls: calls
-    set now to run temp with l: now, ty: gives
-    set dst to r of now
-    set now to run emit with l: now, tag: 31, a: dst, b: c, c: 0, d: 0, e: 0
-    finish with now with r: dst
+    finish with ran { l: now, failed: no, key: key, cname: cname, regs: regs, inputs: inputs, gives: gives }
+
+
+# ----- tasks, channels and shared cells (spec/system.md §12) -----
+
+# Where a value is worked out, for the message of a deadlock: the flow, and
+# line `line` (`` `f` (line 3) ``, `L::written_at`).
+flow written_at l as lo and cx as lcx and line as integer, gives lo:
+    finish with run konst with l: l, ty: text of cx, kind: 3, n: 0, s: "`" + name of cx + "` (line " + (line as text) + ")"
+
+# Operation `op` of the system layer on tasks, channels or cells
+# (`L::task_op`).
+flow task_op l as lo and cx as lcx and op as integer and tried as yes/no and regs as list of integer, gives lo:
+    set names to run op_names
+    set named to item (op + 1) of names
+    set code to op * 2
+    if tried:
+        set named to "try " + named
+        set code to code + 1
+    finish with run kernel_or_dyn with l: l, cx: cx, fname: named, f: 52, arg: code, regs: regs
+
+# The calls of tasks, channels and shared cells, and `wait for` on a task
+# (`L::task_call`), written on line `line`; missing for any other call.
+# The values of the call start at `first`.
+flow task_call l as lo and cx as lcx and fname as text and args as list of values.expr and first as integer and line as integer, gives lo, optional:
+    set nm to fname
+    set given to args
+    set tried to no
+    set gv to first
+    if fname is "try":
+        if count of args is not 1:
+            finish with missing
+        set inner to item 1 of args
+        when inner is call:
+            set f to function of inner
+            when f is name:
+                set nm to name of f
+                set given to arguments of inner
+                set tried to yes
+                set gv to run arg_at with cx: cx, at: first, k: 0
+            otherwise:
+                finish with missing
+        otherwise:
+            finish with missing
+    set n to count of given
+    set why to run r_builtin
+    set g1 to gv
+    if n is at least 1:
+        set g1 to item (gv * 3 + 2) of vi of fl of cx
+    if nm is "channel of" and n is 1 and not tried:
+        # The value only carries the type of what is sent.
+        finish with run task_op with l: l, cx: cx, op: 58, tried: no, regs: an empty list
+    if nm is "channel of, holding" and n is 2 and not tried:
+        set now to run expr with l: l, cx: cx, e: item 2 of given, at: g1
+        finish with run task_op with l: now, cx: cx, op: 59, tried: no, regs: [r of now]
+    if nm is "send" and n is 2:
+        set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+        set now to run as_dyn with l: now, cx: cx, r: r of now, why: why
+        set v to r of now
+        set now to run expr with l: now, cx: cx, e: item 2 of given, at: g1
+        set c to r of now
+        set now to run written_at with l: now, cx: cx, line: line
+        finish with run task_op with l: now, cx: cx, op: 60, tried: tried, regs: [v, c, r of now]
+    if nm is "receive from" and n is 1 and not tried:
+        set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+        set c to r of now
+        set now to run written_at with l: now, cx: cx, line: line
+        finish with run task_op with l: now, cx: cx, op: 61, tried: no, regs: [c, r of now]
+    if nm is "receive from, waiting at most" and n is 2:
+        set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+        set c to r of now
+        set now to run expr with l: now, cx: cx, e: item 2 of given, at: g1
+        set d to r of now
+        set now to run written_at with l: now, cx: cx, line: line
+        finish with run task_op with l: now, cx: cx, op: 62, tried: tried, regs: [c, d, r of now]
+    if nm is "wait for" and n is 1:
+        if run handle_is with cx: cx, at: gv, h: 4:
+            set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+            set t to r of now
+            set now to run written_at with l: now, cx: cx, line: line
+            finish with run task_op with l: now, cx: cx, op: 63, tried: tried, regs: [t, r of now]
+        finish with missing
+    if nm is "shared" and n is 1 and not tried:
+        set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+        set now to run as_dyn with l: now, cx: cx, r: r of now, why: why
+        finish with run task_op with l: now, cx: cx, op: 64, tried: no, regs: [r of now]
+    if nm is "snapshot of" and n is 1 and not tried:
+        set now to run expr with l: l, cx: cx, e: item 1 of given, at: gv
+        finish with run task_op with l: now, cx: cx, op: 65, tried: no, regs: [r of now]
+    if nm is "start run" and n is 1 and not tried:
+        set a to item 1 of given
+        when a is "run":
+            finish with run start_run with l: l, cx: cx, e: a, at: gv, group: -1
+        otherwise:
+            finish with missing
+    finish with missing
+
+# `start run f with ...` (the run is value `at`): the task, or with `group`
+# (a line of its own; -1 for none) the task joins the flow's tasks
+# (`L::start_run`).
+flow start_run l as lo and cx as lcx and e as values.expr and at as integer and group as integer, gives lo:
+    when e is "run":
+        set ri to run run_inputs with l: l, cx: cx, target: target of e, args: arguments of e, first: at + 1, expr: yes, place: at
+        set now to l of ri
+        if failed of ri:
+            finish with now
+        set why to run r_builtin
+        set now to run konst with l: now, ty: int of cx, kind: 0, n: key of ri div 65536 * 4294967296 + key of ri mod 65536, s: ""
+        set now to run as_dyn with l: now, cx: cx, r: r of now, why: why
+        set regs to an empty list
+        if group is not -1:
+            add group to regs
+        add r of now to regs
+        for each a in regs of ri:
+            set now to run as_dyn with l: now, cx: cx, r: a, why: why
+            add r of now to regs
+        set named to "start run"
+        if group is not -1:
+            set named to "start run in"
+        set now to run text_id with l: now, s: named
+        finish with run dyn_op with l: now, cx: cx, op: 10, n: r of now, args: regs, ty: dyn of cx, why: why
+    otherwise:
+        finish with l
+
+# Whether `e` is `start run f with ...` (`started`).
+flow is_start_run e as values.expr, gives yes/no:
+    when e is call:
+        set f to function of e
+        when f is name:
+            if name of f is not "start run" or count of arguments of e is not 1:
+                finish with no
+            set a to first of arguments of e
+            when a is "run":
+                finish with yes
+            otherwise:
+                finish with no
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# Whether `body` starts a task on a line of its own, at any depth
+# (`starts_tasks`).
+flow starts_tasks body as list of statements.statement, gives yes/no:
+    for each s in body:
+        when s is expression:
+            if run is_start_run with e: value of s:
+                finish with yes
+        when s is "if":
+            if run starts_tasks with body: body of s:
+                finish with yes
+            set more to run starts_tasks with body: else_body of s otherwise an empty list
+            if more:
+                finish with yes
+        when s is "when":
+            for each a in arms of s:
+                if run starts_tasks with body: body of a:
+                    finish with yes
+            set more to run starts_tasks with body: otherwise_body of s otherwise an empty list
+            if more:
+                finish with yes
+        when s is for_each:
+            if run starts_tasks with body: body of s:
+                finish with yes
+        when s is for_range:
+            if run starts_tasks with body: body of s:
+                finish with yes
+        when s is repeat_while:
+            if run starts_tasks with body: body of s:
+                finish with yes
+        when s is "together":
+            if run starts_tasks with body: branches of s:
+                finish with yes
+        otherwise:
+            set nothing_here to yes
+    finish with no
+
+# Waits for the tasks the flow started on lines of their own, before it
+# finishes (`L::wait_tasks`).
+flow wait_tasks l as lo and cx as lcx, gives lo:
+    if group of l is -1:
+        finish with l
+    set now to run written_at with l: l, cx: cx, line: line of cx
+    finish with run task_op with l: now, cx: cx, op: 69, tried: no, regs: [group of l, r of now]
+
+# Puts back the values of the `change` blocks around, innermost first,
+# before the flow finishes inside them (`L::changes_done`).
+flow changes_done l as lo and cx as lcx, gives lo:
+    set now to l
+    set why to run r_builtin
+    set k to count of changes of l - 1
+    repeat while k is at least 1:
+        set g to item k of changes of l
+        set now to run as_dyn with l: now, cx: cx, r: item (k + 1) of changes of l, why: why
+        set now to run task_op with l: now, cx: cx, op: 67, tried: no, regs: [g, r of now]
+        set k to k - 2
+    finish with now
+
+# `change c as x:` and its block (the cell is value `at`): the cell held,
+# `x` its value, and the cell given what `x` holds at the end
+# (`L::change`).
+flow l_change l as lo and cx as lcx and var as text and cell as values.expr and at as integer and body as list of statements.statement, gives lo:
+    set why to run r_builtin
+    set now to run expr with l: l, cx: cx, e: cell, at: at
+    set now to run task_op with l: now, cx: cx, op: 66, tried: no, regs: [r of now]
+    set g to r of now
+    set now to run task_op with l: now, cx: cx, op: 65, tried: no, regs: [g]
+    set v to r of now
+    set inner to cx
+    set slot to cx.vars[var] otherwise -1
+    if slot is -1:
+        set now to run new_reg with l: now, ty: dyn of cx, role: 1, name: var
+        set slot to r of now
+        set vars to vars of cx
+        set vars[var] to slot
+        set inner to cx with vars: vars
+    set now to run adopt_dyn with l: now, cx: inner, r: v, ty: item (slot * 3 + 1) of regs of now, wk: 0, wn: 0, why: why
+    set now to run store with l: now, cx: inner, slot: slot, r: r of now
+    set now to run mark_set with l: now, cx: inner, name: var
+    set outer to changes of now
+    set held to outer
+    add g to held
+    add slot to held
+    set now to now with changes: held
+    set now to run l_block with l: now, cx: inner, body: body
+    set now to now with changes: outer
+    set done to run ended with l: now
+    if not done:
+        set now to run as_dyn with l: now, cx: inner, r: slot, why: why
+        set now to run task_op with l: now, cx: inner, op: 67, tried: no, regs: [g, r of now]
+    finish with now
+
+# `for each var in c`, `c` a channel (register `c`, written on line
+# `line`): each value received, until the channel is closed and empty
+# (`L::for_each_received`).
+flow for_each_received l as lo and cx as lcx and var as text and c as integer and line as integer and body as list of statements.statement, gives lo:
+    set now to run new_reg with l: l, ty: dyn of cx, role: 3, name: var
+    set it to r of now
+    set now to run new_block with l: now
+    set head to r of now
+    set now to run new_block with l: now
+    set round to r of now
+    set now to run new_block with l: now
+    set exit to r of now
+    set now to run place with l: now, b: head
+    set now to run written_at with l: now, cx: cx, line: line
+    set now to run task_op with l: now, cx: cx, op: 61, tried: no, regs: [c, r of now]
+    set v to r of now
+    set now to run is_missing with l: now, cx: cx, r: v, ne: no
+    set now to run end_with with l: now, tag: 1, x: r of now, y: exit, z: round
+    set now to now with cur: round
+    set now to run emit with l: now, tag: 1, a: it, b: v, c: 0, d: 0, e: 0
+    finish with run loop_body with l: now, cx: cx, var: var, it: it, body: body, head: head, exit: exit
 
 
 # ----- records written out and `with` (step 7c, spec/typed.md §6.89) -----
@@ -7558,8 +7887,6 @@ flow lowered_none why as text, gives lowered_flow:
 # lowering.
 flow lower_flow st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and kf as kept_flow and path as text and max_repeat as integer, gives lowered_flow:
     set decl to item (d of kf + 1) of declarations of item (m of kf + 1) of modules of st
-    if tasks of kf:
-        finish with run lowered_none with why: "tasks (spec/system.md §12)"
     when decl is "flow":
         set atn to at_n of st
         set cx to lcx:
@@ -7575,6 +7902,7 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             inputs: an empty list
             path: path
             max_repeat: max_repeat
+            line: line of decl
             dyn: dyn of st
             int: ints of st
             num: atn[9] otherwise 0
@@ -7606,6 +7934,8 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             togethers: an empty list
             asks: an empty list
             why: ""
+            group: -1
+            changes: an empty list
             si: 0
             xi: 0
         set ta to text_at of l
@@ -7647,6 +7977,10 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
                 set l to run new_reg with l: l, ty: bool of cx, role: 2, name: n
                 set present[n] to r of l
         set cx to cx with present: present
+        # The tasks started on lines of their own: one group, made first.
+        if run starts_tasks with body: body of decl:
+            set l to run kernel_or_dyn with l: l, cx: cx, fname: "tasks of the flow", f: 52, arg: 136, regs: an empty list
+            set l to l with group: r of l
         set l to run l_block with l: l, cx: cx, body: body of decl
         if why of l is not "":
             finish with run lowered_none with why: why of l
@@ -7655,7 +7989,9 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             if gives of decl is missing:
                 set l to run konst with l: l, ty: nothing of cx, kind: 5, n: 0, s: ""
                 set l to run coerce with l: l, cx: cx, r: r of l, want: gives, wk: 0, wn: 0
-                set l to run end_with with l: l, tag: 3, x: r of l, y: 0, z: 0
+                set ret to r of l
+                set l to run wait_tasks with l: l, cx: cx
+                set l to run end_with with l: l, tag: 3, x: ret, y: 0, z: 0
             else:
                 set l to run text_id with l: l, s: "flow `" + name of decl + "` ended without `finish`"
                 set l to run end_with with l: l, tag: 6, x: r of l, y: 0, z: 0
