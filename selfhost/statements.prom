@@ -881,6 +881,12 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             # (spec/system.md §12.2).
             set item to characters 12 to (length of it) of it
             set now to run calls.task_used with w: now, marker: "\u{1}receives from a channel"
+        else if it is "listener":
+            # Each connection accepted, until the listener is closed
+            # (spec/system.md §13).
+            set item to "stream"
+            if not ("uses the network" is one of system of now):
+                set now to now with system: system of now + ["uses the network"]
         else if it is "bytes":
             # Each byte, as an integer (spec/system.md §5.3).
             set item to "integer"
@@ -1028,7 +1034,7 @@ flow check_change scene as checker.scene and w as walk and changed as values.exp
 flow waits_by done as text, gives text:
     if done starts with "\u{1}":
         finish with characters 2 to (length of done) of done
-    if done is one of "reads files", "writes files", "runs programs":
+    if done is one of "reads files", "writes files", "runs programs", "uses the network":
         finish with done
     if done is "uses standard streams":
         finish with "uses the standard streams"

@@ -92,6 +92,7 @@ permissions has:
     drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"
     fold: yes/no          "whether paths are compared in lower case (Windows)"
     tasks: yes/no         "whether it may start tasks, make channels and shared cells (spec/system.md §12.3)"
+    network: list of text "the lines of `network` it is granted, as written (`listen 127.0.0.1`, `connect api.example.com:443`)"
 
 # A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
 # is in no file (a file that cannot be read, E0200) has no `file` and no
@@ -1419,7 +1420,7 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             finish with { ty: "bytes", diagnostics: an empty list }
         # An open file (spec/system.md §8.5) and the plain `outcome` of an
         # operation that gives nothing (§6.2), likewise.
-        if (name of type is one of "stream", "process", "command") and kind of r is not "ambiguous":
+        if (name of type is one of "stream", "process", "command", "listener") and kind of r is not "ambiguous":
             finish with { ty: name of type, diagnostics: an empty list }
         if name of type is "outcome" and kind of r is not "ambiguous":
             finish with { ty: "outcome of nothing", diagnostics: an empty list }

@@ -223,7 +223,7 @@ flow ty_new st as state and text as text, gives state:
         set simple to text
     # A stream (spec/system.md §8.5) and a process (§10.2), handles, are
     # held as `dyn` values.
-    if text is one of "unknown", "stream", "process":
+    if text is one of "unknown", "stream", "process", "listener":
         set simple to "dyn"
     # Channels, tasks and shared cells (spec/system.md §12) too.
     if text starts with "channel of " or text starts with "task of " or text starts with "shared cell of ":
@@ -987,7 +987,7 @@ flow flow_of st as state and stamp as integer and slots as list of integer and v
             set item (u * 3 + 3) of vi to 1
         set tasks to no
         for each tt in type_texts of typed:
-            if tt contains "channel of " or tt contains "task of " or tt contains "shared cell of ":
+            if tt contains "channel of " or tt contains "task of " or tt contains "shared cell of " or tt contains "listener":
                 set tasks to yes
         set kept to kept_flow { m: m, d: d, vi: vi, var_names: names of sc, var_types: vars of rf, in_types: in_types of info, gives: gives of info, targets: targets of w, runs: runs of w, tasks: tasks }
         finish with flow_done { st: st of rf, out: now, stamp: now_stamp, slots: slots of info, vals: fvals, kept: kept }
@@ -5738,6 +5738,8 @@ flow system_call l as lo and cx as lcx and fname as text and args as list of val
             when f is name:
                 set op to run op_of with name: name of f
                 if op is -1:
+                    if name of f is one of "listen on", "accept from", "accept from, waiting at most", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most", "read all of, waiting at most":
+                        finish with run unsupported with l: l, why: "sockets (spec/system.md §13)"
                     finish with missing
                 set tryable to run op_tryable with op: op
                 set arity to run op_arity with op: op
@@ -5754,6 +5756,9 @@ flow system_call l as lo and cx as lcx and fname as text and args as list of val
     else if fname is not "read_file":
         set op to run op_of with name: fname
         if op is -1:
+            # Sockets (spec/system.md §13) are the Rust lowering's.
+            if fname is one of "listen on", "local address of", "accept from", "accept from, waiting at most", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most", "read all of, waiting at most":
+                finish with run unsupported with l: l, why: "sockets (spec/system.md §13)"
             finish with missing
         set arity to run op_arity with op: op
         if arity is not n:

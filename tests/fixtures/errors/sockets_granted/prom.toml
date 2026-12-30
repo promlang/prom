@@ -1,0 +1,7 @@
+[project]
+name = "sockets_granted"
+
+# Only these: listening on any port of 127.0.0.1, connecting to port 443
+# of api.example.com.
+[permissions]
+network = ["listen 127.0.0.1", "connect api.example.com:443"]

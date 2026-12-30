@@ -96,7 +96,8 @@ impl Enc {
             | Value::Process(_)
             | Value::Channel(_)
             | Value::Task(_)
-            | Value::Cell(_) => return false,
+            | Value::Cell(_)
+            | Value::Listener(_) => return false,
             // A table keyed by integers (its keys their decimal texts) has
             // a tag of its own.
             Value::Table(entries) => {

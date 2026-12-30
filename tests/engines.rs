@@ -1858,3 +1858,140 @@ flow echo from as channel of text and into as channel of text, gives integer:
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sockets (spec/system.md §13): the tests of tests/fixtures/offline/
+/// sockets pass and print the same on every engine, every value `dyn` and
+/// with lowering's types worked out in prom; a program that serves each
+/// connection in a task of its own and connects to itself prints the same
+/// with `prom run`, as an executable, and as a single file granted with
+/// `--allow`, which without it is refused while running (and E0420 when
+/// checked).
+#[test]
+fn sockets_on_every_engine() {
+    let dir = scratch("sockets");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let from = root().join("tests/fixtures/offline/sockets");
+    for f in ["main.prom", "prom.toml"] {
+        std::fs::copy(from.join(f), project.join(f)).unwrap();
+    }
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let prom = |engine: &str, at: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(at)
+            .args(args)
+            .env("NO_COLOR", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        ran(cmd.output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let test = ["test", "--offline", "--no-cache"];
+    let want = prom("vm", &project, &test);
+    assert_eq!(want.code, Some(0), "{want:?}");
+    assert!(
+        want.stdout.contains("5 passed, 0 failed, 0 skipped"),
+        "{want:?}"
+    );
+    for engine in &engines[1..] {
+        let got = prom(engine, &project, &test);
+        assert_eq!(
+            (got.code, &got.stdout),
+            (want.code, &want.stdout),
+            "{engine}: {got:?}"
+        );
+    }
+
+    // A program: a server with a task for each connection, and a client.
+    let program = dir.join("program");
+    std::fs::create_dir_all(&program).unwrap();
+    std::fs::write(
+        program.join("prom.toml"),
+        "[project]\nname = \"sized\"\n\n[program]\nmain = \"/main.main\"\n\n[permissions]\nnetwork = [\"listen 127.0.0.1\", \"connect 127.0.0.1\"]\ntasks = true\n",
+    )
+    .unwrap();
+    let source = r#"flow main, gives integer:
+    set l to listen on "127.0.0.1:0"
+    start run serve_all with l: l
+    set at to local address of l
+    for each n from 1 to 3:
+        set c to connect to at
+        write characters 1 to n of "xyz" to c
+        close writing of c
+        set reply to read all of c, waiting at most 5000
+        write (reply as text otherwise "?") + "\n" to standard output
+        close c
+    close l
+    finish with 0
+
+flow serve_all l as listener:
+    for each conn in l:
+        start run sized with conn: conn
+
+flow sized conn as stream:
+    set all to read all of conn, waiting at most 5000
+    write count of all as text + " bytes" to conn
+    close conn
+"#;
+    std::fs::write(program.join("main.prom"), source).unwrap();
+    let main = ["run", "main.prom", "--program", "--"];
+    let printed = "1 bytes\n2 bytes\n3 bytes\n";
+    for engine in &engines {
+        let r = prom(engine, &program, &main);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(0), printed, ""),
+            "{engine}"
+        );
+    }
+
+    // The same as a single file: granted with `--allow`, refused without.
+    let single = dir.join("single");
+    std::fs::create_dir_all(&single).unwrap();
+    std::fs::write(single.join("main.prom"), source).unwrap();
+    let allow = [
+        "run",
+        "main.prom",
+        "--program",
+        "--allow",
+        "network=listen 127.0.0.1",
+        "--allow",
+        "network=connect 127.0.0.1,tasks",
+        "--",
+    ];
+    let r = prom("vm", &single, &allow);
+    assert_eq!((r.code, r.stdout.as_str()), (Some(0), printed), "{r:?}");
+    let r = prom("vm", &single, &["check", "main.prom"]);
+    assert_eq!(r.code, Some(1), "{r:?}");
+    assert!(r.stderr.contains("error[E0420]: this listens"), "{r:?}");
+
+    #[cfg(unix)]
+    if let Some(runtime) = can_build() {
+        let exe = dir.join("sized");
+        let r = std::process::Command::new(prom_exe())
+            .current_dir(&program)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&exe)
+            .env("NO_COLOR", "1")
+            .env("PROM_RT_LIB", &runtime.path)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let r = ran(std::process::Command::new(&exe)
+            .current_dir(&program)
+            .output()
+            .unwrap());
+        assert_eq!((r.code, r.stdout.as_str()), (Some(0), printed), "{r:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

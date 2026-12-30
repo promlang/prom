@@ -1,0 +1,699 @@
+# `prom serve` (spec/serve.md): the HTTP/1.1 server, written in prom on the
+# sockets of spec/system.md §13. It listens, accepts on a pool of workers
+# (tasks, each taking connections from the same listener), reads each
+# request, checks it, routes it, and writes the reply: one request per
+# connection (`Connection: close`), with the same bytes, the same codes
+# and the same log line as the server written in Rust before it.
+#
+# What a request runs is the host's: prom (src/cli/serve.rs) loads the
+# project, lists its flows (the body of `GET /`), and runs a flow or reads
+# a trace when a worker asks it, on the channel `asks`, and answers on the
+# channel the worker gives. As a run starts, the host puts the name of its
+# trace in the cell the worker gives; the worker waits for the reply at
+# most `--timeout` seconds, then answers 504 itself, with that name.
+#
+# Nothing here stops: a request that is not right gets its reply, and a
+# connection that fails is let go.
+
+# What `prom serve` was started with.
+settings has:
+    address: text      "where to listen, `host:port` (`[::1]:8080`)"
+    host: text         "the host as given (`--host`), for messages"
+    port: integer      "the port as given (`--port`), for messages"
+    workers: integer   "how many connections are answered at once"
+    token: text        "`PROM_SERVE_TOKEN`, empty when it is not set"
+    max_body: integer  "the largest body taken, in bytes (`--max-body`)"
+    timeout: integer   "how many seconds a run may take (`--timeout`)"
+    flows: integer     "how many flows `GET /` lists"
+    traces: yes/no     "whether runs keep traces (not `--no-trace`)"
+    listing: text      "the body of `GET /`"
+    routes: list of text "for each flow served, the key of its path (`route_key`)"
+    reuse: text        "the warning of `--unsafe-reuse-answers`, or empty"
+
+# What a worker asks the host.
+asked has:
+    route: integer     "the flow, its place in `routes` from 1; 0 for a trace"
+    body: bytes        "the body of the request; the name of the trace"
+    trace: shared cell of text "where the host puts the name of the run's trace as it starts"
+    back: channel of answer
+
+# What the host answers.
+answer has:
+    status: integer    "the reply's status"
+    body: text         "the reply's body"
+    trace: text, optional "the name of the run's trace"
+
+# What a worker needs besides the connection.
+place has:
+    given: settings
+    asks: channel of asked
+    routes: table of integer
+    loopback: yes/no   "whether the server listens on a loopback address"
+    port: integer      "the port it listens on"
+
+# A request line and its headers, or the reply to a request that is not
+# right.
+head has:
+    ok: yes/no
+    silent: yes/no     "the client sent nothing: no reply, no log line"
+    status: integer
+    message: text
+    method: text
+    path: text         "the path, without the query"
+    names: list of text "the headers' names, in lower case"
+    values: list of text
+    rest: bytes        "what came after the headers"
+
+# The body of a request, or the reply when it cannot be read.
+body_read has:
+    ok: yes/no
+    status: integer
+    message: text
+    data: bytes
+
+# A reply: its status, its body, and the trace it names.
+reply has:
+    status: integer
+    body: text
+    trace: text, optional
+    unread: yes/no     "the body was not read: wait for the client to finish sending"
+
+# The most bytes the request line and the headers may take together.
+flow max_head, gives integer:
+    finish with 16384
+
+# Listens, says where, and starts the workers, which run until the process
+# is stopped. 1 when it cannot listen.
+flow serve given as settings and asks as channel of asked, gives integer:
+    set listening to try listen on address of given
+    when listening is failed:
+        write "prom serve: cannot listen on " + host of given + " port " + port of given as text + ": " + message of problem of listening + "\n" to standard error
+        finish with 1
+    when listening is done:
+        set l to value of listening
+        set at to local address of l
+        set ip to run ip_of with at: at
+        set loopback to ip starts with "127." or ip is "::1"
+        if not loopback and token of given is "":
+            write "prom serve: warning: listening on " + ip + " without PROM_SERVE_TOKEN; anyone who can reach it can run these flows, with your AI provider\n" to standard error
+        if reuse of given is not "":
+            write reuse of given + "\n" to standard error
+        write "listening on http://" + at + "\n" to standard output
+        flush standard output
+        set traces to "off"
+        if traces of given:
+            set traces to "in .prom-traces/"
+        write "prom serve: " + flows of given as text + " flow(s), " + workers of given as text + " worker(s), traces " + traces + "; the files were read once, so restart after editing them\n" to standard error
+        set routes to table of integer
+        set k to 0
+        for each r in routes of given:
+            set k to k + 1
+            if not (routes has r):
+                set routes[r] to k
+        set port to run port_of with at: at
+        set where to place { given: given, asks: asks, routes: routes, loopback: loopback, port: port }
+        for each n from 1 to workers of given:
+            start run worker with l: l, where: where
+        finish with 0
+
+# The address part of `host:port` (`[::1]:80` gives `::1`).
+flow ip_of at as text, gives text:
+    if at starts with "[":
+        set close_at to position of "]" in at otherwise length of at + 1
+        finish with characters 2 to close_at - 1 of at
+    set colon to position of ":" in at otherwise length of at + 1
+    finish with characters 1 to colon - 1 of at
+
+# The port of `host:port`.
+flow port_of at as text, gives integer:
+    set n to 0
+    set k to length of at
+    set seen to no
+    repeat while k is at least 1 and not seen:
+        set c to character code of characters k to k of at
+        if c is less than 48 or c is more than 57:
+            set seen to yes
+        else:
+            set k to k - 1
+    finish with characters k + 1 to (length of at) of at as integer otherwise 0
+
+# One worker: the connections it accepts, one at a time, until the
+# process is stopped.
+flow worker l as listener and where as place:
+    for each conn in l:
+        run connection with conn: conn, where: where
+
+# One connection: one request, one reply, one log line.
+flow connection conn as stream and where as place:
+    set started to clock now
+    set h to run read_head with conn: conn
+    if not silent of h:
+        set method to "-"
+        set path to "-"
+        set r to run error_reply with status: status of h, message: message of h
+        if ok of h:
+            set method to method of h
+            set path to path of h
+            set r to run route with conn: conn, h: h, where: where
+        set out to run reply_bytes with r: r
+        set written to try write out to conn, waiting at most 30000
+        if unread of r:
+            run drain with conn: conn
+        set millis to (clock now - started) div 1000000
+        set trace to trace of r otherwise "-"
+        write method + " " + path + " " + status of r as text + " " + millis as text + "ms " + trace + "\n" to standard error
+    close conn
+
+# The status line, the headers and the body of `r`.
+flow reply_bytes r as reply, gives bytes:
+    set body to body of r as bytes
+    set why to run reason with status: status of r
+    set head to "HTTP/1.1 " + status of r as text + " " + why
+    set head to head + "\r\nContent-Type: application/json\r\nContent-Length: " + count of body as text + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    if status of r is 401:
+        set head to head + "WWW-Authenticate: Bearer\r\n"
+    set out to (head + "\r\n") as bytes
+    add body to out
+    finish with out
+
+flow reason status as integer, gives text:
+    when status is 200:
+        finish with "OK"
+    when status is 400:
+        finish with "Bad Request"
+    when status is 401:
+        finish with "Unauthorized"
+    when status is 404:
+        finish with "Not Found"
+    when status is 405:
+        finish with "Method Not Allowed"
+    when status is 408:
+        finish with "Request Timeout"
+    when status is 411:
+        finish with "Length Required"
+    when status is 413:
+        finish with "Content Too Large"
+    when status is 415:
+        finish with "Unsupported Media Type"
+    when status is 421:
+        finish with "Misdirected Request"
+    when status is 422:
+        finish with "Unprocessable Content"
+    when status is 431:
+        finish with "Request Header Fields Too Large"
+    when status is 500:
+        finish with "Internal Server Error"
+    when status is 501:
+        finish with "Not Implemented"
+    when status is 504:
+        finish with "Gateway Timeout"
+    otherwise:
+        finish with ""
+
+# After replying without reading the body: the client may finish sending
+# for a moment, so that it reads the reply instead of a reset connection.
+# What it sends is thrown away, at most 64 MB and for at most 2 seconds.
+flow drain conn as stream:
+    set closed to try close writing of conn
+    set started to clock now
+    set total to 0
+    set going to yes
+    repeat while going and clock now - started is less than 2000000000 and total is less than 67108864:
+        set got to try read up to 16384 bytes from conn, waiting at most 500
+        when got is failed:
+            set going to no
+        when got is done:
+            set n to count of value of got
+            if n is 0:
+                set going to no
+            set total to total + n
+    finish
+
+# A reply of `status` whose body is `{"error": message}`.
+flow error_reply status as integer and message as text, gives reply:
+    set quoted to run json_text with t: message
+    finish with reply { status: status, body: "{\"error\":" + quoted + "}", trace: missing, unread: yes }
+
+# `t` as a JSON string, escaped as serde_json escapes it: `"`, `\` and the
+# characters below 32 (`\n`, `\r`, `\t`, `\b`, `\f`, the others as
+# `\u00xx`); everything else as it is.
+flow json_text t as text, gives text:
+    set plain to yes
+    for each c in character codes of t:
+        if c is less than 32 or c is 34 or c is 92:
+            set plain to no
+    if plain:
+        finish with "\"" + t + "\""
+    set out to "\""
+    set start to 1
+    set k to 0
+    for each c in character codes of t:
+        set k to k + 1
+        if c is less than 32 or c is 34 or c is 92:
+            set out to out + characters start to k - 1 of t
+            set start to k + 1
+            when c is 34:
+                set out to out + "\\\""
+            when c is 92:
+                set out to out + "\\\\"
+            when c is 10:
+                set out to out + "\\n"
+            when c is 13:
+                set out to out + "\\r"
+            when c is 9:
+                set out to out + "\\t"
+            when c is 8:
+                set out to out + "\\b"
+            when c is 12:
+                set out to out + "\\f"
+            otherwise:
+                set digits to "0123456789abcdef"
+                set high to c div 16 + 1
+                set low to c mod 16 + 1
+                set out to out + "\\u00" + characters high to high of digits + characters low to low of digits
+    finish with out + characters start to (length of t) of t + "\""
+
+# `t` with A to Z made a to z, and nothing else changed: `lowercased`
+# where every character is ASCII (the same there), one character at a
+# time where one is not (`lowercased` would change others too).
+flow ascii_lower t as text, gives text:
+    for each c in character codes of t:
+        if c is at least 128:
+            finish with run ascii_lower_each with t: t
+    finish with t lowercased
+
+flow ascii_lower_each t as text, gives text:
+    set out to ""
+    for each c in character codes of t:
+        if c is at least 65 and c is at most 90:
+            set out to out + character of (c + 32)
+        else:
+            set out to out + character of c
+    finish with out
+
+# `t` without the `\r` and `\n` at its end.
+flow without_line_end t as text, gives text:
+    set n to length of t
+    set going to yes
+    repeat while going and n is at least 1:
+        set c to characters n to n of t
+        if c is "\n" or c is "\r":
+            set n to n - 1
+        else:
+            set going to no
+    finish with characters 1 to n of t
+
+# A head that is not right: its reply.
+flow bad_head status as integer and message as text, gives head:
+    finish with head { ok: no, silent: no, status: status, message: message, method: "", path: "", names: an empty list, values: an empty list, rest: empty bytes }
+
+# The client sent nothing, or the connection failed before it did.
+flow no_head, gives head:
+    finish with head { ok: no, silent: yes, status: 0, message: "", method: "", path: "", names: an empty list, values: an empty list, rest: empty bytes }
+
+# The request line and the headers, up to the empty line after them, read
+# as the server written in Rust read them: at most `max_head` bytes in all,
+# each line ending with `\n` (a `\r` before it, and any more at its end, is
+# left out), empty lines before the request line skipped.
+flow read_head conn as stream, gives head:
+    set most to run max_head
+    set newline to "\n" as bytes
+    set buf to empty bytes
+    set start to 1
+    set used to 0
+    set lines to an empty list
+    set going to yes
+    repeat while going:
+        set room to most - used
+        set nl to position of newline in buf from start
+        set line_end to 0
+        if nl is not missing:
+            set line_end to nl otherwise 0
+        if line_end is not 0 and line_end - start + 1 is at most room:
+            set line to bytes start to line_end of buf
+            set used to used + line_end - start + 1
+            set start to line_end + 1
+            set text to line as text
+            if text is missing:
+                finish with run bad_head with status: 400, message: "the headers are not UTF-8"
+            set clean to run without_line_end with t: text otherwise ""
+            if clean is "":
+                # A stray line break before the request, or the end of the
+                # headers.
+                if count of lines is more than 0:
+                    set going to no
+            else:
+                add clean to lines
+        else if room is 0:
+            if count of lines is 0:
+                finish with run no_head
+            finish with run bad_head with status: 431, message: "the request line and headers are too long"
+        else if count of buf - start + 1 is at least room:
+            finish with run bad_head with status: 431, message: "the request line and headers are too long"
+        else:
+            set got to try read up to 16384 bytes from conn, waiting at most 30000
+            when got is failed:
+                if kind of problem of got is "timed out":
+                    finish with run bad_head with status: 408, message: "the request took too long to arrive"
+                finish with run no_head
+            when got is done:
+                set more to value of got
+                if count of more is 0:
+                    set partial to count of buf - start + 1
+                    if partial is 0 and count of lines is 0:
+                        finish with run no_head
+                    if used + partial is at least most:
+                        finish with run bad_head with status: 431, message: "the request line and headers are too long"
+                    finish with run bad_head with status: 400, message: "the request ended early"
+                add more to buf
+    set rest to bytes start to count of buf of buf
+    set parts to first of lines split by " "
+    if count of parts is not 3:
+        finish with run bad_head with status: 400, message: "this is not an HTTP request"
+    set target to item 2 of parts
+    if not (item 3 of parts starts with "HTTP/1.") or not (target starts with "/"):
+        finish with run bad_head with status: 400, message: "this is not an HTTP request"
+    set path to target
+    set cut to length of target + 1
+    set question to position of "?" in target
+    if question is not missing:
+        set cut to question otherwise cut
+    set hash to position of "#" in target
+    if hash is not missing and (hash otherwise cut) is less than cut:
+        set cut to hash otherwise cut
+    set path to characters 1 to cut - 1 of target
+    set names to an empty list
+    set values to an empty list
+    set last_line to count of lines
+    for each l in items 2 to last_line of lines:
+        set colon to position of ":" in l
+        if colon is missing:
+            finish with run bad_head with status: 400, message: "this is not an HTTP request"
+        set c to colon otherwise 1
+        set name to characters 1 to c - 1 of l
+        if name is "" or name contains " " or name contains "\t":
+            finish with run bad_head with status: 400, message: "this is not an HTTP request"
+        add run ascii_lower with t: name to names
+        add characters c + 1 to (length of l) of l trimmed to values
+    finish with head { ok: yes, silent: no, status: 0, message: "", method: item 1 of parts, path: path, names: names, values: values, rest: rest }
+
+# The value of the first header named `name`, or missing.
+flow header h as head and name as text, gives text, optional:
+    set k to 0
+    for each n in names of h:
+        set k to k + 1
+        if n is name:
+            finish with item k of values of h
+    finish
+
+# Whether two secrets are equal, looking at every byte wherever they
+# differ.
+flow same_secret a as bytes and b as bytes, gives yes/no:
+    set diff to count of a bit xor count of b
+    set n to count of a
+    if count of b is more than n:
+        set n to count of b
+    for each i from 1 to n:
+        set x to 0
+        set y to 0
+        if i is at most count of a:
+            set x to byte i of a
+        if i is at most count of b:
+            set y to byte i of b
+        set diff to diff bit or (x bit xor y)
+    finish with diff is 0
+
+# A port as Rust reads a `u16`: an optional `+`, then digits, at most 65535;
+# -1 when it is not one.
+flow port_number t as text, gives integer:
+    set digits to t
+    if digits starts with "+":
+        set digits to characters 2 to (length of digits) of digits
+    if digits is "" or length of digits is more than 20:
+        finish with -1
+    set n to 0
+    for each c in character codes of digits:
+        if c is less than 48 or c is more than 57:
+            finish with -1
+        set n to n * 10 + c - 48
+        if n is more than 65535:
+            finish with -1
+    finish with n
+
+# Whether `Host` names this computer, at the port the server listens on.
+flow local_host given as text and port as integer, gives yes/no:
+    set host to run ascii_lower with t: given
+    set name to host
+    set k to length of host
+    set colon to 0
+    repeat while k is at least 1 and colon is 0:
+        if characters k to k of host is ":":
+            set colon to k
+        set k to k - 1
+    if colon is not 0:
+        set after to characters colon + 1 to (length of host) of host
+        if not (after contains "]"):
+            set name to characters 1 to colon - 1 of host
+            set p to run port_number with t: after
+            if p is not port:
+                finish with no
+    finish with name is one of "localhost", "127.0.0.1", "[::1]"
+
+# `%2F` and the like, decoded; missing when what it gives is not UTF-8,
+# or a `%` is not followed by two hex digits (or by `+` and one, as Rust
+# reads them).
+flow percent_decoded part as text, gives text, optional:
+    if not (part contains "%"):
+        finish with part
+    set b to part as bytes
+    set out to empty bytes
+    set n to count of b
+    set i to 1
+    repeat while i is at most n:
+        set c to byte i of b
+        if c is 37:
+            if i + 2 is more than n:
+                finish
+            set hi to run hex_digit with c: byte i + 1 of b
+            set lo to run hex_digit with c: byte i + 2 of b
+            if byte i + 1 of b is 43 and lo is not -1:
+                add byte lo to out
+            else if hi is -1 or lo is -1:
+                finish
+            else:
+                add byte hi * 16 + lo to out
+            set i to i + 3
+        else:
+            add byte c to out
+            set i to i + 1
+    finish with out as text
+
+flow hex_digit c as integer, gives integer:
+    if c is at least 48 and c is at most 57:
+        finish with c - 48
+    if c is at least 97 and c is at most 102:
+        finish with c - 87
+    if c is at least 65 and c is at most 70:
+        finish with c - 55
+    finish with -1
+
+# The key of the flow at `/flows/<rest>` among `routes`: its module's path
+# (empty without one), a character 1, and the flow's name.
+flow route_key rest as list of text, gives text:
+    set module to ""
+    if count of rest is more than 1:
+        set module to "/" + items 1 to (count of rest - 1) of rest joined with "/"
+    finish with module + "\u{1}" + last of rest
+
+# The reply to a request whose head was read.
+flow route conn as stream and h as head and where as place, gives reply:
+    set given to given of where
+    if token of given is not "":
+        set auth to run header with h: h, name: "authorization"
+        set bearer to ""
+        if auth is not missing:
+            set a to auth otherwise ""
+            if a starts with "Bearer ":
+                set bearer to characters 8 to (length of a) of a
+        set same to run same_secret with a: (bearer trimmed) as bytes, b: token of given as bytes
+        if not same:
+            finish with run error_reply with status: 401, message: "this server needs `Authorization: Bearer <token>` with the token in PROM_SERVE_TOKEN"
+    else if loopback of where:
+        set host to run header with h: h, name: "host"
+        set local to run local_host with given: host otherwise "", port: port of where
+        if not local:
+            finish with run error_reply with status: 421, message: "the Host header must name this computer (localhost or 127.0.0.1); set PROM_SERVE_TOKEN to serve other names"
+    set raw to path of h split by "/"
+    set parts to an empty list
+    for each p in items 2 to (count of raw) of raw:
+        set decoded to run percent_decoded with part: p
+        if decoded is missing:
+            finish with run error_reply with status: 400, message: "the path is not valid UTF-8"
+        add decoded otherwise "" to parts
+    set method to method of h
+    set n to count of parts
+    set first to first of parts
+    if method is "GET" and n is 1 and first is "":
+        finish with reply { status: 200, body: listing of given, trace: missing, unread: yes }
+    if method is "GET" and n is 2 and first is "traces":
+        finish with run get_trace with id: item 2 of parts, where: where
+    if method is "POST" and n is at least 2 and first is "flows":
+        set key to run route_key with rest: items 2 to n of parts
+        set routes to routes of where
+        set at to routes[key]
+        if at is missing:
+            finish with run error_reply with status: 404, message: "no flow at " + path of h + "; GET / lists the flows"
+        set read to run read_body with conn: conn, h: h, given: given
+        if not ok of read:
+            finish with run error_reply with status: status of read, message: message of read
+        set ran to run run_flow with route: at otherwise 0, body: data of read, where: where
+        finish with ran with unread: no
+    if (n is 1 and first is "") or (n is 2 and first is "traces") or first is "flows":
+        finish with run error_reply with status: 405, message: method + " is not used here; GET / lists the flows"
+    finish with run error_reply with status: 404, message: "nothing here: GET / lists the flows, POST /flows/<flow> runs one"
+
+# A length as Rust reads a `u64`: an optional `+`, then digits; its
+# digits without the zeros in front ("0" for none), or empty when it is
+# not one.
+flow length_digits t as text, gives text:
+    set digits to t
+    if digits starts with "+":
+        set digits to characters 2 to (length of digits) of digits
+    if digits is "":
+        finish with ""
+    set start to 0
+    set k to 0
+    for each c in character codes of digits:
+        set k to k + 1
+        if c is less than 48 or c is more than 57:
+            finish with ""
+        if start is 0 and c is not 48:
+            set start to k
+    if start is 0:
+        finish with "0"
+    set kept to characters start to (length of digits) of digits
+    if length of kept is more than 20:
+        finish with ""
+    if length of kept is 20:
+        set too_large to run larger with a: kept, b: "18446744073709551615"
+        if too_large:
+            finish with ""
+    finish with kept
+
+# Whether the whole number written `a` is larger than the one written `b`
+# (neither with zeros in front).
+flow larger a as text and b as text, gives yes/no:
+    if length of a is not length of b:
+        finish with length of a is more than length of b
+    set other to character codes of b
+    set k to 0
+    for each c in character codes of a:
+        set k to k + 1
+        set d to item k of other
+        if c is not d:
+            finish with c is more than d
+    finish with no
+
+flow body_failed status as integer and message as text, gives body_read:
+    finish with body_read { ok: no, status: status, message: message, data: empty bytes }
+
+# The body of a POST: JSON, of the length it says, at most `--max-body`.
+flow read_body conn as stream and h as head and given as settings, gives body_read:
+    set json_type to no
+    set kind to run header with h: h, name: "content-type"
+    if kind is not missing:
+        set media to first of ((kind otherwise "") split by ";")
+        set lower to run ascii_lower with t: media trimmed
+        set json_type to lower is "application/json"
+    if not json_type:
+        finish with run body_failed with status: 415, message: "send the inputs as JSON, with `Content-Type: application/json`"
+    set chunked to run header with h: h, name: "transfer-encoding"
+    if chunked is not missing:
+        finish with run body_failed with status: 411, message: "send the body with a Content-Length, not in chunks"
+    set lengths to an empty list
+    set k to 0
+    for each n in names of h:
+        set k to k + 1
+        if n is "content-length":
+            add item k of values of h to lengths
+    set digits to "0"
+    if count of lengths is more than 1:
+        finish with run body_failed with status: 400, message: "more than one Content-Length"
+    if count of lengths is 1:
+        set digits to run length_digits with t: first of lengths
+        if digits is "":
+            finish with run body_failed with status: 400, message: "Content-Length is not a number"
+    set most to max_body of given as text
+    set too_large to run larger with a: digits, b: most
+    if too_large:
+        finish with run body_failed with status: 413, message: "the body is " + digits + " bytes; this server takes at most " + most + " (--max-body)"
+    set wanted to digits as integer otherwise 0
+    set expects to run header with h: h, name: "expect"
+    if expects is not missing:
+        set e to run ascii_lower with t: expects otherwise ""
+        if e is "100-continue":
+            set continued to try write "HTTP/1.1 100 Continue\r\n\r\n" to conn, waiting at most 30000
+    set data to rest of h
+    if count of data is more than wanted:
+        set data to bytes 1 to wanted of data
+    set going to count of data is less than wanted
+    repeat while going:
+        set got to try read up to wanted - count of data bytes from conn, waiting at most 30000
+        when got is failed:
+            finish with run body_failed with status: 400, message: "the body ended before its Content-Length"
+        when got is done:
+            set more to value of got
+            if count of more is 0:
+                finish with run body_failed with status: 400, message: "the body ended before its Content-Length"
+            add more to data
+            set going to count of data is less than wanted
+    finish with body_read { ok: yes, status: 200, message: "", data: data }
+
+# Has the host run the flow at `route` on `body`: its reply, or 504 when
+# it does not finish within `--timeout`.
+flow run_flow route as integer and body as bytes and where as place, gives reply:
+    set back to channel of answer
+    set named to shared ""
+    send asked { route: route, body: body, trace: named, back: back } to asks of where
+    set limit to timeout of given of where * 1000
+    set ended to try receive from back, waiting at most limit
+    when ended is failed:
+        set trace to snapshot of named
+        finish with run timed_out with given: given of where, trace: trace
+    when ended is done:
+        set b to value of ended
+        finish with reply { status: status of b, body: body of b, trace: trace of b, unread: no }
+
+# The reply when a run takes longer than `--timeout`; `trace` is the name
+# of its trace, or empty without one.
+flow timed_out given as settings and trace as text, gives reply:
+    set id to "null"
+    set named to missing
+    if trace is not "":
+        set id to run json_text with t: trace
+        set named to trace
+    set message to "the flow did not finish within " + timeout of given as text + " s (--timeout); it stops before its next question"
+    set quoted to run json_text with t: message
+    finish with reply { status: 504, body: "{\"error\":" + quoted + ",\"trace\":" + id + "}", trace: named, unread: no }
+
+# `GET /traces/<id>`: the trace file `.prom-traces/<id>.json`, which the
+# host reads.
+flow get_trace id as text and where as place, gives reply:
+    if not traces of given of where:
+        finish with run error_reply with status: 404, message: "this server keeps no traces (--no-trace)"
+    set valid to id is not "" and count of (id as bytes) is at most 200 and not (id starts with ".")
+    for each c in character codes of id:
+        set alnum to (c is at least 48 and c is at most 57) or (c is at least 65 and c is at most 90) or (c is at least 97 and c is at most 122)
+        if not alnum and not (c is one of 45, 95, 46):
+            set valid to no
+    if not valid:
+        finish with run error_reply with status: 404, message: "no such trace"
+    set back to channel of answer
+    set named to shared ""
+    send asked { route: 0, body: id as bytes, trace: named, back: back } to asks of where
+    set got to try receive from back, waiting at most timeout of given of where * 1000
+    when got is failed:
+        finish with run error_reply with status: 404, message: "no such trace"
+    when got is done:
+        set a to value of got
+        finish with reply { status: status of a, body: body of a, trace: trace of a, unread: yes }

@@ -19,6 +19,11 @@ unicode-normalization = "0.1.26"
 # code only (no C, no assembly, no `std`).
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 
+# Waiting for a connection with a time limit, and waking every thread that
+# waits on a listener when it is closed (`poll`, src/value/socket.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # `prom lsp` (src/lsp/). Not built for the browser playground.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lsp-server = "0.10"

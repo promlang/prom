@@ -6,7 +6,8 @@
 //!
 //! The pipes of a child process (§10.2) are streams as well: its standard
 //! input written, its output and errors read; such a stream keeps the
-//! process it belongs to from being ended while it is held.
+//! process it belongs to from being ended while it is held. So is a
+//! connection (§13), read and written both.
 //!
 //! The checker sees to it that a program never holds a stream in two
 //! places (§11.2); the value is still counted as any value is, so that
@@ -42,6 +43,8 @@ pub enum State {
     Closed,
     /// One of the process's standard streams (spec/system.md §9.4).
     Standard(Standard),
+    /// A connection (spec/system.md §13), read and written.
+    Socket(Box<super::socket::Socket>),
 }
 
 /// Which standard stream.
@@ -112,6 +115,12 @@ impl Stream {
             state: Mutex::new(state),
             keep: Some(keep),
         }))
+    }
+
+    /// A connection (spec/system.md §13), named `what` in messages (the
+    /// address of the other side).
+    pub fn connection(what: String, socket: super::socket::Socket) -> Stream {
+        Stream::new(&what, State::Socket(Box::new(socket)))
     }
 
     /// Whether it is a pipe of a child process.

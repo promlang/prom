@@ -1094,4 +1094,34 @@ mod tests {
             );
         }
     }
+
+    /// Sockets in the playground (spec/system.md §13, §16.3): the page has
+    /// no network, so listening and connecting are refused before running
+    /// (E0421), as are the reads and writes with a time limit only a
+    /// connection takes.
+    #[test]
+    fn sockets_in_the_playground() {
+        let docs = documents(None);
+        for line in [
+            "set l to listen on \"127.0.0.1:0\"",
+            "set c to connect to \"127.0.0.1:80\", waiting at most 100",
+            "set l to listen on \"127.0.0.1:0\"\n    set c to try accept from l",
+            "set c to connect to \"127.0.0.1:80\"\n    close writing of c",
+            "set c to connect to \"127.0.0.1:80\"\n    set r to read line from c, waiting at most 10",
+        ] {
+            let source = format!("flow f:\n    {line}\n");
+            let checked = check_json("main.prom", &source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{line}: {checked}");
+            assert!(
+                checked.to_string().contains("has no network"),
+                "{line}: {checked}"
+            );
+        }
+    }
 }

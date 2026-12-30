@@ -503,13 +503,25 @@ operation + 1 if it is tried (`try`, giving an outcome). The operations
 | 67 | the end of `change c as x:` (never tried) | the hold, x |
 | 68 | the tasks of a flow, as it starts (never tried) | |
 | 69 | waiting for the tasks of a flow, as it finishes (never tried) | the tasks, where |
+| 70 | `listen on a` | a |
+| 71 | `local address of l` (never tried) | l |
+| 72 | `accept from l` | l |
+| 73 | `accept from l, waiting at most n` | l, n |
+| 74 | the next connection of `for each c in l:` (never tried; missing once `l` is closed) | l |
+| 75 | `connect to a` | a |
+| 76 | `connect to a, waiting at most n` | a, n |
+| 77 | `close writing of s` | s |
+| 78 | `write v to s, waiting at most n` | v, s, n |
+| 79 | `read line from s, waiting at most n` | s, n |
+| 80 | `read up to n bytes from s, waiting at most m` | n, s, m |
+| 81 | `read all of s, waiting at most n` | s, n |
 
 `where` is a text, `` `f` (line n) ``, that names the wait in the message of
 a deadlock (spec/system.md §12, *As built (S8)*).
 
-Refused: n of 140 or more, and n odd (tried) for an operation never tried.
-A stream (`s`), a process (`p`), a channel (`c`), a task (`t`) and a shared
-cell are `dyn` values: they have no type code of their own. `start run f
+Refused: n of 164 or more, and n odd (tried) for an operation never tried.
+A stream (`s`, a connection too), a process (`p`), a listener (`l`), a
+channel (`c`), a task (`t`) and a shared cell are `dyn` values: they have no type code of their own. `start run f
 with ...` is a built-in on `dyn` values (`dynop` 10), named `start run`
 (the flow, as an integer: its module × 2³² + its declaration, then the
 values of its inputs) or `start run in` (the same after the tasks of the

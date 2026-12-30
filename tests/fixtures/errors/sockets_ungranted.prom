@@ -1,0 +1,9 @@
+# expect: E0420
+# Listening and connecting need `network` under `[permissions]` (spec/
+# system.md §7.2, §13): without it, `listen on` and `connect to` are
+# errors at their lines.
+flow echo, gives text:
+    set l to listen on "127.0.0.1:0"
+    set c to connect to local address of l, waiting at most 1000
+    write "hi\n" to c
+    finish with read line from c, waiting at most 1000 otherwise ""

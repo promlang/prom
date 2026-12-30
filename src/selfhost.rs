@@ -65,7 +65,7 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 16] = [
+pub(crate) const PATHS: [&str; 17] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
@@ -79,6 +79,7 @@ pub(crate) const PATHS: [&str; 16] = [
     "output.prom",
     "parser.prom",
     "places.prom",
+    "serve.prom",
     "statements.prom",
     "store.prom",
     "values.prom",
@@ -105,6 +106,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("output.prom", include_str!("../selfhost/output.prom")),
     ("parser.prom", include_str!("../selfhost/parser.prom")),
     ("places.prom", include_str!("../selfhost/places.prom")),
+    ("serve.prom", include_str!("../selfhost/serve.prom")),
     (
         "statements.prom",
         include_str!("../selfhost/statements.prom"),
@@ -227,6 +229,10 @@ pub struct Selfhost {
     /// §6.86): `None` in the programs of a seed made before it was
     /// written, and in the browser playground.
     pub store: Option<usize>,
+    /// `prom serve` (`selfhost/serve.prom`, spec/system.md §13, typed.md
+    /// §6.94): `None` in the programs of a seed made before it was
+    /// written, and in the browser playground.
+    pub serve: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -587,6 +593,7 @@ fn load_selfhost() -> Selfhost {
     let dump = Some(at("/dump"));
     let lower = Some(at("/lower"));
     let store = Some(at("/store"));
+    let serve = Some(at("/serve"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -614,6 +621,7 @@ fn load_selfhost() -> Selfhost {
         dump,
         lower,
         store,
+        serve,
         names,
         problems,
     }
@@ -702,6 +710,7 @@ fn load_selfhost() -> Selfhost {
     let (fmt, lsp, estimate) = (found("/fmt"), found("/lsp"), found("/estimate"));
     let (output, dump, lower) = (found("/output"), found("/dump"), found("/lower"));
     let store = found("/store");
+    let serve = found("/serve");
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -715,6 +724,7 @@ fn load_selfhost() -> Selfhost {
         dump,
         lower,
         store,
+        serve,
         names: Some(i.names),
         problems,
     }
@@ -2061,6 +2071,16 @@ fn permissions_record(p: &Project) -> Value {
         ("drive", Value::text(crate::permissions::drive(&p.root))),
         ("fold", Value::Bool(cfg!(windows))),
         ("tasks", Value::Bool(grants.tasks)),
+        (
+            "network",
+            Value::list(
+                grants
+                    .network
+                    .iter()
+                    .map(|n| Value::text(n.trim()))
+                    .collect(),
+            ),
+        ),
     ])
 }
 
@@ -2424,6 +2444,18 @@ pub fn store_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String
         true => run(),
         false => on_large_stack(run),
     }
+}
+
+/// Runs the flow `flow` of `selfhost/serve.prom` (`prom serve`, spec/
+/// system.md §13) on a thread with a large stack: `serve` runs until the
+/// process is stopped, unless it cannot listen. An error when the
+/// selfhost programs have no server (a seed made before it).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn serve_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .serve
+        .ok_or("the selfhost programs have no serve.prom")?;
+    on_large_stack(|| Session::once().run(m, flow, inputs))
 }
 
 /// Grants the selfhost programs the store's folder, and only it, to
@@ -3222,6 +3254,7 @@ pub mod linking {
                 dump: at("/dump").ok(),
                 lower: at("/lower").ok(),
                 store: at("/store").ok(),
+                serve: at("/serve").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -3324,8 +3357,9 @@ pub mod linking {
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
-    /// answers, `--estimate`, what `prom tokens` and `prom ast` print and
-    /// lowering's types (`PROM_LOWER`), which it never runs, and which none
+    /// answers, `--estimate`, what `prom tokens` and `prom ast` print,
+    /// lowering's types (`PROM_LOWER`), the store and `prom serve`, which
+    /// it never runs, and which none
     /// of its flows uses (its project is checked without them when prom is
     /// built). So their declarations, types and paths are not in its module
     /// either (spec/typed.md §6.68, §6.69, §6.73, §6.82); `Selfhost::fmt`,
@@ -3337,12 +3371,14 @@ pub mod linking {
         "fmt.prom",
         "lower.prom",
         "lsp.prom",
+        "serve.prom",
         "store.prom",
     ];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
     /// lsp`'s answers, `--estimate`, what `prom check`, `prom tokens` and
-    /// `prom ast` print, lowering's types with `PROM_LOWER`), not the front
+    /// `prom ast` print, lowering's types with `PROM_LOWER`, the store,
+    /// `prom serve`), not the front
     /// end: a native `prom` links the flows only they run in parts of their
     /// own, read the first time one of their flows is needed, so that
     /// a command pays nothing at its start for a tool it does not run
@@ -3355,6 +3391,7 @@ pub mod linking {
         "lower.prom",
         "lsp.prom",
         "output.prom",
+        "serve.prom",
         "store.prom",
     ];
 

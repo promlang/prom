@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// The operations, in the order of their numbers ([`Op::code`]): what the
 /// parser names each, how many values it takes, and whether `try` may go
 /// before it.
-const OPS: [(Op, &str, usize, bool); 70] = [
+const OPS: [(Op, &str, usize, bool); 82] = [
     (Op::ReadFile, "read_file", 1, true),
     (Op::ReadText, "read text of file", 1, true),
     (Op::ReadBytes, "read bytes of file", 1, true),
@@ -103,6 +103,30 @@ const OPS: [(Op, &str, usize, bool); 70] = [
     (Op::ChangeDone, "change done", 2, false),
     (Op::Tasks, "tasks of the flow", 0, false),
     (Op::WaitTasks, "wait for the tasks", 2, false),
+    // Sockets (spec/system.md §13), and the reads and writes of a stream
+    // with a time limit.
+    (Op::ListenOn, "listen on", 1, true),
+    (Op::LocalAddress, "local address of", 1, false),
+    (Op::Accept, "accept from", 1, true),
+    (Op::AcceptWaiting, "accept from, waiting at most", 2, true),
+    (Op::AcceptNext, "accept next", 1, false),
+    (Op::Connect, "connect to", 1, true),
+    (Op::ConnectWaiting, "connect to, waiting at most", 2, true),
+    (Op::CloseWriting, "close writing of", 1, true),
+    (Op::WriteToWaiting, "write to, waiting at most", 3, true),
+    (
+        Op::ReadLineWaiting,
+        "read line from, waiting at most",
+        2,
+        true,
+    ),
+    (
+        Op::ReadUpToWaiting,
+        "read up to bytes from, waiting at most",
+        3,
+        true,
+    ),
+    (Op::ReadAllWaiting, "read all of, waiting at most", 2, true),
 ];
 
 /// An operation of the system layer.
@@ -248,6 +272,31 @@ pub enum Op {
     Tasks,
     /// Waits for those tasks, as the flow finishes.
     WaitTasks,
+    /// `listen on a` (spec/system.md §13).
+    ListenOn,
+    /// `local address of l`.
+    LocalAddress,
+    /// `accept from l`.
+    Accept,
+    /// `accept from l, waiting at most d`.
+    AcceptWaiting,
+    /// The next connection of `for each c in l:`, `missing` once `l` is
+    /// closed.
+    AcceptNext,
+    /// `connect to a`.
+    Connect,
+    /// `connect to a, waiting at most d`.
+    ConnectWaiting,
+    /// `close writing of s`.
+    CloseWriting,
+    /// `write v to s, waiting at most d`.
+    WriteToWaiting,
+    /// `read line from s, waiting at most d`.
+    ReadLineWaiting,
+    /// `read up to n bytes from s, waiting at most d`.
+    ReadUpToWaiting,
+    /// `read all of s, waiting at most d`.
+    ReadAllWaiting,
 }
 
 /// What an operation gives, for the types of lowering (`kernel_result`).
@@ -318,30 +367,48 @@ impl Op {
         (*tryable || !tried).then_some((*op, tried))
     }
 
+    /// The same operation without its time limit (`read line from` for
+    /// `read line from, waiting at most`).
+    fn unlimited(self) -> Op {
+        match self {
+            Op::WriteToWaiting => Op::WriteTo,
+            Op::ReadLineWaiting => Op::ReadLine,
+            Op::ReadUpToWaiting => Op::ReadUpTo,
+            Op::ReadAllWaiting => Op::ReadAll,
+            op => op,
+        }
+    }
+
     /// What it gives.
     pub fn gives(self) -> Gives {
         use Op::*;
         match self {
             ReadFile | ReadText | Resolved | FolderPart | NamePart | ProjectFolder
-            | CurrentFolder | TemporaryFolder | UserCacheFolder | ProgramPath => Gives::Text,
-            ReadBytes | RandomBytes | ReadUpTo | ReadAll => Gives::Bytes,
+            | CurrentFolder | TemporaryFolder | UserCacheFolder | ProgramPath | LocalAddress => {
+                Gives::Text
+            }
+            ReadBytes | RandomBytes | ReadUpTo | ReadAll | ReadUpToWaiting | ReadAllWaiting => {
+                Gives::Bytes
+            }
             Exists | FolderExists | IsAbsolute | Lock | LockIfFree | IsTerminal => Gives::YesNo,
             TimeNow | ClockNow => Gives::Integer,
             PathParts | ProgramArguments => Gives::Texts,
             EnvironmentVariables => Gives::TextTable,
             Entries => Gives::Entries,
             Details => Gives::Details,
-            ReadLine | EnvironmentVariable => Gives::MaybeText,
+            ReadLine | EnvironmentVariable | ReadLineWaiting => Gives::MaybeText,
             OpenReading | OpenWriting | OpenAppending | StandardInput | StandardOutput
-            | StandardError => Gives::Stream,
+            | StandardError | Accept | AcceptWaiting | Connect | ConnectWaiting => Gives::Stream,
             RunCommand | RunCommandWaiting | WaitFor | WaitForWaiting => Gives::Finished,
             StartCommand => Gives::Process,
             ChannelOf | ChannelHolding | Receive | ReceiveWaiting | WaitTask | Shared
-            | Snapshot | Change | Tasks => Gives::Dyn,
+            | Snapshot | Change | Tasks | ListenOn | AcceptNext => Gives::Dyn,
             Send | ChangeDone | WaitTasks => Gives::Nothing,
             Write | WritePrivate | Append | MakeFolder | MakeFolderPrivate | MoveFile
             | MoveFolder | CopyFile | DeleteFile | DeleteFolder | DeleteAll | Touch | Unlock
-            | WriteTo | Flush | Close | Exit | EndProcess => Gives::Nothing,
+            | WriteTo | Flush | Close | Exit | EndProcess | CloseWriting | WriteToWaiting => {
+                Gives::Nothing
+            }
         }
     }
 
@@ -359,6 +426,9 @@ impl Op {
             Send | ReceiveWaiting => i == 2,
             Receive | WaitTask | WaitTasks => i == 1,
             ChannelOf | Tasks => false,
+            ListenOn | Connect | ConnectWaiting => i == 0,
+            LocalAddress | Accept | AcceptWaiting | AcceptNext | CloseWriting | WriteToWaiting
+            | ReadLineWaiting | ReadUpToWaiting | ReadAllWaiting => false,
             _ => true,
         }
     }
@@ -371,6 +441,7 @@ impl Op {
             Some(Value::Process(p)) => format!("the process of \"{}\"", p.program()),
             Some(Value::Task(t)) => format!("the task of `{}`", t.flow()),
             Some(Value::Channel(_)) => "a channel".into(),
+            Some(Value::Listener(l)) => format!("the listener on {}", l.address()),
             Some(Value::Record(r)) => match r.get("program") {
                 Some(Value::Text(t)) => format!("{{ program: \"{}\", ... }}", t.as_str()),
                 _ => "?".into(),
@@ -439,6 +510,22 @@ impl Op {
             Snapshot => "snapshot of".into(),
             Change | ChangeDone => "change".into(),
             Tasks => self.name().into(),
+            ListenOn => format!("listen on {}", q(0)),
+            LocalAddress => format!("local address of {}", q(0)),
+            Accept | AcceptNext => format!("accept from {}", q(0)),
+            AcceptWaiting => format!("accept from {}, waiting at most {}", q(0), q(1)),
+            Connect => format!("connect to {}", q(0)),
+            ConnectWaiting => format!("connect to {}, waiting at most {}", q(0), q(1)),
+            CloseWriting => format!("close writing of {}", q(0)),
+            WriteToWaiting => format!("write to {}, waiting at most {}", q(1), q(2)),
+            ReadLineWaiting => format!("read line from {}, waiting at most {}", q(0), q(1)),
+            ReadUpToWaiting => format!(
+                "read up to {} bytes from {}, waiting at most {}",
+                q(0),
+                q(1),
+                q(2)
+            ),
+            ReadAllWaiting => format!("read all of {}, waiting at most {}", q(0), q(1)),
         }
     }
 }
@@ -1558,8 +1645,15 @@ fn open(p: &Project, rel: &str, op: Op) -> Result<Value, Problem> {
 }
 
 /// An operation on an open stream: its value, or why it failed; a value of
-/// the wrong kind is the run's error.
-fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Problem>, Halt> {
+/// the wrong kind is the run's error. With `limit` (`, waiting at most d`,
+/// whose `None` is no limit at all), only on a connection (spec/system.md
+/// §13).
+fn on_stream(
+    op: Op,
+    s: &Stream,
+    v: Option<&Value>,
+    limit: Option<Option<std::time::Duration>>,
+) -> Result<Result<Value, Problem>, Halt> {
     let path = s.path().to_string();
     let problem = |kind: &'static str, why: &str| Err(Problem::new(kind, why, &path));
     let io = |e: std::io::Error| Problem::system(&e, &path);
@@ -1583,8 +1677,29 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
         _ => 0,
     };
     let mut state = s.state();
+    if matches!(&*state, StreamState::Socket(_)) && op == Op::Close {
+        // Let go of the socket: the connection ends.
+        *state = StreamState::Closed;
+        return Ok(Ok(Value::Missing));
+    }
+    if let StreamState::Socket(sock) = &mut *state {
+        return Ok(on_socket(op, sock, data, wanted, limit.flatten(), &path));
+    }
+    if limit.is_some() && !matches!(&*state, StreamState::Closed) {
+        return Ok(problem(
+            "not valid",
+            "a time limit is only for a connection's reads and writes",
+        ));
+    }
+    if op == Op::CloseWriting && !matches!(&*state, StreamState::Closed) {
+        return Ok(problem(
+            "not valid",
+            "only a connection's writing can be closed alone",
+        ));
+    }
     let done = match (&mut *state, op) {
         (StreamState::Standard(which), _) => on_standard(*which, op, data, wanted),
+        (StreamState::Socket(_), _) => unreachable!("a connection is on_socket's"),
         (StreamState::Closed, Op::Close) => Ok(Value::Missing),
         (StreamState::Closed, _) => problem("closed", "the stream is closed"),
         (StreamState::Reading(_), Op::WriteTo) => problem(
@@ -1633,6 +1748,50 @@ fn on_stream(op: Op, s: &Stream, v: Option<&Value>) -> Result<Result<Value, Prob
             e
         }
     }))
+}
+
+/// An operation on a connection (spec/system.md §13): reads through its
+/// buffer and writes, each within `limit` when there is one; `close`
+/// ends the connection, `close writing of` only the writing.
+fn on_socket(
+    op: Op,
+    sock: &mut crate::value::Socket,
+    data: Option<&[u8]>,
+    wanted: usize,
+    limit: Option<std::time::Duration>,
+    path: &str,
+) -> Result<Value, Problem> {
+    let io = |e: std::io::Error| crate::runtime::sockets::problem(&e, path);
+    match op {
+        Op::WriteTo => {
+            sock.writes_within(limit).map_err(io)?;
+            sock.write_all(data.unwrap_or_default()).map_err(io)?;
+            Ok(Value::Missing)
+        }
+        Op::ReadLine | Op::ReadUpTo | Op::ReadAll => {
+            sock.reads_within(limit).map_err(io)?;
+            let r = &mut sock.reader;
+            match op {
+                Op::ReadLine => match read_line(r).map_err(io)? {
+                    Some(v) => Ok(v),
+                    None => Err(Problem::new(
+                        "not valid",
+                        "the line is not text in UTF-8",
+                        path,
+                    )),
+                },
+                Op::ReadUpTo => read_up_to(r, wanted).map_err(io),
+                _ => {
+                    let mut all = vec![];
+                    r.read_to_end(&mut all).map_err(io)?;
+                    Ok(Value::Bytes(Bytes::new(all)))
+                }
+            }
+        }
+        Op::CloseWriting => sock.close_writing().map(|()| Value::Missing).map_err(io),
+        // `close s` on a connection is the stream's (it holds the socket).
+        _ => Ok(Value::Missing),
+    }
 }
 
 /// The next line of `r`, without its `\n` (and a `\r` before it):
@@ -2167,15 +2326,35 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
         Op::OpenReading | Op::OpenWriting | Op::OpenAppending => open(p, path(0)?, op),
         Op::WriteTo | Op::ReadUpTo => {
             let s = stream_arg(op, args.get(1).unwrap_or(&Value::Missing))?;
-            on_stream(op, s, args.first())?
+            on_stream(op, s, args.first(), None)?
+        }
+        Op::WriteToWaiting | Op::ReadUpToWaiting => {
+            let s = stream_arg(op, args.get(1).unwrap_or(&Value::Missing))?;
+            let limit = crate::runtime::process::limit(op.name(), args.get(2))?;
+            on_stream(op.unlimited(), s, args.first(), Some(limit))?
+        }
+        Op::ReadLineWaiting | Op::ReadAllWaiting => {
+            let s = stream_arg(op, args.first().unwrap_or(&Value::Missing))?;
+            let limit = crate::runtime::process::limit(op.name(), args.get(1))?;
+            on_stream(op.unlimited(), s, None, Some(limit))?
         }
         Op::Close if matches!(args.first(), Some(Value::Channel(_))) => {
             crate::runtime::tasks::run(op, args)?
         }
-        Op::ReadLine | Op::ReadAll | Op::Flush | Op::Close => {
-            let s = stream_arg(op, args.first().unwrap_or(&Value::Missing))?;
-            on_stream(op, s, None)?
+        Op::Close if matches!(args.first(), Some(Value::Listener(_))) => {
+            crate::runtime::sockets::run(p, op, args)?
         }
+        Op::ReadLine | Op::ReadAll | Op::Flush | Op::Close | Op::CloseWriting => {
+            let s = stream_arg(op, args.first().unwrap_or(&Value::Missing))?;
+            on_stream(op, s, None, None)?
+        }
+        Op::ListenOn
+        | Op::LocalAddress
+        | Op::Accept
+        | Op::AcceptWaiting
+        | Op::AcceptNext
+        | Op::Connect
+        | Op::ConnectWaiting => crate::runtime::sockets::run(p, op, args)?,
         Op::ProgramArguments => Ok(Value::list(
             ARGUMENTS
                 .get()

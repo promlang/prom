@@ -1,0 +1,14 @@
+# expect: E0420
+# An address written out must be one a `network` line grants (spec/
+# system.md §7.2, §13): the host, and the port when the line names one.
+flow granted, gives text:
+    set l to listen on "127.0.0.1:8080"
+    set c to connect to "api.example.com:443"
+    close c
+    finish with local address of l
+
+flow not_granted:
+    set l to listen on "0.0.0.0:8080"
+    set c to connect to "api.example.com:80"
+    close c
+    close l

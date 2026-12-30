@@ -581,3 +581,154 @@ fn fresh_keys_in_requests_do_not_grow_memory() {
     let grown = rss_kb(s.child.id()).saturating_sub(warm);
     assert!(grown < 12_000, "memory grew by {grown} KB");
 }
+
+/// The whole reply to `request`, as bytes: status line, headers and body.
+fn whole(addr: &str, request: &[u8]) -> String {
+    raw(addr, request).text
+}
+
+/// The headers every reply has, after the status line.
+fn headers(length: usize) -> String {
+    format!(
+        "Content-Type: application/json\r\nContent-Length: {length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    )
+}
+
+/// What the server written in prom (`selfhost/serve.prom`) answers, byte
+/// for byte: one request per connection, `Connection: close` even when
+/// the client asks to keep it, no chunks, and each request that is not
+/// right with its status and message, as the server written in Rust
+/// answered them.
+#[test]
+fn every_reply_byte_for_byte() {
+    let dir = project("bytes", "reply", REPLY);
+    let s = serve(
+        &dir,
+        "reply.prom",
+        &["--max-body", "1k", "--no-trace"],
+        None,
+    );
+    let a = s.addr.as_str();
+    let host = format!("Host: {a}\r\n");
+    let error = |status: &str, message: &str| {
+        let body = json!({ "error": message }).to_string();
+        format!("HTTP/1.1 {status}\r\n{}\r\n{body}", headers(body.len()))
+    };
+    let post = |extra: &str, body: &str| {
+        format!(
+            "POST /flows/reply HTTP/1.1\r\n{host}Content-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    // Kept alive: answered, then closed all the same.
+    let kept = whole(
+        a,
+        post("Connection: keep-alive\r\n", r#"{"message": "Hi"}"#).as_bytes(),
+    );
+    let body = r#"{"result":"Yes, size M is in stock.","trace":null}"#;
+    assert_eq!(
+        kept,
+        format!("HTTP/1.1 200 OK\r\n{}\r\n{body}", headers(body.len()))
+    );
+    let cases: Vec<(String, String)> = vec![
+        (
+            format!(
+                "POST /flows/reply HTTP/1.1\r\n{host}Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+            ),
+            error(
+                "411 Length Required",
+                "send the body with a Content-Length, not in chunks",
+            ),
+        ),
+        (
+            format!("POST /flows/reply HTTP/1.1\r\n{host}Content-Length: 2\r\n\r\n{{}}"),
+            error(
+                "415 Unsupported Media Type",
+                "send the inputs as JSON, with `Content-Type: application/json`",
+            ),
+        ),
+        (
+            post("Content-Length: 2\r\n", "{}"),
+            error("400 Bad Request", "more than one Content-Length"),
+        ),
+        (
+            format!(
+                "POST /flows/reply HTTP/1.1\r\n{host}Content-Type: application/json\r\nContent-Length: +0002000\r\n\r\n"
+            ),
+            error(
+                "413 Content Too Large",
+                "the body is 2000 bytes; this server takes at most 1024 (--max-body)",
+            ),
+        ),
+        (
+            post("", "{\"message\""),
+            error(
+                "400 Bad Request",
+                "the body is not JSON: EOF while parsing an object at line 1 column 10",
+            ),
+        ),
+        (
+            format!("GET /nowhere HTTP/1.1\r\n{host}\r\n"),
+            error(
+                "404 Not Found",
+                "nothing here: GET / lists the flows, POST /flows/<flow> runs one",
+            ),
+        ),
+        (
+            format!(
+                "POST /flows/a%22b\t HTTP/1.1\r\n{host}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n"
+            ),
+            error(
+                "404 Not Found",
+                "no flow at /flows/a%22b\t; GET / lists the flows",
+            ),
+        ),
+        (
+            format!("DELETE /flows/reply HTTP/1.1\r\n{host}\r\n"),
+            error(
+                "405 Method Not Allowed",
+                "DELETE is not used here; GET / lists the flows",
+            ),
+        ),
+        (
+            format!("POST /flows/%C3%28 HTTP/1.1\r\n{host}\r\n"),
+            error("400 Bad Request", "the path is not valid UTF-8"),
+        ),
+        (
+            "GET / HTTP/1.1\r\nHost: prom.example\r\n\r\n".to_string(),
+            error(
+                "421 Misdirected Request",
+                "the Host header must name this computer (localhost or 127.0.0.1); set PROM_SERVE_TOKEN to serve other names",
+            ),
+        ),
+        (
+            format!("GET / HTTP/1.1\r\n{host}X: {}\r\n\r\n", "a".repeat(17_000)),
+            error(
+                "431 Request Header Fields Too Large",
+                "the request line and headers are too long",
+            ),
+        ),
+        (
+            "GET / HTTP/2.0\r\n\r\n".to_string(),
+            error("400 Bad Request", "this is not an HTTP request"),
+        ),
+        (
+            format!("GET /traces/nope HTTP/1.1\r\n{host}\r\n"),
+            error("404 Not Found", "this server keeps no traces (--no-trace)"),
+        ),
+    ];
+    for (request, want) in cases {
+        assert_eq!(whole(a, request.as_bytes()), want, "{request:?}");
+    }
+    // Not UTF-8 in a header.
+    let mut bad = format!("GET / HTTP/1.1\r\n{host}X: ").into_bytes();
+    bad.extend_from_slice(b"\xff\r\n\r\n");
+    assert_eq!(
+        whole(a, &bad),
+        error("400 Bad Request", "the headers are not UTF-8")
+    );
+    // A connection that sends nothing gets nothing, and the next is
+    // answered.
+    drop(TcpStream::connect(a).unwrap());
+    assert_eq!(get(a, "/").status, 200);
+}

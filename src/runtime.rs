@@ -21,6 +21,7 @@ mod engine;
 mod native;
 pub mod process;
 pub(crate) mod says;
+pub mod sockets;
 pub mod system;
 mod tasks;
 mod text_fn;

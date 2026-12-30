@@ -99,6 +99,22 @@ flow shown_builtin name as text, gives text:
         finish with "wait for p, waiting at most d"
     when name is "end process":
         finish with "end process p"
+    when name is "listen on" or "connect to":
+        finish with name + " a"
+    when name is "local address of" or "accept from":
+        finish with name + " l"
+    when name is "accept from, waiting at most":
+        finish with "accept from l, waiting at most d"
+    when name is "connect to, waiting at most":
+        finish with "connect to a, waiting at most d"
+    when name is "close writing of":
+        finish with "close writing of s"
+    when name is "write to, waiting at most":
+        finish with "write v to s, waiting at most d"
+    when name is "read line from, waiting at most" or "read all of, waiting at most":
+        finish with name split by ", " joined with " s, "
+    when name is "read up to bytes from, waiting at most":
+        finish with "read up to n bytes from s, waiting at most d"
     otherwise:
         finish with name
 
@@ -106,8 +122,10 @@ flow shown_builtin name as text, gives text:
 flow arity name as text, gives integer:
     if name is one of "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "program arguments", "program path", "environment variables", "standard input", "standard output", "standard error":
         finish with 0
-    if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from", "run command, waiting at most", "wait for, waiting at most", "channel of, holding", "send", "receive from, waiting at most":
+    if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from", "run command, waiting at most", "wait for, waiting at most", "channel of, holding", "send", "receive from, waiting at most", "accept from, waiting at most", "connect to, waiting at most", "read line from, waiting at most", "read all of, waiting at most":
         finish with 2
+    if name is one of "write to, waiting at most", "read up to bytes from, waiting at most":
+        finish with 3
     if name is one of "part", "bytes of", "set item":
         finish with 3
     if name is "empty bytes":
@@ -412,7 +430,7 @@ system_signature has:
 
 # The operations of the system layer, by the names the parser gives them.
 flow system_names, gives list of text:
-    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most" and "end process"
+    finish with "read_file", "read text of file", "read bytes of file", "file exists", "folder exists", "entries of folder", "details of file", "resolved", "is an absolute path", "folder part of", "name part of", "path parts of", "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "random bytes", "write to file", "write to file, private", "append to file", "make folder", "make folder, private", "move file", "move folder", "copy file", "delete file", "delete folder", "delete all of folder", "touch file", "hold lock on file", "hold lock on file, if free", "open file for reading", "open file for writing", "open file for appending", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close", "program arguments", "program path", "environment variable", "environment variables", "standard input", "standard output", "standard error", "is a terminal", "exit with code", "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most", "end process", "listen on", "local address of", "accept from", "accept from, waiting at most", "connect to", "connect to, waiting at most", "close writing of", "write to, waiting at most", "read line from, waiting at most", "read up to bytes from, waiting at most" and "read all of, waiting at most"
 
 # What the operation `name` takes, gives and needs.
 flow system_signature name as text, gives system_signature:
@@ -494,6 +512,30 @@ flow system_signature name as text, gives system_signature:
         finish with pure with takes: ["process", "integer"], paths: ["", ""], gives: "finished command", uses: "runs programs", tryable: yes, browser: no
     when name is "end process":
         finish with pure with takes: ["process"], gives: "nothing", uses: "runs programs", browser: no
+    # Sockets (spec/system.md §13); a time limit on a read or a write is
+    # only for a connection's.
+    when name is "listen on":
+        finish with pure with gives: "listener", uses: "uses the network", tryable: yes, browser: no
+    when name is "local address of":
+        finish with pure with takes: ["listener"], browser: no
+    when name is "accept from":
+        finish with pure with takes: ["listener"], gives: "stream", uses: "uses the network", tryable: yes, browser: no
+    when name is "accept from, waiting at most":
+        finish with pure with takes: ["listener", "integer"], paths: ["", ""], gives: "stream", uses: "uses the network", tryable: yes, browser: no
+    when name is "connect to":
+        finish with pure with gives: "stream", uses: "uses the network", tryable: yes, browser: no
+    when name is "connect to, waiting at most":
+        finish with pure with takes: ["text", "integer"], paths: ["", ""], gives: "stream", uses: "uses the network", tryable: yes, browser: no
+    when name is "close writing of":
+        finish with on_stream with uses: "uses the network"
+    when name is "write to, waiting at most":
+        finish with on_stream with takes: ["text or bytes", "stream", "integer"], paths: ["", "", ""], uses: "uses the network"
+    when name is "read line from, waiting at most":
+        finish with on_stream with takes: ["stream", "integer"], paths: ["", ""], gives: "optional text", uses: "uses the network"
+    when name is "read all of, waiting at most":
+        finish with on_stream with takes: ["stream", "integer"], paths: ["", ""], gives: "bytes", uses: "uses the network"
+    when name is "read up to bytes from, waiting at most":
+        finish with on_stream with takes: ["integer", "stream", "integer"], paths: ["", "", ""], gives: "bytes", uses: "uses the network"
     otherwise:
         # `make folder`, `delete file`, `touch file`, `flush`, ...
         if name is "flush":
@@ -542,6 +584,7 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
     set now to w
     set task_gives to ""
     set channel_closed to no
+    set listener_closed to no
     set i to 0
     for each a in args:
         set i to i + 1
@@ -556,7 +599,10 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             set t_2 to ty of now
             set fits to t_2 is "unknown"
             set needs to "a stream, made with `open file`"
-            if want is "process":
+            if want is "listener":
+                set fits to fits or t_2 is "listener"
+                set needs to "a listener, made with `listen on`"
+            else if want is "process":
                 set fits to fits or t_2 is "process"
                 set needs to "a process, made with `start command`"
                 if name is "wait for":
@@ -571,6 +617,10 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
                     # `close c` (spec/system.md §12.2).
                     set fits to yes
                     set channel_closed to yes
+                if name is "close" and t_2 is "listener":
+                    # `close l` (spec/system.md §13).
+                    set fits to yes
+                    set listener_closed to yes
                 if name is "is a terminal":
                     set needs to "a stream, such as `standard output`"
             else:
@@ -593,6 +643,8 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             set why_4 to run tasks_why
             set now to run values.err with scene: scene, w: now, code: "E0421", at: span_4, message: "`" + words_4 + "` cannot run in the browser playground", notes: [why_4]
         finish with now with ty: gives of sig
+    if listener_closed:
+        set sig to sig with uses: "uses the network", browser: no
     # `close s` gives the stream away (spec/system.md §8.5): it can't be
     # used after.
     # Closing a field (`close input of p`) only lends what holds it.
@@ -611,6 +663,8 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
         set why to "the playground has no files but the project's, which it can only read: run the program with `prom run` to write files, hold locks or open them (spec/system.md §16.3)"
         if name is one of "run command", "run command, waiting at most", "start command", "wait for", "wait for, waiting at most", "end process":
             set why to "the playground cannot run other programs: run the program with `prom run` to run them (spec/system.md §16.3)"
+        if uses of sig is "uses the network" or name is "local address of":
+            set why to "the playground has no network: run the program with `prom run` to listen for connections or make them (spec/system.md §16.3)"
         if name is one of "program path", "environment variable", "environment variables", "standard input", "exit with code", "write to", "read line from", "read up to bytes from", "read all of", "flush", "close":
             set why to "the playground has no environment variables, no standard input and no program file, and cannot end a program early; it shows standard output and error, and its program has no arguments: run the program with `prom run` to use the rest (spec/system.md §16.3)"
             if name is one of "write to", "read line from", "read up to bytes from", "read all of", "flush", "close":
@@ -627,6 +681,10 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
     # Programs need `run` (E0420, spec/system.md §7.2).
     if name is one of "run command", "run command, waiting at most", "start command":
         set now to run outside_programs with scene: scene, w: now, command: first of args, value: value
+    # Listening and connecting need `network` (E0420, spec/system.md §7.2,
+    # §13).
+    if name is one of "listen on", "connect to", "connect to, waiting at most":
+        set now to run outside_network with scene: scene, w: now, address: first of args, value: value
     if name is not "read_file":
         set i_2 to 0
         for each a_3 in args:
@@ -693,7 +751,7 @@ flow variable_granted name as text and grants as list of text and fold as yes/no
 # be one it grants. A name worked out while running is checked then.
 flow outside_environment scene as checker.scene and w as statements.walk and args as list of values.expr and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no, network: an empty list }
     set written to ""
     set is_text to no
     set at to value
@@ -766,7 +824,7 @@ flow program_granted name as text and grants as list of text and fold as yes/no,
 # A path, or a program worked out while running, is checked then.
 flow outside_programs scene as checker.scene and w as statements.walk and command as values.expr and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no, network: an empty list }
     set program to run written_program with command: command
     set written to ""
     if program is not missing:
@@ -795,6 +853,100 @@ flow outside_programs scene as checker.scene and w as statements.walk and comman
     set span_2 to run values.span_of with scene: scene, value: program otherwise value
     finish with run values.err with scene: scene, w: w, code: "E0420", at: span_2, message: "this runs the program `" + written + "`, and the project does not grant it", notes: [note]
 
+# The host and the port of an address as written (`host:port`, `[::1]:80`,
+# `host`), the host in lower case and without brackets: two items, the
+# port empty when there is none (`sockets::host_port`).
+flow host_port address as text, gives list of text:
+    set a to address trimmed
+    if a starts with "[":
+        set close_at to position of "]" in a
+        if close_at is missing:
+            finish with characters 2 to (length of a) of a lowercased, ""
+        set c to close_at otherwise 0
+        set rest to characters c + 1 to (length of a) of a
+        set port to ""
+        if rest starts with ":":
+            set port to characters 2 to (length of rest) of rest
+        finish with characters 2 to c - 1 of a lowercased, port
+    set colon to position of ":" in a
+    if colon is missing:
+        finish with a lowercased, ""
+    set k to colon otherwise 0
+    set port_2 to characters k + 1 to (length of a) of a
+    if port_2 contains ":":
+        finish with a lowercased, ""
+    finish with characters 1 to k - 1 of a lowercased, port_2
+
+# Whether the `network` lines `grants` let a program `verb` (`listen` or
+# `connect`) at `address`, written out (`sockets::granted`).
+flow network_granted grants as list of text and verb as text and address as text, gives yes/no:
+    set wanted to run host_port with address: address
+    for each g in grants:
+        set line to g trimmed
+        if line starts with verb + " ":
+            set at to characters (length of verb + 2) to (length of line) of line
+            set granted to run host_port with address: at
+            set host_ok to item 1 of granted is "*" or item 1 of granted is item 1 of wanted
+            set port_ok to item 2 of granted is "" or item 2 of granted is item 2 of wanted
+            if host_ok and port_ok:
+                finish with yes
+    finish with no
+
+# E0420 (spec/system.md §7.2, §13) for `listen on a` and `connect to a`: a
+# program listens and connects only with a `network` line for it under
+# `[permissions]`; an address written out as one text must be one a line
+# grants. An address worked out while running is checked then.
+flow outside_network scene as checker.scene and w as statements.walk and address as values.expr and value as values.expr, gives statements.walk:
+    set grants to permissions of symbols of scene
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no, network: an empty list }
+    set verb to "connect"
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is "listen on":
+                set verb to "listen"
+        otherwise:
+            set verb to verb
+    otherwise:
+        set verb to verb
+    set written to ""
+    when address is "text":
+        set written to value of address
+    otherwise:
+        set written to ""
+    set shown to "127.0.0.1"
+    if verb is "connect":
+        set shown to "HOST:PORT"
+    if written is not "":
+        set shown to written
+        if verb is "listen":
+            # Any port of the host.
+            set hp to run host_port with address: written
+            set shown to item 1 of hp
+            if shown contains ":":
+                set shown to "[" + shown + "]"
+    set grant to "add `network = [\"" + verb + " " + shown + "\"]` under `[permissions]` in prom.toml"
+    if not (has_config of symbols of scene):
+        set grant to "run it with `prom run --allow \"network=" + verb + " " + shown + "\"`, or make it a project: a prom.toml with `network = [\"" + verb + " " + shown + "\"]` under `[permissions]`"
+    set what to "listens for connections"
+    if verb is "connect":
+        set what to "connects to another computer"
+    set note to "a program " + what + " only where it is granted: " + grant
+    set any to no
+    for each line in network of g:
+        if line trimmed starts with verb + " ":
+            set any to yes
+    if not any:
+        set span to run values.span_of with scene: scene, value: value
+        finish with run values.err with scene: scene, w: w, code: "E0420", at: span, message: "this " + what + ", and the project grants none", notes: [note]
+    if written is "":
+        finish with w
+    set granted to run network_granted with grants: network of g, verb: verb, address: written
+    if granted:
+        finish with w
+    set span_2 to run values.span_of with scene: scene, value: address
+    finish with run values.err with scene: scene, w: w, code: "E0420", at: span_2, message: "this " + what + " at `" + written + "`, and the project does not grant it", notes: [note]
+
 # Whether `full`, a whole path, is `folder` or in it (`*`: every folder).
 flow in_folder full as text and folder as text, gives yes/no:
     finish with folder is "*" or full is folder or full starts with folder + "/" or folder is "/"
@@ -806,7 +958,7 @@ flow in_folder full as text and folder as text, gives yes/no:
 # checked then.
 flow outside_path scene as checker.scene and w as statements.walk and path as values.expr and need as text and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no, network: an empty list }
     set written to ""
     set is_text to no
     when path is "text":
@@ -1271,7 +1423,7 @@ flow run_inputs scene as checker.scene and w as statements.walk, gives list of t
 # shared cells: they need `tasks = true` under `[permissions]`.
 flow outside_tasks scene as checker.scene and w as statements.walk and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no, network: an empty list }
     if tasks of g:
         finish with w
     set grant to "add `tasks = true` under `[permissions]` in prom.toml"

@@ -1493,6 +1493,51 @@ flow square_all jobs as channel of integer and results as channel of integer:
   run --allow tasks` for a single file (E0420 without). `prom check` shows
   `runs tasks` after `system`. The playground runs no task (E0421).
 
+### 5.22. Sockets (advanced)
+
+A program can talk to another over TCP (spec/system.md §13): it
+**listens** on an address and accepts connections, or **connects** to
+one. A connection is a stream (§5.19): it is read and written as a file
+is, and closed when its owner is done with it. A server answers each
+connection in a task of its own (§5.21).
+
+```prom
+flow serve, gives integer:
+    set l to listen on "127.0.0.1:8080"
+    write "listening on " + local address of l + "\n" to standard output
+    for each conn in l:
+        start run answer with conn: conn
+    finish with 0
+
+flow answer conn as stream:
+    set line to read line from conn, waiting at most 5000
+    write (line otherwise "") uppercased + "\n" to conn
+    close conn
+```
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `listen on a` | listener | listens on the address `a` (`"127.0.0.1:8080"`; port `0` for any free one) |
+| `local address of l` | text | where it listens, with the port the system chose |
+| `accept from l` | stream | the next connection, waiting for one |
+| `for each c in l:` | | each connection, until the listener is closed |
+| `connect to a` | stream | a connection to `"host:port"` |
+| `close writing of c` | | no more writes; the other side reads to the end, and reads go on |
+| `close l` | | no more connections: every task waiting to accept gives up |
+| `..., waiting at most n` | | after `accept from`, `connect to`, `read line from`, `read all of`, `read up to n bytes from` and `write v to` a connection: fails with kind `"timed out"` when one wait takes more than `n` ms |
+
+- **`try`** goes before each of them but `local address of`. They fail
+  with kind `"timed out"`, `"refused"`, `"closed"`, `"already exists"`
+  (the address is in use), `"not valid"`, `"not found"` or `"other"`.
+- **A listener is shared**: several tasks may accept from the same one, as
+  a pool of workers does. A connection is owned (E0410).
+- **The network needs a grant**: `network = ["listen 127.0.0.1",
+  "connect api.example.com:443"]` under `[permissions]` (a host, and a
+  port if only that one; `*` for any host), or `prom run --allow
+  "network=listen 127.0.0.1"` for a single file (E0420 without). `prom
+  check` shows `uses the network` after `system`. The playground has no
+  network (E0421).
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.

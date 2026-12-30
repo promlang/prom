@@ -252,7 +252,15 @@ impl Gen {
                     _ => {}
                 }
             }
-            let v = self.at(l, f.ty, depth + 1);
+            let mut v = self.at(l, f.ty, depth + 1);
+            // A required field held as `dyn` (a handle: a channel, a
+            // listener) is never `missing`.
+            while f.bit.is_none()
+                && matches!(v, Value::Missing)
+                && matches!(l.get(f.ty).kind, Kind::Dyn)
+            {
+                v = self.at(l, f.ty, depth + 1);
+            }
             out.push((f.name.clone(), v));
         }
         let declared: Vec<&str> = body.fields.iter().map(|f| f.name.as_str()).collect();

@@ -9,9 +9,10 @@
 //! `read file` always could, and write none. `read` and `write` grant
 //! folders (steps S4 and S5, spec/system.md §17), `environment` the
 //! variables a program may read (S6), `run` the programs it may run (S7,
-//! `runtime::process::may_run`); the other kinds (`network`, `tasks`,
-//! `unsafe`) are read and checked here so that a `prom.toml` written for
-//! later steps is accepted now; no operation uses them yet.
+//! `runtime::process::may_run`), `tasks` the phrases of tasks (S8) and
+//! `network` the addresses a program may listen on and connect to (S9,
+//! `runtime::sockets::granted`); `unsafe` is read and checked here so
+//! that a `prom.toml` written for a later step is accepted now.
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -172,10 +173,21 @@ impl Permissions {
                     "--allow: `{what}` is not a variable's name; `*` may come only at its end, like `--allow environment=INVOICE_*`"
                 ));
             }
+            if kind == "network" && !is_network_line(what) {
+                return Err(format!(
+                    "--allow: `{what}` must be `listen <address>` or `connect <address>`, like `--allow \"network=connect api.example.com:443\"`"
+                ));
+            }
             list.push(what.to_string());
         }
         Ok(())
     }
+}
+
+/// Whether `line` grants listening or connecting: `listen <address>` or
+/// `connect <address>`.
+fn is_network_line(line: &str) -> bool {
+    matches!(line.split_once(' '), Some(("listen" | "connect", a)) if !a.trim().is_empty())
 }
 
 /// Whether `path` is in one of the granted `folders`, each as written
@@ -359,9 +371,7 @@ pub fn parse(v: &toml::Value) -> Result<Permissions, String> {
             }
             "network" => {
                 let lines = list("connect api.example.com:443")?;
-                if let Some(l) = lines.iter().find(|l| {
-                    !matches!(l.split_once(' '), Some(("listen" | "connect", a)) if !a.trim().is_empty())
-                }) {
+                if let Some(l) = lines.iter().find(|l| !is_network_line(l)) {
                     return Err(format!(
                         "[permissions] network: `{l}` must be `listen <address>` or `connect <address>`, like \"connect api.example.com:443\""
                     ));

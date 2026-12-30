@@ -12,3 +12,9 @@ exclude = ["samples"]
 # programs that folder, and nothing else, in place of this line.
 [permissions]
 write = ["~/.cache/prom/store"]
+#
+# serve.prom is `prom serve` (spec/serve.md): it listens where it is told
+# and answers each connection on a pool of tasks. Where it listens is the
+# address `prom serve` gives it (`--host`, `--port`), nothing else.
+network = ["listen *"]
+tasks = true

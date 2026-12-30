@@ -10,11 +10,13 @@ use std::sync::{Arc, OnceLock, Weak};
 mod bytes;
 pub(crate) mod count;
 mod process;
+mod socket;
 mod stream;
 pub(crate) mod task;
 mod text;
 pub use bytes::{Bytes, hex_of};
 pub use process::{Core as ProcessCore, Process, Run as ProcessRun};
+pub use socket::{Accepted, Listener, Socket};
 pub use stream::{Sink, Source, Standard, State as StreamState, Stream};
 pub use task::{Cell, Channel, Received, Task};
 pub(crate) use text::KeptString;
@@ -67,6 +69,8 @@ pub enum Value {
     Task(Task),
     /// `shared cell of X` (§12.5): a shared handle.
     Cell(Cell),
+    /// `listen on a` (spec/system.md §13): a shared handle.
+    Listener(Listener),
 }
 
 // A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
@@ -1451,6 +1455,7 @@ impl Value {
             Value::Channel(_) => "channel",
             Value::Task(_) => "task",
             Value::Cell(_) => "shared cell",
+            Value::Listener(_) => "listener",
         }
     }
 
@@ -1480,6 +1485,7 @@ impl Value {
             Value::Channel(_) => Json::String("<channel>".into()),
             Value::Task(t) => Json::String(format!("<task of {}>", t.flow())),
             Value::Cell(_) => Json::String("<shared cell>".into()),
+            Value::Listener(l) => Json::String(format!("<listener on {}>", l.address())),
         }
     }
 
@@ -1582,6 +1588,7 @@ impl PartialEq for Value {
             (Channel(a), Channel(b)) => crate::value::Channel::same(a, b),
             (Task(a), Task(b)) => crate::value::Task::same(a, b),
             (Cell(a), Cell(b)) => crate::value::Cell::same(a, b),
+            (Listener(a), Listener(b)) => crate::value::Listener::same(a, b),
             _ => false,
         }
     }
@@ -2104,7 +2111,8 @@ impl Schema {
                 | Value::Process(_)
                 | Value::Channel(_)
                 | Value::Task(_)
-                | Value::Cell(_),
+                | Value::Cell(_)
+                | Value::Listener(_),
             ) => true,
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
             (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),

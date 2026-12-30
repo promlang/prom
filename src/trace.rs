@@ -557,6 +557,10 @@ pub fn literal(v: &Value) -> String {
         Value::Channel(_) => "missing # a channel".into(),
         Value::Task(t) => format!("missing # a task of {}", quote(t.flow())),
         Value::Cell(_) => "missing # a shared cell".into(),
+        Value::Listener(l) => format!(
+            "missing # a listener on {}",
+            quote(&l.address().to_string())
+        ),
     }
 }
 

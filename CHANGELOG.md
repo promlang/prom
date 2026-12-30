@@ -8,6 +8,20 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Sockets (PROM-185, M12 S9; spec/core.md §5.22, spec/system.md §13,
+  spec/typed.md §6.94). `listen on a` gives a `listener` (a shared
+  handle: several tasks may accept from it); `accept from l` and `for each
+  c in l:` give each connection, until `close l`; `connect to a` connects;
+  `local address of l` says where it listens. A connection is a stream,
+  read and written as a file is; `close writing of c` ends its writing
+  alone. `, waiting at most n` (milliseconds) goes after `accept from`,
+  `connect to` and a connection's reads and writes (kind `"timed out"`).
+  The `network` permission is effective: `network = ["listen 127.0.0.1",
+  "connect api.example.com:443"]` under `[permissions]`, or `prom run
+  --allow "network=listen 127.0.0.1"` (E0420 without; an address worked
+  out while running is refused when it runs). `prom check` shows `uses the
+  network`; the playground refuses sockets (E0421). Both engines and
+  executables run them.
 - Tasks, channels and shared cells (PROM-182, M12 S8; spec/core.md §5.21,
   spec/system.md §12, spec/typed.md §6.92). `start run f with ...` runs a
   flow as a task and gives a `task of X`; `wait for t` gives what it gave
@@ -164,6 +178,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom serve` is written in prom (PROM-185, M12 S9; spec/serve.md,
+  spec/typed.md §6.94): `selfhost/serve.prom` listens, answers each
+  connection on a pool of tasks, and reads, checks, routes and answers
+  each request, with the same replies byte for byte and the same log
+  lines. What a request runs (the project, `GET /`'s list, the runs and
+  their traces) stays in Rust. When `prom serve` cannot listen, the reason
+  is given in prom's words (`the address is in use`), not the system's.
 - The build cache is one store per user, written in prom (PROM-175, M12
   C1; spec/system.md §15, spec/core.md §10, spec/typed.md §6.86). What
   `.prom-cache/` kept by content (`selfhost`, `selfhost-typed`,
@@ -317,6 +338,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Fixed
 
+- A `send` to a channel now wakes a task waiting in `receive from c,
+  waiting at most n`; before, it waited out its whole limit unless a task
+  waiting without a limit was there too (PROM-185).
 - `prom run` of a file with no errors, in a folder without `prom.toml`
   where other files it does not use have errors, no longer crashes ("the
   TIR of flow `f` is not sound"). Those files are now never made ready to

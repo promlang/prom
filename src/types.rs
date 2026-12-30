@@ -294,6 +294,8 @@ pub struct Types {
 pub enum Handle {
     Channel,
     Task,
+    /// `listen on a` (spec/system.md §13): `for each c in l:` accepts.
+    Listener,
 }
 
 fn addr<T>(x: &T) -> usize {

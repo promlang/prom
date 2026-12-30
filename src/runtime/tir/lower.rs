@@ -901,6 +901,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 } else if self.types.handle(iter) == Some(crate::types::Handle::Channel) {
                     let c = self.expr(iter);
                     self.for_each_received(var, c, iter.span, body);
+                } else if self.types.handle(iter) == Some(crate::types::Handle::Listener) {
+                    let l = self.expr(iter);
+                    self.for_each_accepted(var, l, body);
                 } else if let ExprKind::Call(callee, args) = &iter.kind
                     && let ExprKind::Var(f) = &callee.kind
                     && matches!(f.as_str(), "characters" | "character codes of")
@@ -3560,6 +3563,29 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         });
         self.cur = round;
         self.emit(Inst::Copy { dst: item, src: v });
+        self.loops.push((&var.name, item));
+        self.block(body);
+        self.loops.pop();
+        self.place(head);
+        self.cur = exit;
+    }
+
+    /// `for each c in l`, `l` a listener (spec/system.md §13): each
+    /// connection accepted, until the listener is closed.
+    fn for_each_accepted(&mut self, var: &'p crate::ast::Ident, l: Reg, body: &'p [Stmt]) {
+        use crate::runtime::system::Op;
+        let item = self.reg(self.b.dyn_, Role::Item, Some(&var.name));
+        let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.place(head);
+        let c = self.task_op(Op::AcceptNext, false, vec![l]);
+        let gone = self.is_missing(c, false);
+        self.end(Term::Br {
+            cond: gone,
+            t: exit,
+            f: round,
+        });
+        self.cur = round;
+        self.emit(Inst::Copy { dst: item, src: c });
         self.loops.push((&var.name, item));
         self.block(body);
         self.loops.pop();

@@ -119,6 +119,11 @@ fn tasks() -> Vec<(String, String)> {
     fixture("tasks", &["main.prom", "prom.toml"])
 }
 
+/// The offline tests of sockets (spec/system.md §13).
+fn sockets() -> Vec<(String, String)> {
+    fixture("sockets", &["main.prom", "prom.toml"])
+}
+
 /// The folder of the offline fixture `name`.
 fn fixture_dir(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -304,6 +309,7 @@ fn a_carried_program_is_the_program_made() {
         program(),
         processes(),
         tasks(),
+        sockets(),
     ] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
@@ -421,6 +427,10 @@ fn a_carried_program_runs_as_the_program_made() {
         (tasks(), "failures", serde_json::json!({})),
         (tasks(), "own_line_stop", serde_json::json!({})),
         (tasks(), "nested", serde_json::json!({})),
+        (sockets(), "server", serde_json::json!({})),
+        (sockets(), "many", serde_json::json!({})),
+        (sockets(), "half_closed", serde_json::json!({})),
+        (sockets(), "failures", serde_json::json!({})),
     ];
     for (files, name, inputs) in cases {
         let mut here = lowered_here(&files);
@@ -522,6 +532,7 @@ fn bytes_that_are_not_a_lowered_program_are_refused() {
         program(),
         processes(),
         tasks(),
+        sockets(),
     ] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);

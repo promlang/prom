@@ -1,0 +1,147 @@
+# Sockets (spec/system.md §13): a server that answers each connection in a
+# task of its own, a client, time limits, closing the writing half, and
+# what fails. Every test listens on 127.0.0.1, on a port the system
+# chooses, and every result is the same on every run.
+
+# A server: each connection accepted is answered by a task of its own,
+# until the listener is closed; the flow waits for those tasks as it
+# finishes.
+flow serve_all l as listener:
+    for each conn in l:
+        start run answer with conn: conn
+
+# One line in, the same line in capitals out, then the connection ends.
+flow answer conn as stream:
+    set line to read line from conn, waiting at most 5000
+    write (line otherwise "nothing") uppercased + "\n" to conn
+    close conn
+
+# What the server says to `line`.
+flow asking at as text and line as text, gives text:
+    set c to connect to at, waiting at most 5000
+    write line + "\n" to c
+    set reply to read line from c, waiting at most 5000
+    close c
+    finish with reply otherwise "nothing came"
+
+# The line a client sends: no socket here either.
+flow greeting n as integer, gives text:
+    finish with "hello " + n as text
+
+flow server, gives list of text:
+    set l to listen on "127.0.0.1:0"
+    set at to local address of l
+    start run serve_all with l: l
+    set out to an empty list
+    for each n from 1 to 3:
+        set line to run greeting with n: n
+        add run asking with at: at, line: line to out
+    close l
+    if at starts with "127.0.0.1:":
+        add "127.0.0.1" to out
+    finish with out
+
+# Many clients at once, each in a task of its own, against the same
+# server: every answer comes back to the client that asked.
+flow many, gives list of text:
+    set l to listen on "127.0.0.1:0"
+    set at to local address of l
+    start run serve_all with l: l
+    set asked to an empty list
+    for each n from 1 to 8:
+        add start run asking with at: at, line: "client " + n as text to asked
+    set out to an empty list
+    for each t in asked:
+        add wait for t to out
+    close l
+    finish with out
+
+# The client sends everything, then closes its writing half: the server
+# reads to the end, and answers how much it got.
+flow counter l as listener:
+    set conn to accept from l
+    set all to read all of conn, waiting at most 5000
+    write count of all as text + " bytes" to conn
+    close conn
+
+flow half_closed, gives text:
+    set l to listen on "127.0.0.1:0"
+    start run counter with l: l
+    set c to connect to local address of l
+    write "twelve bytes" to c
+    close writing of c
+    set reply to read all of c, waiting at most 5000
+    finish with reply as text otherwise "not text"
+
+# A listener is a shared handle: two names hold the same one.
+flow shared_listener, gives yes/no:
+    set l to listen on "127.0.0.1:0"
+    set m to l
+    set same to local address of m is local address of l
+    close m
+    finish with same
+
+# Time limits, and what fails.
+flow freed, gives text:
+    set l to listen on "127.0.0.1:0"
+    finish with local address of l
+
+flow failures, gives list of text:
+    set out to an empty list
+    set l to listen on "127.0.0.1:0"
+    set waited to try accept from l, waiting at most 20
+    when waited is failed:
+        add kind of problem of waited as text to out
+    otherwise:
+        add "a connection came" to out
+    set c to connect to local address of l
+    set conn to accept from l
+    set nothing to try read line from conn, waiting at most 20
+    when nothing is failed:
+        add kind of problem of nothing as text to out
+    otherwise:
+        add "a line came" to out
+    close c
+    set ended to read line from conn, waiting at most 5000
+    if ended is missing:
+        add "ended" to out
+    close conn
+    set gone to run freed
+    set refused to try connect to gone
+    when refused is failed:
+        add kind of problem of refused as text to out
+    otherwise:
+        add "connected" to out
+    # Worked out while running, the address is checked then.
+    set elsewhere to try connect to "localhost" + ":80"
+    when elsewhere is failed:
+        add kind of problem of elsewhere as text + ": " + message of problem of elsewhere to out
+    otherwise:
+        add "connected" to out
+    set taken to try listen on local address of l
+    when taken is failed:
+        add kind of problem of taken as text to out
+    otherwise:
+        add "listened twice" to out
+    close l
+    set late to try accept from l
+    when late is failed:
+        add kind of problem of late as text to out
+    otherwise:
+        add "accepted" to out
+    finish with out
+
+test "a server with a task for each connection" for server:
+    expect result: "HELLO 1", "HELLO 2", "HELLO 3" and "127.0.0.1"
+
+test "many clients at once" for many:
+    expect result: "CLIENT 1", "CLIENT 2", "CLIENT 3", "CLIENT 4", "CLIENT 5", "CLIENT 6", "CLIENT 7" and "CLIENT 8"
+
+test "closing the writing half" for half_closed:
+    expect result: "12 bytes"
+
+test "a listener held twice" for shared_listener:
+    expect result: yes
+
+test "what fails" for failures:
+    expect result: "timed out", "timed out", "ended", "refused", "refused: the project does not grant `connect localhost:80` (`network` under `[permissions]`)", "already exists" and "closed"

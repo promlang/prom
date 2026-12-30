@@ -352,6 +352,8 @@ impl<'p> Replay<'p, '_> {
                         self.types.set_handle(e, crate::types::Handle::Channel);
                     } else if text.starts_with("task of ") {
                         self.types.set_handle(e, crate::types::Handle::Task);
+                    } else if text == "listener" {
+                        self.types.set_handle(e, crate::types::Handle::Listener);
                     }
                 }
                 ASK => {
@@ -435,6 +437,8 @@ impl<'p> Replay<'p, '_> {
             "stream" => Type::Dyn,
             // A child process (spec/system.md §10.2), a handle too.
             "process" => Type::Dyn,
+            // A listener (spec/system.md §13), a shared handle.
+            "listener" => Type::Dyn,
             // Channels, tasks and shared cells (spec/system.md §12).
             _ if text.starts_with("channel of ")
                 || text.starts_with("task of ")

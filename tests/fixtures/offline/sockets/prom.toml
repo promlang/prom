@@ -1,0 +1,8 @@
+[project]
+name = "sockets"
+
+# Sockets (spec/system.md §13) need `network`; a server with a task for
+# each connection needs `tasks` too.
+[permissions]
+network = ["listen 127.0.0.1", "connect 127.0.0.1"]
+tasks = true

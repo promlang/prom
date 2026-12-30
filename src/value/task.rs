@@ -356,6 +356,10 @@ struct ChannelState {
     closed: bool,
     receivers: Waiters,
     senders: Waiters,
+    /// How many receivers wait with a time limit: not among `receivers`,
+    /// since the watch does not count them, but woken by a send all the
+    /// same.
+    timed: usize,
 }
 
 impl Wake for ChannelCore {
@@ -384,6 +388,7 @@ impl Channel {
                 closed: false,
                 receivers: Waiters::default(),
                 senders: Waiters::default(),
+                timed: 0,
             }),
             cv: Condvar::new(),
             room,
@@ -408,7 +413,7 @@ impl Channel {
             if c.room.is_none_or(|n| st.items.len() < n) {
                 v.share();
                 st.items.push_back(v);
-                if st.receivers.signal_one(&c.watch) {
+                if st.receivers.signal_one(&c.watch) || st.timed > 0 {
                     c.cv.notify_all();
                 }
                 return Ok(true);
@@ -445,10 +450,12 @@ impl Channel {
                     if now >= end {
                         return Ok(Received::TimedOut);
                     }
+                    st.timed += 1;
                     st =
                         c.cv.wait_timeout(st, end - now)
                             .unwrap_or_else(|e| e.into_inner())
                             .0;
+                    st.timed -= 1;
                     if let Some(m) = c.watch.deadlocked() {
                         return Err(Halt::Error(m));
                     }
@@ -895,5 +902,31 @@ impl Cell {
 impl std::fmt::Debug for Cell {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "shared cell")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A receive with a time limit wakes when a value is sent, not when
+    /// its time runs out: the watch does not count it, but a send wakes it
+    /// all the same.
+    #[test]
+    fn a_timed_receive_wakes_on_a_send() {
+        let c = Channel::new(None);
+        let sender = c.clone();
+        let started = Instant::now();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            sender.send(Value::Int(7), "the test").unwrap();
+        });
+        let got = c
+            .receive("the test", Some(Duration::from_secs(30)))
+            .unwrap();
+        t.join().unwrap();
+        assert!(matches!(got, Received::Value(Value::Int(7))));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

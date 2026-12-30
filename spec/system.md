@@ -1578,6 +1578,82 @@ Grammar:
 <stmt>   ::= ... | close writing of <value>
 ```
 
+*As built (S9)*, where the design left a choice, was silent, or said two
+things (typed.md §6.94 has the rest):
+
+- **Phrases.** `listen on a`, `local address of l`, `accept from l`,
+  `accept from l, waiting at most n`, `connect to a`, `connect to a,
+  waiting at most n` and `close writing of s` (a statement) are built-ins
+  named by their words, like those of S4 to S8; `try` goes before each
+  but `local address of`. `listen on` and `connect to` take a value of
+  level 2 (`connect to host + ":" + port as text`), the others one of
+  level 1. `, waiting at most n` goes after `read line from s`, `read all
+  of s`, `read up to n bytes from s` and `write v to s`, and is a call
+  of its own (`read line from, waiting at most`). `listen`, `connect`,
+  `accept` and `local` are special only where the rest of a phrase
+  follows: `listen on` (with `on`), `connect to`, `accept from`, `local
+  address of`; each is a name anywhere else.
+- **Time limits** are integer milliseconds, as S7's and S8's are, and
+  each is the longest one wait may take: on a read or a write, each time
+  the system is waited for (a line that arrives a byte a second is never
+  late), not the whole phrase; on `accept from` and `connect to`, the
+  whole phrase. A limit is only for a connection: on a file or a
+  standard stream the phrase fails with kind `"not valid"` (`a time
+  limit is only for a connection's reads and writes`), as does `close
+  writing of` a stream that is not a connection. A read that timed out
+  fails with kind `"timed out"`, and what it had read of a line, or of
+  all, is lost; `read up to n bytes` reads nothing then.
+- **Failures** have kinds that are the same on every system: `"timed
+  out"`, `"refused"` (the connection was refused, or the address is not
+  granted), `"closed"` (reset, broken, or the listener closed),
+  `"already exists"` (the address is in use), `"not valid"` (an address
+  that is not one, or not of this computer), `"not found"` (the host
+  cannot be reached), `"not allowed"`, `"not available"`, and `"other"`
+  with the system's words; the problem's `path` is the address, and
+  `code` the system's error number.
+- **A connection** is a stream (§9.4, an owned handle): `close c` ends
+  it, and so does its last owner letting go of it. It reads through a
+  buffer of 64 KiB, which the operations of §9.4 share. A stream's path
+  is the address it was connected to, or the one it came from.
+- **A listener** is a shared handle. `close l` makes every task waiting
+  in `accept from l` (or `for each c in l`) give up: an accept after it
+  fails with kind `"closed"`, and `for each` ends. A connection that
+  arrives after `close l` waits in the system's queue until the listener
+  is let go of by its last holder, when the socket closes. `for each c in
+  l` skips a connection that fails as it is accepted, after 100 ms, as
+  `prom serve` did. Tasks waiting to accept from the same listener take
+  turns: one waits for the socket and the others for it, so that a
+  connection wakes one task (§13's pool of workers, without a thundering
+  herd); one waiting with a limit waits for the socket beside it.
+- **The `network` permission is effective** (§7.2). `listen <address>`
+  and `connect <address>`, where the address is a host and, if a port is
+  given, that port only (`listen 127.0.0.1` grants every port of
+  127.0.0.1); `*` is any host. The host is compared as written, in lower
+  case and without brackets, never resolved: `localhost` and `127.0.0.1`
+  are two grants. An address written out is checked by the checker
+  (E0420 at its line, with the line to add); one worked out while running
+  is checked when the phrase runs, and fails with kind `"refused"`.
+  `--allow "network=listen 127.0.0.1"` grants a single file. `prom
+  check`'s summary says `uses the network`, which counts as waiting for
+  E0415.
+- **Executables** listen and connect with the grants of the `prom.toml`
+  they carry. **The playground** refuses every phrase of §13 with E0421
+  (`the playground has no network`); one reached anyway fails with kind
+  `"not available"`.
+- **`prom serve`** is written in prom (`selfhost/serve.prom`): it listens,
+  accepts on a pool of tasks, reads and checks each request, routes it,
+  and writes each reply and log line, byte for byte as the Rust server
+  did. What a request runs stays with the host: the options, the project
+  and the body of `GET /`; a run (with its deadline for questions and its
+  trace) or a trace read, which a worker asks for on a channel and a pool
+  of the host's threads answers. The selfhost project grants itself
+  `network = ["listen *"]` and `tasks`; LSP framing moved to a step of its
+  own (PROM-186): it reads standard input, not a socket, and is a loop of
+  the same shape as `prom serve`'s, better done once this one is in.
+- **Channels** (S8): a send now wakes a receive that waits with a time
+  limit. Before, only one waiting without a limit was woken, and one with
+  a limit waited for all of it.
+
 ---
 
 ## 14. `unsafe`: raw memory and foreign calls
@@ -2027,7 +2103,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S6** (built, PROM-177) | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
 | **S7** (built, PROM-180) | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** (built, PROM-182) | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
-| **S9** | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom | `cli/serve.rs` (889) deleted; `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates |
+| **S9** (built, PROM-185) | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom (moved to its own step, PROM-186) | `cli/serve.rs`'s server (892 → 631 lines: what stays is what a request runs); `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates with PROM-186 |
 | **S10** | `unsafe` (§14): `[permissions] unsafe`, machine types, memory records, raw operations, atomics, foreign and exported flows, E0430 to E0433, on both engines; first user: `k_text_eq` in prom, compared with the Rust one | the way for S11 and S12 |
 | **S11** | The kernel in prom, one function per PR: the 33 `k_*` functions, `t_kernel_on`'s built-ins, `text_fn.rs`, `says.rs`, channels and cells; the kernel built from a seed (§14.4) | the kernel parts of `tvm/tnative.rs` and `tvm/kernel.rs`, `runtime/text_fn.rs`, `runtime/says.rs` |
 | **S12** | Memory in prom: the allocator, counts, text storage, frame chunks | `typed/mem.rs` (3,988, with the only hand-written foreign calls), `value/count.rs`, the storage of `value/text.rs` |

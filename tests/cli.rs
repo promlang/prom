@@ -687,15 +687,16 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
     }
     // Outcomes and system problems (spec/system.md §6), files, folders,
     // streams and locks (§8), programs, the environment and the standard
-    // streams (§9), child processes (§10), and tasks (§12, whose flows
-    // lower.prom leaves to the Rust lowering): their types too, on both
-    // engines.
-    let fixtures: [(&str, &[&str]); 5] = [
+    // streams (§9), child processes (§10), tasks (§12) and sockets (§13,
+    // whose flows lower.prom leaves to the Rust lowering): their types too,
+    // on both engines.
+    let fixtures: [(&str, &[&str]); 6] = [
         ("outcomes", &["main.prom", "prom.toml", "data/note.txt"]),
         ("files", &["main.prom", "prom.toml", "data/lines.txt"]),
         ("program", &["main.prom", "prom.toml"]),
         ("processes", &["main.prom", "prom.toml", "child.prom"]),
         ("tasks", &["main.prom", "prom.toml"]),
+        ("sockets", &["main.prom", "prom.toml"]),
     ];
     for (name, files) in fixtures {
         let from = Path::new(env!("CARGO_MANIFEST_DIR"))

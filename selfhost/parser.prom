@@ -2817,6 +2817,10 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         set task_phrase to run task_phrase
         if ok of task_phrase:
             finish with task_phrase
+    if w_0 is one of "listen", "local", "accept", "connect":
+        set socket_phrase to run socket_phrase
+        if ok of socket_phrase:
+            finish with socket_phrase
     # Only `of`, a number, a text, `(` or a name can come after the first
     # word of a phrase: anything else after a name is read at once.
     set k_2 to run peek with at: at + 1
@@ -3078,8 +3082,7 @@ flow action_value cur as cursor and after as spot, gives value_read:
         set stream to run expression with after: { at: to_at + 1, errors: errors of next of value }, whole: "", in_list: no
         if not ok of stream:
             finish with no_action
-        set e_2 to run end_of with at: at of next of stream - 1
-        finish with run builtin_call with name: "write to", word: at, from: start, to: e_2, arguments: [value of value, value of stream], after: next of stream
+        finish with run waiting_call with name: "write to", word: at, from: start, arguments: [value of value, value of stream], after: next of stream
     when w is "send":
         # `send v to c` (spec/system.md §12.2).
         set sent to run expression with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
@@ -3121,6 +3124,16 @@ flow action_value cur as cursor and after as spot, gives value_read:
         set starts_2 to run value_starts with at: at + 1
         if not starts_2:
             finish with no_action
+        set writing_word to run word_is with at: at + 1, word: "writing"
+        set of_word to run peek with at: at + 2
+        set starts_8 to run value_starts with at: at + 3
+        if w is "close" and writing_word and of_word is "of" and starts_8:
+            # `close writing of s` (spec/system.md §13).
+            set stream_8 to run expression with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
+            if not ok of stream_8:
+                finish with no_action
+            set e_8 to run end_of with at: at of next of stream_8 - 1
+            finish with run builtin_call with name: "close writing of", word: at, from: start, to: e_8, arguments: [value of stream_8], after: next of stream_8
         set stream_2 to run expression with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
         if not ok of stream_2:
             finish with no_action
@@ -3334,6 +3347,71 @@ flow task_phrase cur as cursor and after as spot, gives value_read:
         finish with run builtin_call with name: "shared", word: at, from: start, to: { line: end_line of value of held, col: end_col of value of held }, arguments: [value of held], after: next of held
     finish with none
 
+# The call of the built-in `name` on `arguments`, from `from` to the end
+# of the last of them, at `after`; with `, waiting at most d` there
+# (spec/system.md §13), the built-in `name` and `, waiting at most` on
+# `arguments` and `d`.
+flow waiting_call cur as cursor and name as text and word as integer and from as place and arguments as list of values.expr and after as spot, gives value_read:
+    set last to last of arguments
+    set e to { line: end_line of last, col: end_col of last }
+    set waiting to run waiting_follows with at: at of after
+    if not waiting:
+        finish with run builtin_call with name: name, word: word, from: from, to: e, arguments: arguments, after: after
+    set limit to run additive with after: { at: at of after + 4, errors: errors of after }, whole: "", in_list: no, fields: yes
+    if not ok of limit:
+        finish with limit
+    set e_2 to { line: end_line of value of limit, col: end_col of value of limit }
+    set given to arguments
+    add value of limit to given
+    finish with run builtin_call with name: name + ", waiting at most", word: word, from: from, to: e_2, arguments: given, after: next of limit
+
+# The phrases of sockets (spec/system.md §13), at `at of after`: `listen on
+# a`, `local address of l`, `accept from l` and `connect to a` (with `,
+# waiting at most d` after the last two), each the call of the built-in
+# its words name. The address is a value at the level of `+` (`connect to
+# host + ":" + port`). Not ok, and nothing said, when the words do not
+# follow: `listen`, `local`, `accept` and `connect` are still names.
+flow socket_phrase cur as cursor and after as spot, gives value_read:
+    set at to at of after
+    set w to run text_at with at: at
+    set k_2 to run peek with at: at + 1
+    set none to run value_failed with after: after
+    set start to run place_of with at: at
+    if w is "listen" or w is "connect":
+        set on_word to run word_is with at: at + 1, word: "on"
+        if w is "listen" and not on_word:
+            finish with none
+        if w is "connect" and k_2 is not "to":
+            finish with none
+        set starts to run value_starts with at: at + 2
+        if not starts:
+            finish with none
+        set address to run additive with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of address:
+            finish with address
+        if w is "listen":
+            finish with run builtin_call with name: "listen on", word: at, from: start, to: { line: end_line of value of address, col: end_col of value of address }, arguments: [value of address], after: next of address
+        finish with run waiting_call with name: "connect to", word: at, from: start, arguments: [value of address], after: next of address
+    if w is "local":
+        set address_word to run word_is with at: at + 1, word: "address"
+        set of_word to run peek with at: at + 2
+        set starts_2 to run value_starts with at: at + 3
+        if not address_word or of_word is not "of" or not starts_2:
+            finish with none
+        set l to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of l:
+            finish with l
+        finish with run builtin_call with name: "local address of", word: at, from: start, to: { line: end_line of value of l, col: end_col of value of l }, arguments: [value of l], after: next of l
+    if w is "accept" and k_2 is "from":
+        set starts_3 to run value_starts with at: at + 2
+        if not starts_3:
+            finish with none
+        set l_2 to run of_phrase with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of l_2:
+            finish with l_2
+        finish with run waiting_call with name: "accept from", word: at, from: start, arguments: [value of l_2], after: next of l_2
+    finish with none
+
 # The phrases of the system that are a few words and no value (spec/
 # system.md §8.1, §9.2 to §9.5) at `at`: `project folder`, `current
 # folder`, `temporary folder`, `user cache folder`, `time now`, `clock
@@ -3416,12 +3494,12 @@ flow files_phrase cur as cursor and after as spot and fields as yes/no, gives va
             set stream to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
             if not ok of stream:
                 finish with stream
-            finish with run builtin_call with name: "read line from", word: at, from: start, to: { line: end_line of value of stream, col: end_col of value of stream }, arguments: [value of stream], after: next of stream
+            finish with run waiting_call with name: "read line from", word: at, from: start, arguments: [value of stream], after: next of stream
         if k_2 is "name" and what is "all" and k_3 is "of":
             set stream_2 to run of_phrase with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
             if not ok of stream_2:
                 finish with stream_2
-            finish with run builtin_call with name: "read all of", word: at, from: start, to: { line: end_line of value of stream_2, col: end_col of value of stream_2 }, arguments: [value of stream_2], after: next of stream_2
+            finish with run waiting_call with name: "read all of", word: at, from: start, arguments: [value of stream_2], after: next of stream_2
         if k_2 is "name" and what is "up" and k_3 is "to":
             set count to run additive with after: { at: at + 3, errors: errors of after }, whole: "", in_list: no
             if not ok of count:
@@ -3434,7 +3512,7 @@ flow files_phrase cur as cursor and after as spot and fields as yes/no, gives va
             set stream_3 to run of_phrase with after: { at: bytes_at + 2, errors: errors of next of count }, whole: "", in_list: no
             if not ok of stream_3:
                 finish with stream_3
-            finish with run builtin_call with name: "read up to bytes from", word: at, from: start, to: { line: end_line of value of stream_3, col: end_col of value of stream_3 }, arguments: [value of count, value of stream_3], after: next of stream_3
+            finish with run waiting_call with name: "read up to bytes from", word: at, from: start, arguments: [value of count, value of stream_3], after: next of stream_3
         finish with no_phrase
     otherwise:
         finish with no_phrase
