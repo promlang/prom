@@ -35,6 +35,9 @@ mod exact;
 mod inline;
 pub(crate) mod keep;
 mod lift;
+// Lowering in Rust: not in the browser playground, which lowers with
+// `selfhost/lower.prom` alone (spec/typed.md §6.93).
+#[cfg(not(target_arch = "wasm32"))]
 mod lower;
 mod lower_decls;
 pub(crate) mod lowered;
@@ -43,8 +46,10 @@ mod walk;
 /// A conversion that fails whatever the value: the flow runs with every
 /// value `dyn` (`tvm::NEVER_FITS`).
 pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
+pub(crate) use lower_decls::lower_decls;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use lower_decls::parts as name_parts;
 pub use lower_decls::type_name;
-pub(crate) use lower_decls::{lower_decls, parts as name_parts};
 pub(crate) use walk::walk_stmts;
 mod own;
 #[cfg(test)]
@@ -2578,7 +2583,13 @@ impl<'p> Runtime<'p, '_> {
         };
         let tir = match self.prom_lowered(m, decl, flow, layouts, dynamic) {
             Some(t) => t,
+            #[cfg(not(target_arch = "wasm32"))]
             None => lower::lower(self, m, decl, flow, layouts, dynamic),
+            #[cfg(target_arch = "wasm32")]
+            None => panic!(
+                "lower.prom did not lower flow `{}`, and the playground has no other lowering",
+                flow.name.name
+            ),
         };
         self.verified(tir, layouts)
     }
@@ -2607,7 +2618,6 @@ impl<'p> Runtime<'p, '_> {
     /// With `compare`, the flow is lowered in Rust too and both TIRs are
     /// compared byte for byte; a difference stops the process. `None`
     /// when lower.prom left the flow to the Rust lowering, or was not run.
-    #[cfg(not(target_arch = "wasm32"))]
     fn prom_lowered(
         &self,
         m: usize,
@@ -2625,6 +2635,7 @@ impl<'p> Runtime<'p, '_> {
             return None;
         };
         let tir = self.read_prom_tir(m, decl, &flow.name.name, bytes, layouts);
+        #[cfg(not(target_arch = "wasm32"))]
         if lower_mode() == LowerMode::Compare {
             let want = lower::lower(self, m, decl, flow, layouts, false);
             self.same_tir(&want, &tir, layouts, "");
@@ -2638,7 +2649,6 @@ impl<'p> Runtime<'p, '_> {
     /// the frame, what each question is told and the shape of each input
     /// made, as lowering in Rust does. Bytes that cannot be read stop the
     /// process ([`crate::prom_types::lower_failed`]).
-    #[cfg(not(target_arch = "wasm32"))]
     fn read_prom_tir(
         &self,
         m: usize,
@@ -2663,18 +2673,6 @@ impl<'p> Runtime<'p, '_> {
         }
         tir.bridge.inputs = inputs.into();
         tir
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn prom_lowered(
-        &self,
-        _: usize,
-        _: usize,
-        _: &'p crate::ast::FlowDecl,
-        _: &Layouts,
-        _: bool,
-    ) -> Option<Tir> {
-        None
     }
 
     /// Stops the process ([`crate::prom_types::lower_failed`]) when `got`
@@ -2899,7 +2897,6 @@ impl<'p> Runtime<'p, '_> {
         // whose types it carries (prom's own programs): no check gave them
         // here, and checking prom's own programs again would run the very
         // flows being lowered.
-        #[cfg(not(target_arch = "wasm32"))]
         if carried.is_none()
             && crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Rust
             && self.checked_by_prom()
@@ -2914,7 +2911,6 @@ impl<'p> Runtime<'p, '_> {
     /// whose types are carried (prom's own programs, an executable's), for
     /// which no check ran in the process, and checking prom's own programs
     /// again would run the very flows being lowered.
-    #[cfg(not(target_arch = "wasm32"))]
     fn checked_by_prom(&self) -> bool {
         !self.p.shapes.carries_types()
     }
@@ -2924,9 +2920,9 @@ impl<'p> Runtime<'p, '_> {
     /// [`Runtime::tir_dynamic_each`] takes them, each verified. A flow it
     /// cannot lower, or with `PROM_LOWER=compare` one lowered otherwise in
     /// Rust, stops the process ([`crate::prom_types::lower_failed`]).
-    #[cfg(not(target_arch = "wasm32"))]
     fn prom_dynamic(&self, layouts: &Layouts, roots: &[(usize, usize)]) -> Vec<Tir> {
         use crate::prom_types::lower_failed;
+        #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
         // Every flow of the project, lowered by lower.prom the first time
         // one runs with every value `dyn` (it reads the project's files and
@@ -2974,6 +2970,7 @@ impl<'p> Runtime<'p, '_> {
             }
             next = later;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
                 "typed: {} flow(s) lowered with every value `dyn` by lower.prom in {} us",
@@ -2981,6 +2978,7 @@ impl<'p> Runtime<'p, '_> {
                 started.elapsed().as_micros()
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if crate::prom_types::lower_mode() == crate::prom_types::LowerMode::Compare {
             let want = self
                 .rust_dynamic_each(layouts, roots, None)

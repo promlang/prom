@@ -192,7 +192,6 @@ pub struct Asked {
 /// And the types the checker worked out ([`crate::types::Types`]), which
 /// lowering uses ([`Runtime::checked_types`]).
 /// [`Shapes::dyn_tirs`]: each flow's TIR as bytes, or why not.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type DynTirs = HashMap<(usize, usize), Result<Vec<u8>, String>>;
 
 #[derive(Default)]
@@ -221,7 +220,6 @@ pub struct Shapes {
     /// or why it was not lowered. Made the first time a flow runs that
     /// way, in one run of lower.prom, then read for each flow it runs
     /// (spec/typed.md §6.93).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dyn_tirs: std::sync::OnceLock<Result<DynTirs, String>>,
     /// The machine code of the flows of `typed` (`PROM_ENGINE=native`).
     /// Before `typed`, so that it goes first: a thread compiling it reads
@@ -353,7 +351,6 @@ impl Shapes {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        #[cfg(not(target_arch = "wasm32"))]
         self.dyn_tirs.take();
         self.shapes
             .get_mut()
@@ -400,13 +397,11 @@ impl Shapes {
     /// Keeps what the prom checker gave of the types once they are read,
     /// for the flows lowered with every value `dyn` later
     /// ([`Shapes::lowered_with`]).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn keep_typing(&self, typing: Value) {
         *self.lowered_with.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
     }
 
     /// What [`Shapes::keep_typing`] kept.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn lowered_with(&self) -> Option<Value> {
         self.lowered_with
             .lock()
@@ -434,7 +429,6 @@ impl Shapes {
     }
 
     /// Whether the project's types are carried ([`Shapes::carry_types`]).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn carries_types(&self) -> bool {
         self.carries_types
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -698,6 +692,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     /// The place of flow `name` among the declarations of module `m`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn flow_at(&self, m: usize, name: &str) -> Option<usize> {
         self.flow(m, name).map(|f| f.decl)
     }

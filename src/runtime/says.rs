@@ -345,6 +345,7 @@ pub fn not_that_option(field: &str, option: &str) -> String {
 /// A field read on an answer of a choice without fields.
 #[cold]
 #[inline(never)]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn field_of_answer(field: &str) -> String {
     format!("can't read the field `{field}` of an answer")
 }
@@ -359,6 +360,7 @@ pub fn not_yes_no(kind: &str) -> String {
 
 /// `sum of` or `sorted by` (`name` is `sum` or `sort`) without a field
 /// name: only the old call form can write that.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn needs_field_name(name: &str) -> &'static str {
     match name {
         "sum" => "`sum of` takes a field name, like `sum of amount in lines`",

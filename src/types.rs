@@ -212,7 +212,6 @@ impl FlowTypes {
     /// spec/typed.md §6.82): `made`, the variables by number; `runs`, the
     /// `run`s (by their node) and the numbers of the variables surely set
     /// at each; the lines and reads by their nodes.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_parts(
         vars: BTreeMap<String, TypeId>,
         inputs: Vec<(String, TypeId)>,
@@ -254,7 +253,6 @@ impl FlowTypes {
 /// What `selfhost/lower.prom` made of a flow: its TIR, as the lowered
 /// program's codec writes it, or why it left the flow to the Rust lowering
 /// (spec/typed.md §6.87).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type PromTir = Result<Box<[u8]>, Box<str>>;
 
 /// The types of a project (see the module documentation).
@@ -285,7 +283,6 @@ pub struct Types {
     /// The TIR `selfhost/lower.prom` made of each flow (by the address of
     /// its declaration), written (spec/tir-codec.md §7), or why it left
     /// the flow to the Rust lowering (spec/typed.md §6.87).
-    #[cfg(not(target_arch = "wasm32"))]
     prom_tirs: HashMap<usize, PromTir, BuildAddr>,
 }
 
@@ -527,7 +524,6 @@ impl Types {
 
     /// Notes the TIR `selfhost/lower.prom` made of `f`, or why it made none
     /// (spec/typed.md §6.87).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_prom_tir(&mut self, f: &FlowDecl, tir: PromTir) {
         self.prom_tirs.insert(addr(f), tir);
     }
@@ -549,14 +545,12 @@ impl Types {
 
     /// The TIR `selfhost/lower.prom` made of `f`, or why it made none;
     /// `None` when it was not asked to lower `f`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prom_tir(&self, f: &FlowDecl) -> Option<&PromTir> {
         self.prom_tirs.get(&addr(f))
     }
 
     /// The types of the variables of `f`, worked out elsewhere (lowering
     /// written in prom, spec/typed.md §6.82).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_flow(&mut self, f: &FlowDecl, ft: FlowTypes) {
         self.flows.insert(addr(f), ft);
     }
