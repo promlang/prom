@@ -16203,6 +16203,91 @@ brotli 1 123 823 → 1 150 185); rebased on c6c079d (PROM-179), 4 561 338
 → 4 667 143 (+2.3%; brotli 1 164 256 → 1 188 310). The playground after `wasm-opt -Oz`
 2 565 857 → 2 627 431 bytes (+2.4%; brotli 763 320 → 779 147, +16 kB).
 
+### 6.91. Lowering in prom, off the path every command waits for (PROM-179)
+
+§6.89 left `PROM_LOWER=prom` about 22 ms slower than `rust`. Lowering in
+prom ran inside the check (`lower.check_sources`), on the thread every
+command waits for, and took about 31 ms there. After the check, the same
+thread turns the trees the check gave into Rust's (`tree_of`, some 55 ms
+for the selfhost project), which lowering in prom does not need.
+
+**Lowering beside the reading of the trees.** When the check gives the
+trees back (`reads`), the types lowering needs are asked for and
+`PROM_LOWER` is `prom` or `compare`, the check no longer lowers. As soon
+as it returns, `prom_types::lower_aside` starts `lower.types_of` on a
+thread of its own (`prom-lower`), given what the check gave as values:
+each module's name and the declarations of its tree, the checker's
+`typing`, each module's path and `max_repeat`. Meanwhile the check's
+thread reads the trees into Rust's as before. `prom_bytes` then waits for
+the bytes, for the `typing` they were started for (matched by the
+record's address). The bytes are the same as before: `lower.types_of`
+is the same flow on the same values. A check that does not give the
+trees back (they are kept in the project's cache for these texts) still
+lowers in the check, as before; so does a small project (under 64 KB
+of source), where starting a thread and handing the values over takes
+longer than lowering it (`LOWER_ASIDE_BYTES`).
+
+`PROM_TYPED_STATS` says how long it ran and how long it was waited for:
+
+```
+typed: the check ran in 85614 us
+typed: lower.prom ran beside the reading of the trees in 50557 us
+typed: lower.prom's bytes waited for 5 us
+typed: 1020 flows lowered in 1872 us: 1020 by lower.prom
+```
+
+**Small projects lowered in order.** `tirs_of` lowers in eight parts at
+once only from 20,000 values on (`tirs_together`); below that, one flow
+after the other. A flow with `together` runs on the typed VM, and
+starting it reads the TIR of the flows linked into `prom` that are not
+read yet (some 3 ms): for `examples/shop` that alone took longer than
+lowering every flow.
+
+**`flow_of` not made parallel.** The types of each flow are worked out
+one flow after the other (about 17 ms of the 50). Working them out in
+parts at the same time, as §6.89 does for the TIR, would intern types in
+each part apart. The table of types has to keep the order Rust keeps
+(`PROM_LOWER=compare` compares it type by type), so the parts would have
+to be merged and every type they name numbered again. On the thread of
+its own, lowering already ends before the trees are read (it is waited
+for some 5 µs), so this would save no wall time. It is left until it
+does.
+
+**Compared.** The sweep of §6.82 (1,350 targets, 3,838 commands, 755 of
+them lowering a project): 29,249 flows lowered by `lower.prom`, none left
+to Rust, no difference with `PROM_LOWER=compare` and no failure with
+`PROM_LOWER=prom`, on both engines.
+
+**Measured.** Release builds on macOS arm64, `run lexer.prom` on a copy
+of `selfhost/`, empty caches, runs alternated at random, wall-time
+medians in ms of 25 runs per cell, CPU time of the process in brackets.
+The first two rows compare with b8eb455 (its `unset` and `rust` paths are
+those of c6c079d, its `prom` §6.87's); the last two, measured again after
+§6.90, with 24f8f6a.
+
+| | load | `PROM_LOWER` unset | `rust` | `prom` |
+|---|---|---|---|---|
+| main | 24 to 31 | 271.8, 269.7 | 272.8, 272.0 | 313.0, 305.7 (613) |
+| this change | 24 to 31 | 272.8, 267.3 (579) | 274.8, 269.5 (575) | 268.2, 259.0 (653) |
+| this change (before the two small-project rules) | 8 to 12 | 262.7, 259.6 | 263.8, 262.0 | 254.2, 253.4 (638) |
+| main 24f8f6a | 14 to 17 | 256.6 (560) | 256.9 (564) | 280.9 (631) |
+| this change on 24f8f6a | 14 to 17 | 257.2 (562) | 255.2 (561) | 248.9 (637) |
+
+`prom` is now 6 to 10 ms faster than `rust` in wall time (the quartiles of
+the last row: 247.3–252.3 against 250.9–258.3). It takes about
+75 ms more CPU time, the parts of the TIR and the thread of its own
+running beside the rest. The default path is unchanged. Inside the run
+(`PROM_TYPED_STATS`): the check takes 85 ms whatever `PROM_LOWER` says;
+lowering in prom takes some 50 ms beside the reading of the trees and is
+waited for some 5 µs; Rust then makes the program in 58 ms with `prom`
+against 66 ms with `rust`.
+
+On `examples/shop` (`test --offline`, 15 runs, load 24 to 31), every
+mode takes 9.7 to 10.5 ms on both builds.
+
+`prom` is 14,932,960 → 14,976,960 bytes (+0.3%) and the seed 4,667,143 →
+4,669,949 bytes, against 24f8f6a.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
