@@ -283,7 +283,7 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
         if let Some(typing) = prebuilt_typing(prebuilt()) {
             p.shapes.give_typing(typing);
         }
-        p.shapes.type_with(crate::prom_types::carried);
+        p.shapes.carry_types(crate::prom_types::carried);
         grant_store(&mut p);
         (p, problems)
     })
@@ -569,7 +569,7 @@ fn load_selfhost() -> Selfhost {
             // Never lowered (every flow is in the program linked into
             // prom; one that leaves it runs on [`whole`]): if it were, the
             // types would be asked of what it carries, which is nothing.
-            p.shapes.type_with(crate::prom_types::carried);
+            p.shapes.carry_types(crate::prom_types::carried);
             grant_store(&mut p);
             (Box::leak(Box::new(p)), problems)
         }
@@ -694,7 +694,7 @@ fn load_selfhost() -> Selfhost {
         fail(format!("the project has problems: {problems:?}"));
     }
     // Never lowered: every flow is in the program linked in.
-    p.shapes.type_with(never_lowered);
+    p.shapes.carry_types(never_lowered);
     let project: &'static Project = Box::leak(Box::new(p));
     let at = |rel: &str| {
         project

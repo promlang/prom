@@ -1947,7 +1947,7 @@ impl<'p> Runtime<'p, '_> {
         }
         // Lowering's types, for the flows lowered with every value `dyn`,
         // are the table the program names.
-        self.p.shapes.type_with(carried_types);
+        self.p.shapes.carry_types(carried_types);
         let kept = KeptProgram {
             types: Arc::new(types),
             layouts,

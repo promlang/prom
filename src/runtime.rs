@@ -204,6 +204,11 @@ pub struct Shapes {
     /// by the front end written in prom: by the prom checker
     /// (`crate::selfhost`, spec/typed.md §6.56); else [`default_types`].
     type_with: std::sync::OnceLock<fn(&Project) -> crate::types::Types>,
+    /// Whether `type_with` reads types the project carries (prom's own
+    /// programs, an executable's) rather than asking the prom checker:
+    /// then no flow of it is lowered by `selfhost/lower.prom` with every
+    /// value `dyn` (spec/typed.md §6.93).
+    carries_types: std::sync::atomic::AtomicBool,
     /// What the prom checker gave of the types lowering takes, not read
     /// yet: read by `type_with` when a flow is first lowered.
     typing: Mutex<Option<Value>>,
@@ -418,6 +423,21 @@ impl Shapes {
     /// them ([`Shapes::set_checked`]), rather than with [`default_types`].
     pub(crate) fn type_with(&self, with: fn(&Project) -> crate::types::Types) {
         let _ = self.type_with.set(with);
+    }
+
+    /// As [`Shapes::type_with`], with types the project carries rather
+    /// than the prom checker's (prom's own programs, an executable's).
+    pub(crate) fn carry_types(&self, with: fn(&Project) -> crate::types::Types) {
+        self.type_with(with);
+        self.carries_types
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the project's types are carried ([`Shapes::carry_types`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn carries_types(&self) -> bool {
+        self.carries_types
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What dropping the project would wait for before the process ends:

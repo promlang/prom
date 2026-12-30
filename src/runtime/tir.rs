@@ -2909,19 +2909,14 @@ impl<'p> Runtime<'p, '_> {
         self.rust_dynamic_each(layouts, roots, carried)
     }
 
-    /// Whether what the prom checker gave of the project's types was kept
-    /// ([`crate::runtime::Shapes::keep_typing`]), for lower.prom to lower
-    /// its flows with every value `dyn`: the types are worked out first, as
-    /// the Rust lowering takes them, so that a typed program taken from the
-    /// cache has them too. Not for a project whose types are carried (prom's
-    /// own programs, an executable's).
+    /// Whether the prom checker gives the project's types, for lower.prom
+    /// to lower its flows with every value `dyn` with: not for a project
+    /// whose types are carried (prom's own programs, an executable's), for
+    /// which no check ran in the process, and checking prom's own programs
+    /// again would run the very flows being lowered.
     #[cfg(not(target_arch = "wasm32"))]
     fn checked_by_prom(&self) -> bool {
-        if self.p.shapes.dyn_tirs.get().is_some() {
-            return true;
-        }
-        let _ = self.checked_types();
-        self.p.shapes.lowered_with().is_some()
+        !self.p.shapes.carries_types()
     }
 
     /// The flows `roots` and every flow they run, lowered with every value
@@ -2937,6 +2932,11 @@ impl<'p> Runtime<'p, '_> {
         // one runs with every value `dyn` (it reads the project's files and
         // works its types out again, so once), then read here for each.
         let all = self.p.shapes.dyn_tirs.get_or_init(|| {
+            // The types first, as the Rust lowering takes them: when the
+            // project's typed program came from its cache, they are worked
+            // out now, and what the prom checker gave of them is kept for
+            // lower.prom (`Shapes::keep_typing`).
+            let _ = self.checked_types();
             let flows = crate::prom_types::dynamic_tirs(self.p, &[])?;
             Ok(flows.into_iter().map(|(m, d, t)| ((m, d), t)).collect())
         });
