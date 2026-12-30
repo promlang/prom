@@ -971,21 +971,14 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
 /// (spec/typed.md §6.93), in the order [`crate::runtime::Runtime`] takes
 /// them: each flow's module, its place and its TIR, or why lower.prom did
 /// not lower it. With what the prom checker gave of `p`'s types when they
-/// were read ([`crate::runtime::Shapes::keep_typing`]), or, when they were
-/// not (the project's typed program was taken from its cache), what it
-/// gives when it checks `p` again; the files are read by the prom parser
-/// again.
+/// were read ([`crate::runtime::Shapes::keep_typing`]); the files are read
+/// by the prom parser again.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn dynamic_tirs(p: &Project, roots: &[(usize, usize)]) -> Result<DynamicTirs, String> {
-    let typing = match p.shapes.lowered_with() {
-        Some(typing) => typing,
-        None => {
-            let typing = crate::selfhost::typing_of(p)
-                .ok_or("the prom checker gave no types to lower the flows with")?;
-            p.shapes.keep_typing(typing.clone());
-            typing
-        }
-    };
+    let typing = p
+        .shapes
+        .lowered_with()
+        .ok_or("no types of the prom checker to lower the flows with")?;
     let sources: Vec<Value> = p
         .modules
         .iter()
