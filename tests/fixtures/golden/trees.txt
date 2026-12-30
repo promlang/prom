@@ -167,7 +167,7 @@ selfhost/dump.prom	580dc5d69350fb38938a9cc9c29526f8
 selfhost/estimate.prom	013961aef6a0c99cb9e83116d1bbb73d
 selfhost/fmt.prom	639616a62a43a4c2861a22c265bc971a
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
-selfhost/lower.prom	2480d5580b4115d5fbc45961b5c32c8f
+selfhost/lower.prom	020d214c038ca3b4429f4d6b4cc63ab1
 selfhost/lsp.prom	d361713a0842c75543454cb7217e326e
 selfhost/offline.prom	3ce2f09df7561e016878ac80a81b03c0
 selfhost/output.prom	4655819251ce2db9bd394fe2d36daf67

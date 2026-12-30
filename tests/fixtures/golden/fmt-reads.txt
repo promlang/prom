@@ -72,8 +72,8 @@ selfhost/fmt.prom (lenient: false)	919c03ac5760b3246ae6538b761ba629
 selfhost/fmt.prom (lenient: true)	919c03ac5760b3246ae6538b761ba629
 selfhost/lexer.prom (lenient: false)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/lexer.prom (lenient: true)	8a0b3d380efd46950f44f08c7c630ac6
-selfhost/lower.prom (lenient: false)	09417ff56f5012d333af473267e41f3b
-selfhost/lower.prom (lenient: true)	09417ff56f5012d333af473267e41f3b
+selfhost/lower.prom (lenient: false)	b30af5283698b60df2828fab9f505d0b
+selfhost/lower.prom (lenient: true)	b30af5283698b60df2828fab9f505d0b
 selfhost/lsp.prom (lenient: false)	c4aae119d8350e4ea48f3c73b82ad991
 selfhost/lsp.prom (lenient: true)	c4aae119d8350e4ea48f3c73b82ad991
 selfhost/offline.prom (lenient: false)	f8efe09cb75296a370b2422007e55525
