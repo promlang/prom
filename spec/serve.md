@@ -120,8 +120,10 @@ of `prom run`.
 
 ## Concurrency and limits
 
-- Requests are handled by a fixed pool of worker threads, `--workers`
-  (default: the number of CPUs, at most 32; at most 256). A request holds a
+- Requests are handled by a fixed pool of workers, `--workers` (default:
+  the number of CPUs, at most 32; at most 256): tasks of
+  `selfhost/serve.prom`, the server written in prom on the sockets of
+  [system.md](system.md) §13. A request holds a
   worker until it is answered, so at most that many flows run at once; more
   requests wait for a free worker. Questions inside `together` still run at
   the same time, as in `prom run`.
