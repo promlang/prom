@@ -60,9 +60,7 @@ impl Listener {
     pub fn bind(address: &str) -> std::io::Result<Listener> {
         let socket = TcpListener::bind(address)?;
         let local = socket.local_addr()?;
-        if cfg!(unix) {
-            socket.set_nonblocking(true)?;
-        }
+        socket.set_nonblocking(true)?;
         Ok(Listener(Arc::new(Core {
             socket,
             address: local,
@@ -92,31 +90,17 @@ impl Listener {
     /// `close l`: no more connections; every thread waiting to accept from
     /// it wakes and finds it closed. Closing it again does nothing.
     pub fn close(&self) {
-        if self.0.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let again = self.0.closed.swap(true, Ordering::AcqRel);
+        // Elsewhere a waiting accept looks at the flag every few
+        // milliseconds (`ready`).
         #[cfg(unix)]
-        {
+        if !again {
             use std::os::fd::AsRawFd;
             // SAFETY: one byte from a valid buffer, to a pipe this owns.
             unsafe { libc::write(self.0.wake[1].as_raw_fd(), [1u8].as_ptr().cast(), 1) };
         }
         #[cfg(not(unix))]
-        self.poke();
-    }
-
-    /// A connection from the inside wakes the thread waiting in `accept`:
-    /// it does not take it, since it finds the listener closed.
-    #[cfg(not(unix))]
-    fn poke(&self) {
-        let mut at = self.0.address;
-        if at.ip().is_unspecified() {
-            at.set_ip(match at {
-                SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
-                SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
-            });
-        }
-        let _ = TcpStream::connect_timeout(&at, Duration::from_millis(200));
+        let _ = again;
     }
 
     /// The next connection, waiting for one (at most `limit`).
@@ -201,13 +185,13 @@ impl Listener {
         Ok(())
     }
 
-    /// Without `poll` the socket blocks: `accept` waits in the system.
+    /// Without `poll` (Windows): a short sleep, after which the accept
+    /// asks again and looks at whether the listener was closed.
     #[cfg(not(unix))]
-    fn ready(&self, _wait: Option<Duration>) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "a time limit on accept needs poll",
-        ))
+    fn ready(&self, wait: Option<Duration>) -> std::io::Result<()> {
+        let step = Duration::from_millis(2);
+        std::thread::sleep(wait.map_or(step, |w| w.min(step)));
+        Ok(())
     }
 }
 

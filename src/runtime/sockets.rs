@@ -187,12 +187,6 @@ pub(crate) fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, P
             if BARE_WASM {
                 return Ok(Err(unavailable(None)));
             }
-            if limit.is_some() && !cfg!(unix) {
-                return Ok(Err(Problem::bare(
-                    "not available",
-                    "this system cannot wait for a connection with a time limit",
-                )));
-            }
             accept(op, l, limit)
         }
         Op::Connect | Op::ConnectWaiting => {

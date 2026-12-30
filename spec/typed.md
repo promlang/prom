@@ -16492,10 +16492,8 @@ takes the turn, then asks for a connection and, when none is there,
 waits with `poll` on the socket and the pipe's reading end (when the
 last accept had to wait, it waits first); `close` sets the flag and
 writes a byte to the pipe, which wakes every wait at once. Elsewhere
-(Windows) the socket blocks, `close` connects to the listener itself to
-wake the accept, and `accept from l, waiting at most n` fails with kind
-`not available` (`this system cannot wait for a connection with a time
-limit`). A connection is a stream (`value/stream.rs`) of a new state,
+(Windows) a waiting accept sleeps 2 ms at a time, and asks again and
+looks at the flag after each. A connection is a stream (`value/stream.rs`) of a new state,
 `Socket`: a 64 KiB `BufReader` of the socket, written past the buffer
 through the same socket, with the limits last set, so that a read or a
 write with the same limit as before makes no system call to set it. Their `to_json` is a text (`<listener on 127.0.0.1:8080>`;
