@@ -16297,20 +16297,30 @@ the command with exit code 101, says it is a bug in prom, and names
 whatever `PROM_LOWER` says. The playground, which leaves `lower.prom`
 out (§6.69), also keeps lowering in Rust. So does each flow that names a
 task, a channel or a cell, which `lower.prom` leaves to the Rust lowering
-flow by flow (§6.92), with the default as with `PROM_LOWER=prom`. All three
-remain until step 9 moves them to prom too.
+flow by flow (§6.92). `lower.prom` reads the types of such a flow's
+variables as `dyn`, and Rust lowers `for each` over a `dyn` as over a
+list, not as receiving from a channel. So a project with a flow left to
+Rust takes lowering's types from Rust, with the TIR `lower.prom` made of
+every other flow, as `compare` does. `compare` checks that the two
+agree. (`PROM_LOWER=prom` deadlocked on tests/fixtures/offline/tasks
+before this; `tasks_on_every_engine` now runs it lowering in prom, compared
+and in Rust.) All three remain until step 9 moves them to prom too.
 
 When prom is built, the selfhost sources are checked with lowering in
 prom as well, so the checker's `typing` carries the TIR in `lowered`. The
 seed and the trees linked into prom keep `typing` without it, as before:
 the seed is the same bytes whatever `PROM_LOWER` says, and the binary does
-not grow (14,976,960 → 14,976,592 bytes against b7d6b17).
+not grow (15,230,944 → 15,230,736 bytes against 6a44a09).
 
-Measured as above, at load 19 to 37 (25 runs a cell): `run lexer.prom` on
-the selfhost copy, the default 281.1 ms on b7d6b17 (CPU 563) and 270.6 ms
-now (CPU 636), with `PROM_LOWER=rust` 278.9 and 277.0; `examples/shop`
-`test --offline`, the default 10.0 ms before and 10.2 ms now, within the
-spread of every mode (9.5 to 11.7 ms between the quartiles).
+Measured as above against 6a44a09, at load 19 to 43 (25 runs a cell):
+`run lexer.prom` on the selfhost copy, the default 267.4 ms before (CPU
+555) and 262.0 ms now (CPU 641), with `PROM_LOWER=rust` 269.7 on both;
+`examples/shop` `test --offline`, the default 8.8 ms before and 9.0 ms
+now, within the spread of every mode (8.5 to 9.6 ms between the
+quartiles). The sweep of §6.82 (1,358 targets, 3,860 commands, 757 of
+them lowering a project) lowers 29,351 flows in `lower.prom` and leaves
+30 to Rust, those of tests/fixtures/offline/tasks; no difference with
+`compare` and no failure with `prom`, on both engines.
 
 ### 6.92. Tasks, channels and shared cells, as built (M12 S8, PROM-182)
 

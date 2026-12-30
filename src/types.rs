@@ -537,6 +537,14 @@ impl Types {
         self.prom_tirs = std::mem::take(&mut other.prom_tirs);
     }
 
+    /// Whether `selfhost/lower.prom` left a flow to the Rust lowering
+    /// (one with a task, a channel or a shared cell, whose types it reads
+    /// as `dyn`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prom_left_any(&self) -> bool {
+        self.prom_tirs.values().any(|t| t.is_err())
+    }
+
     /// The TIR `selfhost/lower.prom` made of `f`, or why it made none;
     /// `None` when it was not asked to lower `f`.
     #[cfg(not(target_arch = "wasm32"))]

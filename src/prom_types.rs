@@ -788,7 +788,14 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
             started.elapsed().as_micros()
         );
     }
-    if mode == LowerMode::Prom {
+    // A flow lower.prom left to the Rust lowering is lowered with the
+    // types of its variables as Rust works them out: lower.prom reads a
+    // task's, a channel's and a cell's as `dyn`, with which Rust would
+    // lower `for each` over a channel as over a list. So the project's
+    // types are then Rust's, with the TIR lower.prom made of every other
+    // flow, as with `compare`, which checks that both agree (spec/typed.md
+    // §6.91, step 8).
+    if mode == LowerMode::Prom && !from_prom.prom_left_any() {
         return Ok(from_prom);
     }
     let started = std::time::Instant::now();
@@ -799,7 +806,9 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
             started.elapsed().as_micros()
         );
     }
-    if let Err(d) = same_types(p, &from_rust, &from_prom) {
+    if mode == LowerMode::Compare
+        && let Err(d) = same_types(p, &from_rust, &from_prom)
+    {
         stop(format!(
             "the types lowering takes differ between Rust (want) and lower.prom (got):\n{d}"
         ));

@@ -1466,7 +1466,8 @@ flow leave code as integer:
             .stderr(std::process::Stdio::piped());
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
-            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            "lowering compared" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            "lowering in Rust" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "rust"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         let mut child = cmd.spawn().unwrap();
@@ -1477,7 +1478,13 @@ flow leave code as integer:
         }
         ran(child.wait_with_output().unwrap())
     };
-    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    // `vm` lowers in prom, the default (spec/typed.md §6.91, step 8).
+    let mut engines = vec![
+        "vm",
+        "every value dyn",
+        "lowering compared",
+        "lowering in Rust",
+    ];
     if Engine::native_available() {
         engines.push("native");
     }
@@ -1704,7 +1711,8 @@ fn processes_on_every_engine() {
 
 /// Tasks, channels and shared cells (spec/system.md §12): the tests of
 /// tests/fixtures/offline/tasks pass and print the same on every engine,
-/// every value `dyn` and with lowering's types worked out in prom; a
+/// every value `dyn`, with lowering in prom (the default), compared with
+/// Rust's and in Rust; a
 /// program whose tasks all wait stops with the deadlock error, which names
 /// each wait, on every engine and in an executable, which also runs the
 /// pool as `prom run` does.
