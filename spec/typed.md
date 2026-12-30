@@ -16288,6 +16288,30 @@ mode takes 9.7 to 10.5 ms on both builds.
 `prom` is 14,932,960 → 14,976,960 bytes (+0.3%) and the seed 4,667,143 →
 4,669,949 bytes, against 24f8f6a.
 
+**Step 8: `prom` the default.** With `PROM_LOWER` unset (or empty),
+lowering's types and TIR are now `selfhost/lower.prom`'s: `prom` is the
+default, and `rust` is kept as a way back (`PROM_LOWER=rust` lowers in
+Rust as before). `compare` is unchanged. A failure of `lower.prom` stops
+the command with exit code 101, says it is a bug in prom, and names
+`PROM_LOWER=rust`. Lowering every value as `dyn` (§6.74) stays in Rust
+whatever `PROM_LOWER` says. The playground, which leaves `lower.prom`
+out (§6.69), also keeps lowering in Rust. So does each flow that names a
+task, a channel or a cell, which `lower.prom` leaves to the Rust lowering
+flow by flow (§6.92), with the default as with `PROM_LOWER=prom`. All three
+remain until step 9 moves them to prom too.
+
+When prom is built, the selfhost sources are checked with lowering in
+prom as well, so the checker's `typing` carries the TIR in `lowered`. The
+seed and the trees linked into prom keep `typing` without it, as before:
+the seed is the same bytes whatever `PROM_LOWER` says, and the binary does
+not grow (14,976,960 → 14,976,592 bytes against b7d6b17).
+
+Measured as above, at load 19 to 37 (25 runs a cell): `run lexer.prom` on
+the selfhost copy, the default 281.1 ms on b7d6b17 (CPU 563) and 270.6 ms
+now (CPU 636), with `PROM_LOWER=rust` 278.9 and 277.0; `examples/shop`
+`test --offline`, the default 10.0 ms before and 10.2 ms now, within the
+spread of every mode (9.5 to 11.7 ms between the quartiles).
+
 ### 6.92. Tasks, channels and shared cells, as built (M12 S8, PROM-182)
 
 The eighth step of the system layer (spec/system.md §17): tasks, channels,

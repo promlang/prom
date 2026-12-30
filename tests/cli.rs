@@ -608,11 +608,11 @@ fn lowering_takes_the_prom_checkers_types() {
 }
 
 /// Lowering's types, and the TIR of the flows it lowers, worked out by
-/// `selfhost/lower.prom` (`PROM_LOWER`, spec/typed.md §6.82 and §6.87):
-/// with `prom` and `compare`, on both engines, `run`, `test` and `build` of
-/// the examples print what they print by default, `compare` finds no
-/// difference, and lower.prom did run and lower flows; a value that is not
-/// a mode is refused.
+/// `selfhost/lower.prom` (`PROM_LOWER`, spec/typed.md §6.82, §6.87 and
+/// §6.91): unset (`prom`, the default), `prom` and `compare`, on both
+/// engines, `test` and `build` of the examples print what they print when
+/// lowered in Rust (`rust`), `compare` finds no difference, and lower.prom
+/// did run and lower flows; a value that is not a mode is refused.
 #[test]
 fn lowering_s_types_worked_out_in_prom_are_rusts() {
     // `prom build` links against the runtime library: give it one, the way
@@ -640,9 +640,14 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 let (want, want_out, want_err) = prom_env(
                     &dir,
                     case,
-                    &[("PROM_ENGINE", engine), ("PROM_RT_LIB", rt_lib.as_str())],
+                    &[
+                        ("PROM_ENGINE", engine),
+                        ("PROM_LOWER", "rust"),
+                        ("PROM_RT_LIB", rt_lib.as_str()),
+                    ],
                 );
-                for mode in ["prom", "compare"] {
+                // "" is `PROM_LOWER` empty: the default, `prom`.
+                for mode in ["", "prom", "compare"] {
                     let _ = std::fs::remove_dir_all(store_of(&dir));
                     let env = [
                         ("PROM_ENGINE", engine),
@@ -703,7 +708,11 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 std::fs::copy(from.join(f), dir.join(f)).unwrap();
             }
             let args = ["test", "--offline", "--no-cache"];
-            let (want, want_out, _) = prom_env(&dir, &args, &[("PROM_ENGINE", engine)]);
+            let (want, want_out, _) = prom_env(
+                &dir,
+                &args,
+                &[("PROM_ENGINE", engine), ("PROM_LOWER", "rust")],
+            );
             let env = [
                 ("PROM_ENGINE", engine),
                 ("PROM_LOWER", "compare"),

@@ -715,10 +715,12 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
     )]
 }
 
-/// Where lowering takes its types from (`PROM_LOWER`, spec/typed.md
-/// §6.82): worked out in Rust from what the checker gives (`rust`, the
-/// default), by `selfhost/lower.prom` (`prom`), or both, stopping on the
-/// first difference (`compare`).
+/// Where lowering takes its types and TIR from (`PROM_LOWER`, spec/typed.md
+/// §6.82, §6.91): `selfhost/lower.prom` (`prom`, the default), the
+/// lowering in Rust from what the checker gives (`rust`, kept as a way
+/// back), or both, stopping on the first difference (`compare`). A flow
+/// lowered with every value `dyn` (§6.74) is lowered in Rust whatever it
+/// says.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LowerMode {
@@ -727,20 +729,21 @@ pub(crate) enum LowerMode {
     Compare,
 }
 
-/// `PROM_LOWER`, read once; any other value than `rust`, `prom` and
-/// `compare` (or none) stops the process with exit code 2.
+/// `PROM_LOWER`, read once; `prom` when it is not set (or empty); any
+/// other value than `prom`, `rust` and `compare` stops the process with
+/// exit code 2.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lower_mode() -> LowerMode {
     static MODE: std::sync::OnceLock<LowerMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var_os("PROM_LOWER") {
-        None => LowerMode::Rust,
+        None => LowerMode::Prom,
         Some(v) => match v.to_str() {
-            Some("rust") | Some("") => LowerMode::Rust,
-            Some("prom") => LowerMode::Prom,
+            Some("prom") | Some("") => LowerMode::Prom,
+            Some("rust") => LowerMode::Rust,
             Some("compare") => LowerMode::Compare,
             _ => {
                 eprintln!(
-                    "prom: PROM_LOWER is `{}`: it is `rust` (the default), `prom` or `compare`",
+                    "prom: PROM_LOWER is `{}`: it is `prom` (the default), `rust` or `compare`",
                     v.to_string_lossy()
                 );
                 std::process::exit(2)
@@ -750,18 +753,18 @@ pub(crate) fn lower_mode() -> LowerMode {
 }
 
 /// Stops the process with exit code 101, saying `e`: with `PROM_LOWER`
-/// set to `prom` or `compare`, a failure of `selfhost/lower.prom` or a
-/// difference, which come from prom's own code, never from the user's.
+/// `prom` (the default) or `compare`, a failure of `selfhost/lower.prom`
+/// or a difference, which come from prom's own code, never from the
+/// user's. With `prom`, it says how to lower in Rust instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lower_failed(e: &str) -> ! {
-    eprintln!(
-        "prom: PROM_LOWER={}: {e}",
-        if lower_mode() == LowerMode::Prom {
-            "prom"
-        } else {
-            "compare"
+    match lower_mode() {
+        LowerMode::Prom => {
+            eprintln!("prom: PROM_LOWER=prom: {e}");
+            eprintln!("prom: this is a bug in prom; PROM_LOWER=rust lowers in Rust instead");
         }
-    );
+        _ => eprintln!("prom: PROM_LOWER=compare: {e}"),
+    }
     std::process::exit(101)
 }
 

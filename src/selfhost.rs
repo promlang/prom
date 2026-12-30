@@ -3048,6 +3048,26 @@ pub mod linking {
         typing: Value,
     }
 
+    /// `typing` as the checker gives it: without the TIR that
+    /// `lower.check_sources` adds in `lowered` when lowering is done in
+    /// prom (spec/typed.md §6.91), which the seed and the trees linked into
+    /// prom do not keep, whatever `PROM_LOWER` says while prom is built.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn checked_typing(typing: &Value) -> std::borrow::Cow<'_, Value> {
+        match typing {
+            Value::Record(r) if r.get("lowered").is_some() => {
+                std::borrow::Cow::Owned(Value::Record(crate::value::Record::from_sorted(
+                    r.as_slice()
+                        .iter()
+                        .filter(|(k, _)| k.as_str() != "lowered")
+                        .cloned()
+                        .collect(),
+                )))
+            }
+            v => std::borrow::Cow::Borrowed(v),
+        }
+    }
+
     /// The seed of `p`, the selfhost project read by the front end written
     /// in prom ([`read_sources`]), and `typing`, what its checker gave of
     /// the types (spec/typed.md §6.57): the magic text and the format, the
@@ -3077,7 +3097,8 @@ pub mod linking {
             w.len(tree.len());
             w.buf.extend_from_slice(&tree);
         }
-        let typing = cache::value_codec::encode(typing).ok_or("the types cannot be encoded")?;
+        let typing = cache::value_codec::encode(&checked_typing(typing))
+            .ok_or("the types cannot be encoded")?;
         w.len(typing.len());
         w.buf.extend_from_slice(&typing);
         let sum = cache::bytes::sum(&w.buf);
@@ -3561,7 +3582,7 @@ pub mod linking {
         }
         // Then what the prom checker gave of their types (`checked.typing`,
         // spec/typed.md §6.56): what [`whole`] is lowered with.
-        let typing = cache::value_codec::encode(typing).unwrap_or_default();
+        let typing = cache::value_codec::encode(&checked_typing(typing)).unwrap_or_default();
         w.len(typing.len());
         w.buf.extend_from_slice(&typing);
         w.buf
