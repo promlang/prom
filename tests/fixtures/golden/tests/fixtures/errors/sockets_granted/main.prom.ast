@@ -1,0 +1,304 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 15,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 35,
+      "name": "granted",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 21,
+        "end_line": 4,
+        "end_col": 25,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 40,
+          "name": "l",
+          "value": {
+            "kind": "call",
+            "line": 5,
+            "col": 14,
+            "end_line": 5,
+            "end_col": 40,
+            "function": {
+              "kind": "name",
+              "line": 5,
+              "col": 14,
+              "end_line": 5,
+              "end_col": 20,
+              "name": "listen on"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 5,
+                "col": 24,
+                "end_line": 5,
+                "end_col": 40,
+                "value": "127.0.0.1:8080"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 46,
+          "name": "c",
+          "value": {
+            "kind": "call",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 46,
+            "function": {
+              "kind": "name",
+              "line": 6,
+              "col": 14,
+              "end_line": 6,
+              "end_col": 21,
+              "name": "connect to"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 6,
+                "col": 25,
+                "end_line": 6,
+                "end_col": 46,
+                "value": "api.example.com:443"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 12,
+          "value": {
+            "kind": "call",
+            "line": 7,
+            "col": 5,
+            "end_line": 7,
+            "end_col": 12,
+            "function": {
+              "kind": "name",
+              "line": 7,
+              "col": 5,
+              "end_line": 7,
+              "end_col": 10,
+              "name": "close"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 7,
+                "col": 11,
+                "end_line": 7,
+                "end_col": 12,
+                "name": "c"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 35,
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 17,
+            "end_line": 8,
+            "end_col": 35,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 17,
+              "end_line": 8,
+              "end_col": 22,
+              "name": "local address of"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 8,
+                "col": 34,
+                "end_line": 8,
+                "end_col": 35,
+                "name": "l"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 10,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 12,
+      "name": "not_granted",
+      "inputs": [],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 38,
+          "name": "l",
+          "value": {
+            "kind": "call",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 38,
+            "function": {
+              "kind": "name",
+              "line": 11,
+              "col": 14,
+              "end_line": 11,
+              "end_col": 20,
+              "name": "listen on"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 11,
+                "col": 24,
+                "end_line": 11,
+                "end_col": 38,
+                "value": "0.0.0.0:8080"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 45,
+          "name": "c",
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 14,
+            "end_line": 12,
+            "end_col": 45,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 14,
+              "end_line": 12,
+              "end_col": 21,
+              "name": "connect to"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 12,
+                "col": 25,
+                "end_line": 12,
+                "end_col": 45,
+                "value": "api.example.com:80"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 12,
+          "value": {
+            "kind": "call",
+            "line": 13,
+            "col": 5,
+            "end_line": 13,
+            "end_col": 12,
+            "function": {
+              "kind": "name",
+              "line": 13,
+              "col": 5,
+              "end_line": 13,
+              "end_col": 10,
+              "name": "close"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 13,
+                "col": 11,
+                "end_line": 13,
+                "end_col": 12,
+                "name": "c"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 12,
+          "value": {
+            "kind": "call",
+            "line": 14,
+            "col": 5,
+            "end_line": 14,
+            "end_col": 12,
+            "function": {
+              "kind": "name",
+              "line": 14,
+              "col": 5,
+              "end_line": 14,
+              "end_col": 10,
+              "name": "close"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 14,
+                "col": 11,
+                "end_line": 14,
+                "end_col": 12,
+                "name": "l"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
