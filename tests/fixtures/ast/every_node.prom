@@ -90,3 +90,12 @@ test "gives a record":
 
 flow config path as text, gives outcome of text:
     finish with try read text of file path
+
+flow drain jobs as channel of text, gives task of integer:
+    finish with start run counted with jobs: jobs
+
+flow counted jobs as channel of text, gives integer:
+    set n to 0
+    for each j in jobs:
+        set n to n + 1
+    finish with n

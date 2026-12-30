@@ -11,10 +11,12 @@ mod bytes;
 pub(crate) mod count;
 mod process;
 mod stream;
+pub(crate) mod task;
 mod text;
 pub use bytes::{Bytes, hex_of};
 pub use process::{Core as ProcessCore, Process, Run as ProcessRun};
 pub use stream::{Sink, Source, Standard, State as StreamState, Stream};
+pub use task::{Cell, Channel, Received, Task};
 pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
@@ -58,6 +60,13 @@ pub enum Value {
     /// A program started by `start command` (spec/system.md §10.2): a
     /// handle, as a stream is.
     Process(Process),
+    /// `channel of X` (spec/system.md §12.2): a shared handle.
+    Channel(Channel),
+    /// `task of X` (§12.3): an owned handle; the tasks a flow started on
+    /// lines of their own, too.
+    Task(Task),
+    /// `shared cell of X` (§12.5): a shared handle.
+    Cell(Cell),
 }
 
 // A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
@@ -1406,6 +1415,25 @@ impl Value {
         }
     }
 
+    /// Marks the texts and bytes this value holds shared between threads
+    /// (their counts atomic from now on, spec/typed.md §4.5): before it is
+    /// sent on a channel, given to a task or put in a shared cell (spec/
+    /// system.md §12.4). Its lists, records and tables are counted
+    /// atomically already.
+    pub fn share(&self) {
+        match self {
+            Value::Text(t) | Value::Choice(t) => t.share(),
+            Value::Bytes(b) => b.share(),
+            Value::List(items) => items.iter().for_each(Value::share),
+            Value::Record(r) => r.iter().for_each(|(_, v)| v.share()),
+            Value::Table(t) => t.iter().for_each(|(k, v)| {
+                k.share();
+                v.share()
+            }),
+            _ => {}
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Value::Text(_) => "text",
@@ -1420,6 +1448,9 @@ impl Value {
             Value::Bytes(_) => "bytes",
             Value::Stream(_) => "stream",
             Value::Process(_) => "process",
+            Value::Channel(_) => "channel",
+            Value::Task(_) => "task",
+            Value::Cell(_) => "shared cell",
         }
     }
 
@@ -1446,6 +1477,9 @@ impl Value {
             Value::Bytes(b) => Json::Array(b.as_slice().iter().map(|&x| json!(x)).collect()),
             Value::Stream(s) => Json::String(format!("<stream of {}>", s.path())),
             Value::Process(p) => Json::String(format!("<process of {}>", p.program())),
+            Value::Channel(_) => Json::String("<channel>".into()),
+            Value::Task(t) => Json::String(format!("<task of {}>", t.flow())),
+            Value::Cell(_) => Json::String("<shared cell>".into()),
         }
     }
 
@@ -1545,6 +1579,9 @@ impl PartialEq for Value {
             (Bytes(a), Bytes(b)) => a == b,
             (Stream(a), Stream(b)) => crate::value::Stream::same(a, b),
             (Process(a), Process(b)) => crate::value::Process::same(a, b),
+            (Channel(a), Channel(b)) => crate::value::Channel::same(a, b),
+            (Task(a), Task(b)) => crate::value::Task::same(a, b),
+            (Cell(a), Cell(b)) => crate::value::Cell::same(a, b),
             _ => false,
         }
     }
@@ -2059,6 +2096,16 @@ impl Schema {
             // Bytes (spec/system.md §5): an input `data as bytes` is given
             // them as they are; they never reach the AI.
             (Schema::Any, Value::Bytes(_)) => true,
+            // Handles (spec/system.md §11, §12), which no JSON holds: as
+            // they are, where the type is one only the checker knows.
+            (
+                Schema::Any,
+                Value::Stream(_)
+                | Value::Process(_)
+                | Value::Channel(_)
+                | Value::Task(_)
+                | Value::Cell(_),
+            ) => true,
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
             (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
             (Schema::Any, Value::Table(t)) => t.values_unordered().all(|i| self.fits(i)),

@@ -175,6 +175,9 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `exit with code 2` | ends a program at once with that exit code |
 | `set r to run command { program: "git", arguments: ["status"] }` | runs a program to its end (no shell): `exit_code of r`, `output of r`, `errors of r`; `, waiting at most 500` ends it after 500 ms (core.md §5.20) |
 | `set p to start command c`, `wait for p`, `end process p` | a program that keeps running: `write v to input of p`, `read all of output of p`; one owner at a time |
+| `set t to start run f with x: 1`, `wait for t` | runs a flow as a task beside this one, and waits for what it gives; on a line of its own, the flow waits for it as it finishes (core.md §5.21) |
+| `set c to channel of text` (`, holding 10`), `send v to c`, `receive from c`, `for each v in c:`, `close c` | values from one task to another; `receive` gives `missing` once it is closed and empty |
+| `set n to shared 0`, `change n as x:`, `snapshot of n` | one value tasks change one at a time; nothing in `change` may wait (E0415) |
 | `hold lock on file p:` (`, if free`) | the block runs holding a lock other processes wait for (or skip it); let go when the block ends |
 | `set r to try write v to file p` | an `outcome`: `done`, or `failed` with its `problem` |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |

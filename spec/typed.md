@@ -16288,6 +16288,99 @@ mode takes 9.7 to 10.5 ms on both builds.
 `prom` is 14,932,960 → 14,976,960 bytes (+0.3%) and the seed 4,667,143 →
 4,669,949 bytes, against 24f8f6a.
 
+### 6.92. Tasks, channels and shared cells, as built (M12 S8, PROM-182)
+
+The eighth step of the system layer (spec/system.md §17): tasks, channels,
+shared cells and `wait` (§12 there), with deadlock detection, on both
+engines and in executables. The language side is in core.md §5.21; where
+the design left a choice, system.md's *As built (S8)* says what was
+chosen. (§6.91 is PROM-179's.)
+
+**Names.** As in S4 to S7, each phrase is a call of the built-in its words
+name: `channel of` and `channel of, holding` (whose first value is a
+table holding the item's type, `parser.channel_phrase`), `send`,
+`receive from`, `receive from, waiting at most`, `shared`, `snapshot
+of`, `start run` (of a `run` node: `parser.start_phrase`), `change`
+(`change c as x:` is a `for each` over a call of `change`, so that `x`
+is a name of the block, `parser.change_statement`), and S7's `wait for`
+and `close`. The one new node is a type: `handle_type` (`channel of X`,
+`task of X`, `shared cell of X`), which `ast_read.rs` reads as a named
+type of the handle's words and the Rust types as `dyn`.
+
+**The checker** (`calls.prom`, `statements.prom`). `type_of_task_call`
+types each phrase (`task of X` from what the flow gives, the item of a
+channel or cell), marks the flow (`runs tasks`, for the summary and
+E0420 when `tasks` is not granted; E0421 in the playground), gives away
+what is sent and the handles given to `start run` (written out, or
+passed by name: `run_inputs`), and notes each wait with a marker the
+summary does not show (`\u{1}` and what it does). `check_change` (in
+`for_each`) checks the block itself; for the flows it runs, each block
+leaves a marker (`\u{2}`, its place and the keys of the flows it runs)
+that the fixpoint of `walk.system` does not carry, and
+`checker.changes_wait` reports E0415 at `change` when one of those
+flows, at any depth, waits. A task is an owned handle (E0410 to E0412);
+channels and cells are shared.
+
+**Values** (`value/task.rs`). `Value::Channel`, `Value::Task` and
+`Value::Cell`, each an `Arc`: a channel is a queue under a mutex with two
+condition variables (and a limit, or none); a task is the thread's result
+slot (`TaskCore`), or the group of tasks a flow started on lines of their
+own; a cell is a value under a mutex, with the thread of the `change`
+block that holds it. What crosses to another thread is marked shared
+first (`Value::share`, typed.md §4.5), so that its counts are atomic.
+Their `to_json` is a text (`<channel>`, `<task of f>`, `<shared cell>`);
+in a trace they are kept as that text, and in the cache's values not at
+all (as streams).
+
+**Running** (`runtime/tasks.rs`). `start_task` makes the task's
+`TaskCore`, takes a thread from the pool (`pool::spawn`: up to 64 idle
+threads kept, each with `STACK_BYTES` of stack, the size the program
+runs on) and runs the flow there on a `Runtime` of its own, sharing the
+program, the provider and the trace. A flow that starts tasks on lines
+of their own makes their group as it starts (`Op::Tasks`) and waits for
+it at each way out (`Op::WaitTasks`); lowering adds both, in Rust
+(`tir/lower.rs`: `starts_tasks`, `wait_tasks`). `together` runs its
+branches with `pool::run_all`, each in a deadlock watch of its own.
+
+**Deadlocks** (`task::Watch`). Each run (and each branch of `together`)
+has a watch: how many of its threads run, and what each waiting one
+waits for. A thread that waits on a channel or a task says so, and the
+one that makes the count fall to 0 stops the run with the error that
+lists every wait (system.md, *As built (S8)*); every waiting thread is
+woken with the same error, so the run ends. A wait with a time limit,
+on a cell, a lock, a process or standard input is not counted: it can
+end without another task. A thread that wakes another one takes it off
+the watch's list itself (`Waiters::signal_one`), before it can wait in
+turn, so that a thread about to run again is never counted as waiting.
+
+**Lowering.** The operations are system operations 58 to 69 (tir-codec.md
+§7.4), and `start run` a built-in on `dyn` values (`dynop` 10, `start
+run` or `start run in`), so neither format changes version: a lowered
+program is tied to the build of prom anyway. The Rust lowering lowers
+the phrases (`task_call`, `start_run`, `change`, `for_each_received`);
+`selfhost/lower.prom` reads their types as `dyn` and leaves every flow
+that names a task, a channel or a cell to the Rust lowering (`lowered_none
+"tasks (spec/system.md §12)"`), a narrow change while PROM-179 rewrites
+it; `PROM_LOWER=compare` finds no difference on the other flows.
+
+**Tests.** `tests/fixtures/offline/tasks/` (a pool of workers, a
+pipeline with a channel of limit 1, a shared counter changed by ten
+tasks, a memo table, tasks in a list, what fails and how, a task that
+stopped, waited for and on a line of its own, tasks that start tasks)
+runs on every engine (`the_engines_agree`), is carried
+(`tvm/carry_tests.rs`) and compared with `PROM_LOWER=compare`
+(tests/cli.rs). `tasks_on_every_engine` (tests/engines.rs) runs it
+with the `prom` binary on the VM, every value `dyn`, lowering in prom
+and natively, and a program with a pool of four workers and a deadlock,
+with `prom run` and as an executable: the same output and the same
+deadlock error. Error fixtures: `tasks_bad/` (E0415 direct, through a
+flow, a nested `change` and `start run`; E0410; E0250) and
+`tasks_ungranted.prom` (E0420). The playground's
+`tasks_in_the_playground` (E0421). None of these tests sleeps: each
+waits on what it waits for, so their order is fixed; the fixture ran 800
+times (200 on each engine, with and without every value `dyn`) without
+a failure.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

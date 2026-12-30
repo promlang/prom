@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Tasks, channels and shared cells (PROM-182, M12 S8; spec/core.md §5.21,
+  spec/system.md §12, spec/typed.md §6.92). `start run f with ...` runs a
+  flow as a task and gives a `task of X`; `wait for t` gives what it gave
+  (`try` too). A task on a line of its own belongs to the flow that started
+  it, which waits for all of them as it finishes. `channel of X` (`,
+  holding n` for one with a limit), `send v to c`, `receive from c` (`,
+  waiting at most n`), `for each v in c:` and `close c` carry values from
+  task to task. `shared v`, `change c as x:` and `snapshot of c` hold one
+  value tasks change one at a time; nothing in a `change` block, or in the
+  flows it runs, may wait (E0415). When every task waits on a channel or a
+  task, the run stops with an error that names each wait. Tasks need
+  `tasks = true` under `[permissions]` (`--allow tasks`), E0420 without;
+  `prom check` shows `runs tasks`; the playground refuses them (E0421).
+  Tasks run on a pool of threads, and so do the branches of `together`;
+  both engines and executables run them.
 - Running other programs, and handles everywhere (PROM-180, M12 S7;
   spec/core.md §5.20, spec/system.md §10 and §11, spec/typed.md §6.90).
   `run command c` runs a program to its end and gives a `finished command`

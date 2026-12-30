@@ -1062,4 +1062,36 @@ mod tests {
             );
         }
     }
+
+    /// Tasks, channels and shared cells in the playground (spec/system.md
+    /// §12, §16.3): the page runs one thing at a time, so each of them is
+    /// refused before running (E0421).
+    #[test]
+    fn tasks_in_the_playground() {
+        let docs = documents(None);
+        for line in [
+            "set c to channel of text",
+            "set c to channel of text, holding 2\n    send \"a\" to c",
+            "set c to channel of text\n    set r to receive from c",
+            "set c to channel of text\n    close c",
+            "set t to start run g\n    set r to wait for t",
+            "start run g",
+            "set s to shared 0\n    set n to snapshot of s",
+        ] {
+            let source =
+                format!("flow f:\n    {line}\n\nflow g, gives integer:\n    finish with 1\n");
+            let checked = check_json("main.prom", &source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{line}: {checked}");
+            assert!(
+                checked.to_string().contains("runs one thing at a time"),
+                "{line}: {checked}"
+            );
+        }
+    }
 }

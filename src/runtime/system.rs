@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// The operations, in the order of their numbers ([`Op::code`]): what the
 /// parser names each, how many values it takes, and whether `try` may go
 /// before it.
-const OPS: [(Op, &str, usize, bool); 58] = [
+const OPS: [(Op, &str, usize, bool); 70] = [
     (Op::ReadFile, "read_file", 1, true),
     (Op::ReadText, "read text of file", 1, true),
     (Op::ReadBytes, "read bytes of file", 1, true),
@@ -87,6 +87,22 @@ const OPS: [(Op, &str, usize, bool); 58] = [
     (Op::WaitFor, "wait for", 1, true),
     (Op::WaitForWaiting, "wait for, waiting at most", 2, true),
     (Op::EndProcess, "end process", 1, false),
+    // Tasks, channels and shared cells (spec/system.md §12). An operation
+    // that may wait for another task is given where it is written last
+    // (`` `f` (line 3) ``), which lowering adds, for the message of a
+    // deadlock.
+    (Op::ChannelOf, "channel of", 0, false),
+    (Op::ChannelHolding, "channel of, holding", 1, false),
+    (Op::Send, "send", 3, true),
+    (Op::Receive, "receive from", 2, false),
+    (Op::ReceiveWaiting, "receive from, waiting at most", 3, true),
+    (Op::WaitTask, "wait for task", 2, true),
+    (Op::Shared, "shared", 1, false),
+    (Op::Snapshot, "snapshot of", 1, false),
+    (Op::Change, "change", 1, false),
+    (Op::ChangeDone, "change done", 2, false),
+    (Op::Tasks, "tasks of the flow", 0, false),
+    (Op::WaitTasks, "wait for the tasks", 2, false),
 ];
 
 /// An operation of the system layer.
@@ -208,6 +224,30 @@ pub enum Op {
     WaitForWaiting,
     /// `end process p`.
     EndProcess,
+    /// `channel of X` (spec/system.md §12.2).
+    ChannelOf,
+    /// `channel of X, holding n`.
+    ChannelHolding,
+    /// `send v to c`.
+    Send,
+    /// `receive from c`.
+    Receive,
+    /// `receive from c, waiting at most d`.
+    ReceiveWaiting,
+    /// `wait for t`, on a task (§12.3); on a process too, as `wait for`.
+    WaitTask,
+    /// `shared v` (§12.5).
+    Shared,
+    /// `snapshot of c`.
+    Snapshot,
+    /// The start of `change c as x:`: the cell, held.
+    Change,
+    /// The end of a `change` block: the cell holds the value, and is free.
+    ChangeDone,
+    /// The tasks a flow starts on lines of their own, none yet.
+    Tasks,
+    /// Waits for those tasks, as the flow finishes.
+    WaitTasks,
 }
 
 /// What an operation gives, for the types of lowering (`kernel_result`).
@@ -233,6 +273,10 @@ pub enum Gives {
     Finished,
     /// A process: a `dyn` value.
     Process,
+    /// A value of no type known to the operation: a channel, a task, a
+    /// cell, or what one holds (spec/system.md §12); `dyn`, made typed
+    /// where it is kept.
+    Dyn,
     Nothing,
 }
 
@@ -292,6 +336,9 @@ impl Op {
             | StandardError => Gives::Stream,
             RunCommand | RunCommandWaiting | WaitFor | WaitForWaiting => Gives::Finished,
             StartCommand => Gives::Process,
+            ChannelOf | ChannelHolding | Receive | ReceiveWaiting | WaitTask | Shared
+            | Snapshot | Change | Tasks => Gives::Dyn,
+            Send | ChangeDone | WaitTasks => Gives::Nothing,
             Write | WritePrivate | Append | MakeFolder | MakeFolderPrivate | MoveFile
             | MoveFolder | CopyFile | DeleteFile | DeleteFolder | DeleteAll | Touch | Unlock
             | WriteTo | Flush | Close | Exit | EndProcess => Gives::Nothing,
@@ -306,7 +353,12 @@ impl Op {
             Write | WritePrivate | Append => i == 1,
             RandomBytes | WriteTo | ReadLine | ReadUpTo | ReadAll | Flush | Close | IsTerminal
             | Exit | RunCommand | RunCommandWaiting | StartCommand | WaitFor | WaitForWaiting
-            | EndProcess => false,
+            | EndProcess | ChannelHolding | Shared | Snapshot | Change | ChangeDone => false,
+            // The value and the channel, the channel and the time; then
+            // where it is written.
+            Send | ReceiveWaiting => i == 2,
+            Receive | WaitTask | WaitTasks => i == 1,
+            ChannelOf | Tasks => false,
             _ => true,
         }
     }
@@ -317,6 +369,8 @@ impl Op {
             Some(Value::Text(t)) => format!("\"{}\"", t.as_str()),
             Some(Value::Stream(s)) if s.is_standard() || s.is_pipe() => s.path().to_string(),
             Some(Value::Process(p)) => format!("the process of \"{}\"", p.program()),
+            Some(Value::Task(t)) => format!("the task of `{}`", t.flow()),
+            Some(Value::Channel(_)) => "a channel".into(),
             Some(Value::Record(r)) => match r.get("program") {
                 Some(Value::Text(t)) => format!("{{ program: \"{}\", ... }}", t.as_str()),
                 _ => "?".into(),
@@ -375,6 +429,16 @@ impl Op {
             ReadAll => format!("read all of {}", q(0)),
             Flush => format!("flush {}", q(0)),
             Close => format!("close {}", q(0)),
+            ChannelOf => "channel of".into(),
+            ChannelHolding => format!("channel of ..., holding {}", q(0)),
+            Send => "send".into(),
+            Receive => "receive from".into(),
+            ReceiveWaiting => format!("receive from ..., waiting at most {}", q(1)),
+            WaitTask | WaitTasks => "wait for".into(),
+            Shared => "shared".into(),
+            Snapshot => "snapshot of".into(),
+            Change | ChangeDone => "change".into(),
+            Tasks => self.name().into(),
         }
     }
 }
@@ -2105,6 +2169,9 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
             let s = stream_arg(op, args.get(1).unwrap_or(&Value::Missing))?;
             on_stream(op, s, args.first())?
         }
+        Op::Close if matches!(args.first(), Some(Value::Channel(_))) => {
+            crate::runtime::tasks::run(op, args)?
+        }
         Op::ReadLine | Op::ReadAll | Op::Flush | Op::Close => {
             let s = stream_arg(op, args.first().unwrap_or(&Value::Missing))?;
             on_stream(op, s, None)?
@@ -2152,6 +2219,18 @@ fn run(p: &Project, op: Op, args: &[Value]) -> Result<Result<Value, Problem>, Ha
             crate::runtime::process::wait_for(op.name(), &args[0], limit)?
         }
         Op::EndProcess => crate::runtime::process::end_process(op.name(), &args[0])?,
+        Op::ChannelOf
+        | Op::ChannelHolding
+        | Op::Send
+        | Op::Receive
+        | Op::ReceiveWaiting
+        | Op::WaitTask
+        | Op::Shared
+        | Op::Snapshot
+        | Op::Change
+        | Op::ChangeDone
+        | Op::Tasks
+        | Op::WaitTasks => crate::runtime::tasks::run(op, args)?,
     })
 }
 
@@ -2176,12 +2255,18 @@ pub fn call(p: &Project, op: Op, tried: bool, args: &[Value]) -> Result<Value, H
     for (i, a) in args.iter().enumerate() {
         if op.takes_text(i) {
             text_arg(op, args, i)?;
-        } else if matches!(a, Value::Missing) && op != Op::RandomBytes {
+        } else if matches!(a, Value::Missing)
+            && !matches!(op, Op::RandomBytes | Op::Shared | Op::ChangeDone)
+        {
             return Err(Halt::Error(format!(
                 "`{}` was given a value that is missing",
                 op.name()
             )));
         }
+    }
+    // Waiting for a task gives what its flow gave, or stops as it did.
+    if let Some(r) = crate::runtime::tasks::wait_call(op, tried, args) {
+        return r;
     }
     let nothing = op.gives() == Gives::Nothing;
     match (run(p, op, args)?, tried) {

@@ -1,0 +1,31 @@
+# expect: E0415 E0410 E0250
+# A `change` block holds its cell until it ends, so nothing in it may wait
+# (spec/system.md §12.5, E0415): no `send`, `receive`, `wait for`, other
+# `change` or `start run` in it, and none in the flows it runs. A task is
+# an owned handle (§11): gone once given to another name (E0410). What
+# tasks and channels work on must be of their types (E0250).
+flow counted, gives integer:
+    set c to shared 0
+    set jobs to channel of integer
+    change c as v:
+        send 1 to jobs
+        set v to v + 1
+    change c as w:
+        run takes_one with jobs: jobs
+    change c as x:
+        change c as y:
+            set y to 1
+    change c as z:
+        start run doubled with n: z
+    set t to start run doubled with n: 2
+    set u to t
+    set r to wait for t
+    send "one" to jobs
+    set s to receive from c
+    finish with snapshot of c
+
+flow takes_one jobs as channel of integer:
+    set n to receive from jobs
+
+flow doubled n as integer, gives integer:
+    finish with n * 2

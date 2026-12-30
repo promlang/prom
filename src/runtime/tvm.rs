@@ -2598,6 +2598,9 @@ impl<'p> Runtime<'p, '_> {
         decl: usize,
         mut inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
+        // The tasks a program's run starts end before it does (spec/
+        // system.md §12.3).
+        let _tasks = (self.depth == 0).then(crate::value::task::Scope::enter);
         let (given, take) = match self.depth {
             0 => (self.tvm.given.take(), self.tvm.take.take()),
             _ => (None, None),
@@ -5169,71 +5172,72 @@ impl<'p> Runtime<'p, '_> {
         let lent = Lent(fr);
         let tracked = track::snapshot();
         let tracked = &tracked;
-        let results: Vec<(Done, Option<track::Live>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = branches
-                .iter()
-                .map(|&(res, entry)| {
-                    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
-                    builder.spawn_scoped(scope, move || {
-                        let lent = lent;
-                        if let Some(live) = tracked {
-                            track::start_with(live.clone());
-                        }
-                        let fl = &prog.flows[fi];
-                        let mut rt = Runtime {
-                            p,
-                            ai,
-                            path: vec![],
-                            trace: vec![],
-                            depth,
-                            in_order: false,
-                            record,
-                            engine,
-                            trusted: false,
-                            keep_given: false,
-                            tvm: Stack::default(),
-                        };
-                        rt.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
-                        let mine = rt.tvm.push(fl.words, &[]);
-                        // SAFETY: frames of `fl.words` words; the copy holds
-                        // views of the flow's values.
-                        unsafe { std::ptr::copy_nonoverlapping(lent.0, mine, fl.words * 8) };
-                        let done = rt.t_exec(prog, fl, mine, entry).map(|src| {
-                            let size = fl.slot(res).size as usize;
-                            let mut v = vec![0u64; size.div_ceil(8)];
-                            // SAFETY: the branch gave its value at `src`.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    fl.at(mine, src),
-                                    v.as_mut_ptr() as *mut u8,
-                                    size,
-                                )
-                            };
-                            Given(v)
-                        });
-                        let trace = std::mem::take(&mut rt.trace);
-                        let path = std::mem::take(&mut rt.path);
-                        // The branch's crossings let go of their counts
-                        // here, on its thread.
-                        drop(rt);
-                        let live = tracked.as_ref().map(|_| track::take());
-                        ((done, trace, path), live)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    let failed = |why: String| ((Err(Halt::Error(why)), vec![], vec![]), None);
-                    match h {
-                        Ok(h) => h
-                            .join()
-                            .unwrap_or_else(|_| failed("a branch of `together` crashed".into())),
-                        Err(e) => failed(format!("cannot start a branch: {e}")),
+        // Each branch on a thread of the pool tasks run on (spec/system.md
+        // §16.1), with a watch of its own: branches share no channel
+        // (E0301).
+        let jobs: Vec<crate::runtime::tasks::pool::Ran<'_, (Done, Option<track::Live>)>> = branches
+            .iter()
+            .map(|&(res, entry)| {
+                let job = move || {
+                    let lent = lent;
+                    let _tasks = crate::value::task::Scope::fresh();
+                    if let Some(live) = tracked {
+                        track::start_with(live.clone());
                     }
-                })
-                .collect()
-        });
+                    let fl = &prog.flows[fi];
+                    let mut rt = Runtime {
+                        p,
+                        ai,
+                        path: vec![],
+                        trace: vec![],
+                        depth,
+                        in_order: false,
+                        record,
+                        engine,
+                        trusted: false,
+                        keep_given: false,
+                        tvm: Stack::default(),
+                    };
+                    rt.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
+                    let mine = rt.tvm.push(fl.words, &[]);
+                    // SAFETY: frames of `fl.words` words; the copy holds
+                    // views of the flow's values.
+                    unsafe { std::ptr::copy_nonoverlapping(lent.0, mine, fl.words * 8) };
+                    let done = rt.t_exec(prog, fl, mine, entry).map(|src| {
+                        let size = fl.slot(res).size as usize;
+                        let mut v = vec![0u64; size.div_ceil(8)];
+                        // SAFETY: the branch gave its value at `src`.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                fl.at(mine, src),
+                                v.as_mut_ptr() as *mut u8,
+                                size,
+                            )
+                        };
+                        Given(v)
+                    });
+                    let trace = std::mem::take(&mut rt.trace);
+                    let path = std::mem::take(&mut rt.path);
+                    // The branch's crossings let go of their counts
+                    // here, on its thread.
+                    drop(rt);
+                    let live = tracked.as_ref().map(|_| track::take());
+                    ((done, trace, path), live)
+                };
+                Box::new(job) as Box<dyn FnOnce() -> (Done, Option<track::Live>) + Send + '_>
+            })
+            .collect();
+        let results: Vec<(Done, Option<track::Live>)> = crate::runtime::tasks::pool::run_all(jobs)
+            .into_iter()
+            .map(|r| {
+                let failed = |why: String| ((Err(Halt::Error(why)), vec![], vec![]), None);
+                match r {
+                    Ok(r) => r,
+                    Err(None) => failed("a branch of `together` crashed".into()),
+                    Err(Some(e)) => failed(format!("cannot start a branch: {e}")),
+                }
+            })
+            .collect();
         if let Some(before) = tracked {
             for (_, live) in &results {
                 if let Some(after) = live {

@@ -386,8 +386,11 @@ impl<'p> Runtime<'p, '_> {
                         .iter()
                         .map(|r| l.to_dyn_in(fl.ty(*r), fl.at(fr, *r), Some(&mut self.tvm.cx)))
                         .collect();
-                    let v = call(self.p, op, tried, &args)?;
-                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
+                    let v = call(self.p, op, tried, &args);
+                    if crate::runtime::tasks::is_task_op(op) || op == Op::WaitFor {
+                        self.trace.extend(crate::runtime::tasks::take_trace());
+                    }
+                    self.t_adopt_made(prog, fl, fr, dst, &v?)?;
                 }
                 KFn::OrStop => {
                     let v = l.to_dyn_in(fl.ty(a[0]), fl.at(fr, a[0]), Some(&mut self.tvm.cx));

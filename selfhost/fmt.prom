@@ -1151,6 +1151,21 @@ flow collect page as page and h as hoisting and e as values.expr and depth as in
                 finish with now with local: local
     when e is "call":
         set f to function of e
+        # `start run f with ...` (spec/system.md §12): the `run` is part of
+        # the phrase, and stays; a `run` in its values moves.
+        when f is "name":
+            if name of f is "start run" and count of arguments of e is 1:
+                set inner to item 1 of arguments of e
+                when inner is "run":
+                    set now to h
+                    for each a in arguments of inner:
+                        if why of now is "":
+                            set now to run collect with page: page, h: now, e: value of a, depth: depth
+                    finish with now
+                otherwise:
+                    set skip to yes
+        otherwise:
+            set skip to yes
         if f is "name" and count of arguments of e is 2:
             when f is "name":
                 if name of f is "value_or":
@@ -2786,6 +2801,8 @@ flow type_reads r as reader and t as checker.type_node, gives yes/no:
     when t is table_type:
         finish with run type_reads with r: r, t: item of t
     when t is outcome_type:
+        finish with run type_reads with r: r, t: item of t
+    when t is handle_type:
         finish with run type_reads with r: r, t: item of t
     when t is one_of_type:
         set at to run node_token with r: r, line: line of t, col: col of t

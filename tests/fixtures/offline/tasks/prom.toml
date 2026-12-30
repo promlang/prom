@@ -1,0 +1,6 @@
+[project]
+name = "tasks"
+
+# Tasks, channels and shared cells (spec/system.md §12) need `tasks`.
+[permissions]
+tasks = true

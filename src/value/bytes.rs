@@ -30,6 +30,11 @@ impl Bytes {
         Bytes(Text::bytes_of(b))
     }
 
+    /// Marks its string shared between threads ([`Text::share`]).
+    pub(crate) fn share(&self) {
+        self.0.share()
+    }
+
     /// The UTF-8 of `t` (`t as bytes`): the same memory.
     pub fn of_text(t: &Text) -> Bytes {
         Bytes(t.bytes_of_text())

@@ -273,6 +273,10 @@ pub struct Types {
     /// By the address of the flow's declaration.
     flows: HashMap<usize, FlowTypes, BuildAddr>,
     dyn_id: Option<TypeId>,
+    /// The values (by their address) that are channels or tasks (spec/
+    /// system.md §12): `dyn` values both, which `for each` and `wait for`
+    /// go through differently.
+    handles: HashMap<usize, Handle, BuildAddr>,
     /// The flows (by the address of their declaration) where the checker
     /// warned that a value that may be missing is used unchecked (W0280):
     /// there the types it worked out may not hold when the flow runs
@@ -283,6 +287,13 @@ pub struct Types {
     /// the flow to the Rust lowering (spec/typed.md §6.87).
     #[cfg(not(target_arch = "wasm32"))]
     prom_tirs: HashMap<usize, PromTir, BuildAddr>,
+}
+
+/// What a `dyn` value of [`Types::handle`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Channel,
+    Task,
 }
 
 fn addr<T>(x: &T) -> usize {
@@ -471,6 +482,15 @@ impl Types {
 
     pub fn set_expr(&mut self, e: &Expr, t: TypeId) {
         self.exprs.insert(addr(e), t);
+    }
+
+    /// Whether `e` is a channel or a task (spec/system.md §12).
+    pub fn handle(&self, e: &Expr) -> Option<Handle> {
+        self.handles.get(&addr(e)).copied()
+    }
+
+    pub fn set_handle(&mut self, e: &Expr, h: Handle) {
+        self.handles.insert(addr(e), h);
     }
 
     /// How many expressions have a type.

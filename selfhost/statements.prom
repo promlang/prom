@@ -868,11 +868,19 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
     when s is "when":
         finish with run check_when with scene: scene, w: now, s: s
     when s is for_each:
+        set cell to run values.changed_cell with value: s.in
+        if cell is not missing:
+            finish with run check_change with scene: scene, w: now, changed: s.in, variable: variable of s, body: body of s, line: line of s, col: col of s
         set now to run values.type_of with scene: scene, w: now, value: s.in
         set it to ty of now
         set item to "unknown"
         if it starts with "list of ":
             set item to characters 9 to (length of it) of it
+        else if it starts with "channel of ":
+            # Each value received, until the channel is closed and empty
+            # (spec/system.md §12.2).
+            set item to characters 12 to (length of it) of it
+            set now to run calls.task_used with w: now, marker: "\u{1}receives from a channel"
         else if it is "bytes":
             # Each byte, as an integer (spec/system.md §5.3).
             set item to "integer"
@@ -965,11 +973,66 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             finish with run report_one with w: now, problem: problem
         # A statement of files, folders or streams gives nothing, and does
         # something (spec/system.md §8).
-        if value of s is not "run" and ty of now is not "nothing":
+        set started to run values.started with value: value of s
+        if value of s is not "run" and ty of now is not "nothing" and not started:
             set at to run places.value_span with book: book, value: value of s
             set problem to run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"]
             set now to run report_one with w: now, problem: problem
         finish with now
+
+# `change c as x:` and its block (spec/system.md §12.5), read as a `for
+# each` over `change c`: `x` holds the cell's value, and may be changed.
+# The block may not wait (E0415): what it does itself is found here, what
+# the flows it runs do once every flow is walked (`checker.report_of`),
+# from the entry this leaves in what its flow does.
+flow check_change scene as checker.scene and w as walk and changed as values.expr and variable as text and body as list of statement and line as integer and col as integer, gives walk:
+    set book to book of scene
+    set now to run values.type_of with scene: scene, w: w, value: changed
+    set item to ty of now
+    # What the block does, apart from what the flow did before it.
+    set before_system to system of now
+    set before_calls to calls of now
+    set before_steps to count of steps of now
+    set now to now with system: an empty list, calls: an empty list
+    set saved_vars to outer_vars of held of now
+    set saved_loops to outer_loops of held of now
+    set now to run into_loop with w: now, name: variable, var: { kind: "set", ty: item }
+    set now to run forget_set_in with w: now, body: body
+    set entry to run known_of with w: now
+    set now to run check_block with scene: scene, w: now, statements: body
+    set now to run out_of_loop with w: now, scoped: yes, entry: entry
+    set now to now with held: (now.held with outer_vars: saved_vars, outer_loops: saved_loops)
+    set done to system of now
+    set inner_calls to calls of now
+    set at to run places.word_span with book: book, line: line, col: col, steps: 0
+    set what to ""
+    for each d in done:
+        if what is "":
+            set what to run waits_by with done: d
+    if what is "" and count of steps of now is more than before_steps:
+        set what to "asks the AI"
+    if what is not "":
+        set now to run values.err with scene: scene, w: now, code: "E0415", at: at, message: "a `change` block holds its cell until it ends, so it must not wait, and this one " + what, notes: ["do it before or after the block (spec/system.md §12.5)"]
+    # The flows it runs, looked into once all are walked.
+    set merged to before_system
+    for each d_2 in done:
+        if not (d_2 is one of merged):
+            add d_2 to merged
+    if count of inner_calls is more than 0:
+        set place to line of at as text + "\u{3}" + col of at as text + "\u{3}" + end_line of at as text + "\u{3}" + end_col of at as text
+        add "\u{2}" + place + "\u{3}" + (inner_calls joined with "\u{3}") to merged
+    finish with now with system: merged, calls: before_calls + inner_calls
+
+# How what a flow does (`walk.system`) waits, as E0415 says it; empty for
+# what does not wait (spec/system.md §12.5).
+flow waits_by done as text, gives text:
+    if done starts with "\u{1}":
+        finish with characters 2 to (length of done) of done
+    if done is one of "reads files", "writes files", "runs programs":
+        finish with done
+    if done is "uses standard streams":
+        finish with "uses the standard streams"
+    finish with ""
 
 # E0414 (spec/system.md §8.4): a `hold lock` block inside one that holds
 # the lock on the same file, written out as the same text (`path`; empty

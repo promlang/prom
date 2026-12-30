@@ -90,6 +90,8 @@ pub(super) fn lower<'p>(
         togethers: vec![],
         reasons: BTreeMap::new(),
         locks: vec![],
+        group: None,
+        changes: vec![],
     };
     // Text 0 is empty: `Narrow` without a message of its own.
     l.text("");
@@ -146,12 +148,19 @@ pub(super) fn lower<'p>(
             l.present.insert(name, r);
         }
     }
+    // The tasks started on lines of their own: one group, made first.
+    if starts_tasks(&flow.body) {
+        use crate::runtime::system::Op;
+        let g = l.kernel_or_dyn(Op::Tasks.name(), KFn::System(Op::Tasks.code(false)), vec![]);
+        l.group = Some(g);
+    }
     l.block(&flow.body);
     if !l.ended() {
         match &flow.gives {
             None => {
                 let r = l.konst(Konst::Nothing, l.b.nothing);
                 let r = l.coerce(r, gives, Why::Value);
+                l.wait_tasks();
                 l.end(Term::Ret { src: r });
             }
             Some(_) => {
@@ -213,11 +222,50 @@ struct L<'r, 'p, 'a, 'l> {
     /// locks are let go before the flow finishes inside them (spec/
     /// system.md §8.4).
     locks: Vec<Reg>,
+    /// The tasks the flow starts on lines of their own (spec/system.md
+    /// §12.3), when it starts any: waited for before it finishes.
+    group: Option<Reg>,
+    /// The `change` blocks around, innermost last: the cell held, and the
+    /// name that holds its value, put back before the flow finishes inside
+    /// them (spec/system.md §12.5).
+    changes: Vec<(Reg, Reg)>,
 }
 
 /// The lock a `hold lock on file p:` block takes (spec/system.md §8.4),
 /// read as an `if` whose condition is the call `hold lock on file` (or
 /// `hold lock on file, if free`) of the path: the operation and the path.
+/// Whether `body` starts a task on a line of its own (spec/system.md
+/// §12.3), at any depth.
+fn starts_tasks(body: &[Stmt]) -> bool {
+    let mut found = false;
+    walk_stmts(
+        body,
+        &mut |s| {
+            if let Stmt::Expr(e) = s
+                && started(e).is_some()
+            {
+                found = true;
+            }
+        },
+        &mut |_| {},
+    );
+    found
+}
+
+/// The `run` of `start run f with ...` (spec/system.md §12.3).
+fn started(e: &Expr) -> Option<&Run> {
+    match &e.kind {
+        ExprKind::Call(f, args) => match (&f.kind, args.as_slice()) {
+            (ExprKind::Var(n), [a]) if n == "start run" => match &a.kind {
+                ExprKind::Run(r) => Some(r),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn lock_of(cond: &Expr) -> Option<(crate::runtime::system::Op, &Expr)> {
     use crate::runtime::system::Op;
     let ExprKind::Call(f, args) = &cond.kind else {
@@ -846,6 +894,15 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 self.forget_set_in(body);
                 if let ExprKind::Call(callee, args) = &iter.kind
                     && let ExprKind::Var(f) = &callee.kind
+                    && f == "change"
+                    && let [cell] = args.as_slice()
+                {
+                    self.change(var, cell, body);
+                } else if self.types.handle(iter) == Some(crate::types::Handle::Channel) {
+                    let c = self.expr(iter);
+                    self.for_each_received(var, c, iter.span, body);
+                } else if let ExprKind::Call(callee, args) = &iter.kind
+                    && let ExprKind::Var(f) = &callee.kind
                     && matches!(f.as_str(), "characters" | "character codes of")
                     && let [t] = args.as_slice()
                 {
@@ -983,7 +1040,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                         self.coerce(r, gives, Why::Value)
                     }
                 };
+                self.changes_done();
                 self.let_locks_go();
+                self.wait_tasks();
                 self.end(Term::Ret { src: r });
             }
             Stmt::Stop { message, .. } => {
@@ -998,13 +1057,20 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let r = self.run(run);
                 let gives = self.gives();
                 let r = self.coerce(r, gives, Why::Value);
+                self.changes_done();
                 self.let_locks_go();
+                self.wait_tasks();
                 self.end(Term::Ret { src: r });
             }
             Stmt::Together { branches, .. } => self.together(branches, rest),
-            Stmt::Expr(e) => {
-                self.expr(e);
-            }
+            Stmt::Expr(e) => match (started(e), self.group) {
+                (Some(run), Some(g)) => {
+                    self.start_run(run, Some(g));
+                }
+                _ => {
+                    self.expr(e);
+                }
+            },
         }
     }
 
@@ -2719,6 +2785,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
             _ => None,
         };
+        if let Some(r) = self.task_call(fname, args, callee.span) {
+            return r;
+        }
         if let Some(r) = self.system_call(fname, args) {
             return r;
         }
@@ -3203,10 +3272,41 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     }
 
     fn run(&mut self, run: &'p Run) -> Reg {
+        let (module, decl, callee, args, inputs, gives) = match self.run_inputs(run) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        self.calls.push(CallInfo {
+            module,
+            decl,
+            flow: callee.name.name.clone(),
+            args: args.into(),
+            owned: Box::new([]),
+            inputs: inputs.into(),
+            gives,
+            more: 0,
+        });
+        let dst = self.temp(gives);
+        self.emit(Inst::Call {
+            dst,
+            call: (self.calls.len() - 1) as u32,
+        });
+        dst
+    }
+
+    /// The flow `run` runs and the values given to it, one for each input
+    /// it declares, in order, each of the type it declares; the types of
+    /// its inputs and of what it gives. When the flow is not there, or an
+    /// input is not given, the run's failure instead.
+    #[allow(clippy::type_complexity)]
+    fn run_inputs(
+        &mut self,
+        run: &'p Run,
+    ) -> Result<(usize, usize, &'p FlowDecl, Vec<Reg>, Vec<TypeId>, TypeId), Reg> {
         let Some((module, decl, callee)) = self.target(run) else {
             // The flow is looked for before anything is worked out.
             let msg = format!("no flow `{}`", run.target.text());
-            return self.fail(&msg, self.b.dyn_);
+            return Err(self.fail(&msg, self.b.dyn_));
         };
         let cft = self.types.flow(callee).filter(|_| !self.dynamic);
         let n = callee.inputs.len();
@@ -3263,7 +3363,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     given[i] = Some(r);
                 }
                 None => {
-                    return self.fail(&msg, gives);
+                    return Err(self.fail(&msg, gives));
                 }
             }
         }
@@ -3273,22 +3373,198 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             let name = self.text(&input.name.name);
             args.push(self.coerce(r, inputs[i], Why::Input(name)));
         }
-        self.calls.push(CallInfo {
-            module,
-            decl,
-            flow: callee.name.name.clone(),
-            args: args.into(),
-            owned: Box::new([]),
-            inputs: inputs.into(),
-            gives,
-            more: 0,
+        Ok((module, decl, callee, args, inputs, gives))
+    }
+
+    // ----- tasks, channels and shared cells (spec/system.md §12) -----
+
+    /// Where a value is worked out, for the message of a deadlock: the
+    /// flow, and the line `span` starts on (`` `f` (line 3) ``).
+    fn written_at(&mut self, span: crate::span::Span) -> Reg {
+        let file = self.rt.p.sources.get(span.file);
+        let (line, _) = file.line_col(span.start as usize);
+        let at = format!("`{}` (line {line})", self.flow.name.name);
+        self.konst(Konst::Text(Text::constant(&at)), self.b.text)
+    }
+
+    /// An operation of the system layer on tasks, channels or cells.
+    fn task_op(&mut self, op: crate::runtime::system::Op, tried: bool, regs: Vec<Reg>) -> Reg {
+        let named = if tried {
+            format!("try {}", op.name())
+        } else {
+            op.name().to_string()
+        };
+        self.kernel_or_dyn(&named, KFn::System(op.code(tried)), regs)
+    }
+
+    /// The calls of tasks, channels and shared cells, and `wait for` on a
+    /// task; `None` for any other call.
+    fn task_call(&mut self, fname: &str, args: &'p [Expr], span: crate::span::Span) -> Option<Reg> {
+        use crate::runtime::system::Op;
+        let (fname, args, tried) = match (fname, args) {
+            ("try", [inner]) => match &inner.kind {
+                ExprKind::Call(f, a) => match &f.kind {
+                    ExprKind::Var(n) => (n.as_str(), a.as_slice(), true),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            _ => (fname, args, false),
+        };
+        let task = |e: &Expr| self.types.handle(e) == Some(crate::types::Handle::Task);
+        Some(match (fname, args, tried) {
+            // The first value only carries the type of what is sent.
+            ("channel of", [_], false) => self.task_op(Op::ChannelOf, false, vec![]),
+            ("channel of, holding", [_, n], false) => {
+                let n = self.expr(n);
+                self.task_op(Op::ChannelHolding, false, vec![n])
+            }
+            ("send", [v, c], _) => {
+                let v = self.expr(v);
+                let v = self.as_dyn(v, R_BUILTIN);
+                let c = self.expr(c);
+                let at = self.written_at(span);
+                self.task_op(Op::Send, tried, vec![v, c, at])
+            }
+            ("receive from", [c], false) => {
+                let c = self.expr(c);
+                let at = self.written_at(span);
+                self.task_op(Op::Receive, false, vec![c, at])
+            }
+            ("receive from, waiting at most", [c, d], _) => {
+                let c = self.expr(c);
+                let d = self.expr(d);
+                let at = self.written_at(span);
+                self.task_op(Op::ReceiveWaiting, tried, vec![c, d, at])
+            }
+            ("wait for", [t], _) if task(t) => {
+                let t = self.expr(t);
+                let at = self.written_at(span);
+                self.task_op(Op::WaitTask, tried, vec![t, at])
+            }
+            ("shared", [v], false) => {
+                let v = self.expr(v);
+                let v = self.as_dyn(v, R_BUILTIN);
+                self.task_op(Op::Shared, false, vec![v])
+            }
+            ("snapshot of", [c], false) => {
+                let c = self.expr(c);
+                self.task_op(Op::Snapshot, false, vec![c])
+            }
+            ("start run", [a], false) => match &a.kind {
+                ExprKind::Run(run) => self.start_run(run, None),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// `start run f with ...`: the task, or with `group` (a line of its
+    /// own) the task joins the flow's tasks.
+    fn start_run(&mut self, run: &'p Run, group: Option<Reg>) -> Reg {
+        let (module, decl, _, args, _, _) = match self.run_inputs(run) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        let target = self.konst(
+            Konst::Int(((module as i64) << 32) | decl as i64),
+            self.b.int,
+        );
+        let mut regs: Vec<Reg> = group.into_iter().collect();
+        regs.push(self.as_dyn(target, R_BUILTIN));
+        for r in args {
+            regs.push(self.as_dyn(r, R_BUILTIN));
+        }
+        let name = if group.is_some() {
+            "start run in"
+        } else {
+            "start run"
+        };
+        let name = self.text(name);
+        self.dyn_op(DynOp::Builtin(name), regs, self.b.dyn_, R_BUILTIN)
+    }
+
+    /// Waits for the tasks the flow started on lines of their own, before
+    /// it finishes.
+    fn wait_tasks(&mut self) {
+        use crate::runtime::system::Op;
+        if let Some(g) = self.group {
+            let at = self.written_at(self.flow.name.span);
+            self.task_op(Op::WaitTasks, false, vec![g, at]);
+        }
+    }
+
+    /// Puts back the values of the `change` blocks around, innermost
+    /// first, before the flow finishes inside them.
+    fn changes_done(&mut self) {
+        use crate::runtime::system::Op;
+        for (g, slot) in self.changes.clone().into_iter().rev() {
+            let v = self.as_dyn(slot, R_BUILTIN);
+            self.task_op(Op::ChangeDone, false, vec![g, v]);
+        }
+    }
+
+    /// `change c as x:` and its block (spec/system.md §12.5): the cell
+    /// held, `x` its value, and the cell given what `x` holds at the end.
+    fn change(&mut self, var: &'p crate::ast::Ident, cell: &'p Expr, body: &'p [Stmt]) {
+        use crate::runtime::system::Op;
+        let c = self.expr(cell);
+        let g = self.task_op(Op::Change, false, vec![c]);
+        let v = self.task_op(Op::Snapshot, false, vec![g]);
+        let name = var.name.as_str();
+        let before = self.vars.get(name).copied();
+        let slot = match before {
+            Some(slot) => slot,
+            None => {
+                let slot = self.reg(self.b.dyn_, Role::Var, Some(name));
+                self.vars.insert(name, slot);
+                slot
+            }
+        };
+        let ty = self.ty(slot);
+        let v = self.adopt_dyn(v, ty, Why::Value, R_BUILTIN);
+        self.store(slot, v);
+        self.mark_set(name);
+        self.changes.push((g, slot));
+        self.block(body);
+        self.changes.pop();
+        if !self.ended() {
+            let v = self.as_dyn(slot, R_BUILTIN);
+            self.task_op(Op::ChangeDone, false, vec![g, v]);
+        }
+        if before.is_none() {
+            self.vars.remove(name);
+        }
+    }
+
+    /// `for each v in c`, `c` a channel (spec/system.md §12.2): each value
+    /// received, until the channel is closed and empty.
+    fn for_each_received(
+        &mut self,
+        var: &'p crate::ast::Ident,
+        c: Reg,
+        span: crate::span::Span,
+        body: &'p [Stmt],
+    ) {
+        use crate::runtime::system::Op;
+        let item = self.reg(self.b.dyn_, Role::Item, Some(&var.name));
+        let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.place(head);
+        let at = self.written_at(span);
+        let v = self.task_op(Op::Receive, false, vec![c, at]);
+        let gone = self.is_missing(v, false);
+        self.end(Term::Br {
+            cond: gone,
+            t: exit,
+            f: round,
         });
-        let dst = self.temp(gives);
-        self.emit(Inst::Call {
-            dst,
-            call: (self.calls.len() - 1) as u32,
-        });
-        dst
+        self.cur = round;
+        self.emit(Inst::Copy { dst: item, src: v });
+        self.loops.push((&var.name, item));
+        self.block(body);
+        self.loops.pop();
+        self.place(head);
+        self.cur = exit;
     }
 
     // ----- the end -----

@@ -1,0 +1,796 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 32,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 7,
+      "col": 1,
+      "end_line": 25,
+      "end_col": 30,
+      "name": "counted",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 7,
+        "col": 21,
+        "end_line": 7,
+        "end_col": 28,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 22,
+          "name": "c",
+          "value": {
+            "kind": "call",
+            "line": 8,
+            "col": 14,
+            "end_line": 8,
+            "end_col": 22,
+            "function": {
+              "kind": "name",
+              "line": 8,
+              "col": 14,
+              "end_line": 8,
+              "end_col": 20,
+              "name": "shared"
+            },
+            "arguments": [
+              {
+                "kind": "integer",
+                "line": 8,
+                "col": 21,
+                "end_line": 8,
+                "end_col": 22,
+                "value": 0
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 35,
+          "name": "jobs",
+          "value": {
+            "kind": "call",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 35,
+            "function": {
+              "kind": "name",
+              "line": 9,
+              "col": 17,
+              "end_line": 9,
+              "end_col": 24,
+              "name": "channel of"
+            },
+            "arguments": [
+              {
+                "kind": "new_table",
+                "line": 9,
+                "col": 28,
+                "end_line": 9,
+                "end_col": 35,
+                "item": {
+                  "kind": "named_type",
+                  "line": 9,
+                  "col": 28,
+                  "end_line": 9,
+                  "end_col": 35,
+                  "name": "integer"
+                },
+                "by_integer": false
+              }
+            ]
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 10,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 23,
+          "variable": "v",
+          "in": {
+            "kind": "call",
+            "line": 10,
+            "col": 5,
+            "end_line": 10,
+            "end_col": 13,
+            "function": {
+              "kind": "name",
+              "line": 10,
+              "col": 5,
+              "end_line": 10,
+              "end_col": 11,
+              "name": "change"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 10,
+                "col": 12,
+                "end_line": 10,
+                "end_col": 13,
+                "name": "c"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "expression",
+              "line": 11,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 23,
+              "value": {
+                "kind": "call",
+                "line": 11,
+                "col": 9,
+                "end_line": 11,
+                "end_col": 23,
+                "function": {
+                  "kind": "name",
+                  "line": 11,
+                  "col": 9,
+                  "end_line": 11,
+                  "end_col": 13,
+                  "name": "send"
+                },
+                "arguments": [
+                  {
+                    "kind": "integer",
+                    "line": 11,
+                    "col": 14,
+                    "end_line": 11,
+                    "end_col": 15,
+                    "value": 1
+                  },
+                  {
+                    "kind": "name",
+                    "line": 11,
+                    "col": 19,
+                    "end_line": 11,
+                    "end_col": 23,
+                    "name": "jobs"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "set",
+              "line": 12,
+              "col": 9,
+              "end_line": 12,
+              "end_col": 23,
+              "name": "v",
+              "value": {
+                "kind": "binary",
+                "line": 12,
+                "col": 18,
+                "end_line": 12,
+                "end_col": 23,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 12,
+                  "col": 18,
+                  "end_line": 12,
+                  "end_col": 19,
+                  "name": "v"
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 12,
+                  "col": 22,
+                  "end_line": 12,
+                  "end_col": 23,
+                  "value": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "for_each",
+          "line": 13,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 38,
+          "variable": "w",
+          "in": {
+            "kind": "call",
+            "line": 13,
+            "col": 5,
+            "end_line": 13,
+            "end_col": 13,
+            "function": {
+              "kind": "name",
+              "line": 13,
+              "col": 5,
+              "end_line": 13,
+              "end_col": 11,
+              "name": "change"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 13,
+                "col": 12,
+                "end_line": 13,
+                "end_col": 13,
+                "name": "c"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "expression",
+              "line": 14,
+              "col": 9,
+              "end_line": 14,
+              "end_col": 38,
+              "value": {
+                "kind": "run",
+                "line": 14,
+                "col": 9,
+                "end_line": 14,
+                "end_col": 38,
+                "target": "takes_one",
+                "arguments": [
+                  {
+                    "kind": "argument",
+                    "line": 14,
+                    "col": 28,
+                    "end_line": 14,
+                    "end_col": 38,
+                    "name": "jobs",
+                    "value": {
+                      "kind": "name",
+                      "line": 14,
+                      "col": 34,
+                      "end_line": 14,
+                      "end_col": 38,
+                      "name": "jobs"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "kind": "for_each",
+          "line": 15,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 23,
+          "variable": "x",
+          "in": {
+            "kind": "call",
+            "line": 15,
+            "col": 5,
+            "end_line": 15,
+            "end_col": 13,
+            "function": {
+              "kind": "name",
+              "line": 15,
+              "col": 5,
+              "end_line": 15,
+              "end_col": 11,
+              "name": "change"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 15,
+                "col": 12,
+                "end_line": 15,
+                "end_col": 13,
+                "name": "c"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "for_each",
+              "line": 16,
+              "col": 9,
+              "end_line": 17,
+              "end_col": 23,
+              "variable": "y",
+              "in": {
+                "kind": "call",
+                "line": 16,
+                "col": 9,
+                "end_line": 16,
+                "end_col": 17,
+                "function": {
+                  "kind": "name",
+                  "line": 16,
+                  "col": 9,
+                  "end_line": 16,
+                  "end_col": 15,
+                  "name": "change"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 16,
+                    "col": 16,
+                    "end_line": 16,
+                    "end_col": 17,
+                    "name": "c"
+                  }
+                ]
+              },
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 17,
+                  "col": 13,
+                  "end_line": 17,
+                  "end_col": 23,
+                  "name": "y",
+                  "value": {
+                    "kind": "integer",
+                    "line": 17,
+                    "col": 22,
+                    "end_line": 17,
+                    "end_col": 23,
+                    "value": 1
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "for_each",
+          "line": 18,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 36,
+          "variable": "z",
+          "in": {
+            "kind": "call",
+            "line": 18,
+            "col": 5,
+            "end_line": 18,
+            "end_col": 13,
+            "function": {
+              "kind": "name",
+              "line": 18,
+              "col": 5,
+              "end_line": 18,
+              "end_col": 11,
+              "name": "change"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 18,
+                "col": 12,
+                "end_line": 18,
+                "end_col": 13,
+                "name": "c"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "expression",
+              "line": 19,
+              "col": 9,
+              "end_line": 19,
+              "end_col": 36,
+              "value": {
+                "kind": "call",
+                "line": 19,
+                "col": 9,
+                "end_line": 19,
+                "end_col": 36,
+                "function": {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 9,
+                  "end_line": 19,
+                  "end_col": 14,
+                  "name": "start run"
+                },
+                "arguments": [
+                  {
+                    "kind": "run",
+                    "line": 19,
+                    "col": 15,
+                    "end_line": 19,
+                    "end_col": 36,
+                    "target": "doubled",
+                    "arguments": [
+                      {
+                        "kind": "argument",
+                        "line": 19,
+                        "col": 32,
+                        "end_line": 19,
+                        "end_col": 36,
+                        "name": "n",
+                        "value": {
+                          "kind": "name",
+                          "line": 19,
+                          "col": 35,
+                          "end_line": 19,
+                          "end_col": 36,
+                          "name": "z"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "kind": "set",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 41,
+          "name": "t",
+          "value": {
+            "kind": "call",
+            "line": 20,
+            "col": 14,
+            "end_line": 20,
+            "end_col": 41,
+            "function": {
+              "kind": "name",
+              "line": 20,
+              "col": 14,
+              "end_line": 20,
+              "end_col": 19,
+              "name": "start run"
+            },
+            "arguments": [
+              {
+                "kind": "run",
+                "line": 20,
+                "col": 20,
+                "end_line": 20,
+                "end_col": 41,
+                "target": "doubled",
+                "arguments": [
+                  {
+                    "kind": "argument",
+                    "line": 20,
+                    "col": 37,
+                    "end_line": 20,
+                    "end_col": 41,
+                    "name": "n",
+                    "value": {
+                      "kind": "integer",
+                      "line": 20,
+                      "col": 40,
+                      "end_line": 20,
+                      "end_col": 41,
+                      "value": 2
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 15,
+          "name": "u",
+          "value": {
+            "kind": "name",
+            "line": 21,
+            "col": 14,
+            "end_line": 21,
+            "end_col": 15,
+            "name": "t"
+          }
+        },
+        {
+          "kind": "set",
+          "line": 22,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 24,
+          "name": "r",
+          "value": {
+            "kind": "call",
+            "line": 22,
+            "col": 14,
+            "end_line": 22,
+            "end_col": 24,
+            "function": {
+              "kind": "name",
+              "line": 22,
+              "col": 14,
+              "end_line": 22,
+              "end_col": 18,
+              "name": "wait for"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 22,
+                "col": 23,
+                "end_line": 22,
+                "end_col": 24,
+                "name": "t"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 23,
+          "col": 5,
+          "end_line": 23,
+          "end_col": 23,
+          "value": {
+            "kind": "call",
+            "line": 23,
+            "col": 5,
+            "end_line": 23,
+            "end_col": 23,
+            "function": {
+              "kind": "name",
+              "line": 23,
+              "col": 5,
+              "end_line": 23,
+              "end_col": 9,
+              "name": "send"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 23,
+                "col": 10,
+                "end_line": 23,
+                "end_col": 15,
+                "value": "one"
+              },
+              {
+                "kind": "name",
+                "line": 23,
+                "col": 19,
+                "end_line": 23,
+                "end_col": 23,
+                "name": "jobs"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 24,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 28,
+          "name": "s",
+          "value": {
+            "kind": "call",
+            "line": 24,
+            "col": 14,
+            "end_line": 24,
+            "end_col": 28,
+            "function": {
+              "kind": "name",
+              "line": 24,
+              "col": 14,
+              "end_line": 24,
+              "end_col": 21,
+              "name": "receive from"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 24,
+                "col": 27,
+                "end_line": 24,
+                "end_col": 28,
+                "name": "c"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 25,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 30,
+          "value": {
+            "kind": "call",
+            "line": 25,
+            "col": 17,
+            "end_line": 25,
+            "end_col": 30,
+            "function": {
+              "kind": "name",
+              "line": 25,
+              "col": 17,
+              "end_line": 25,
+              "end_col": 25,
+              "name": "snapshot of"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 25,
+                "col": 29,
+                "end_line": 25,
+                "end_col": 30,
+                "name": "c"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 27,
+      "col": 1,
+      "end_line": 28,
+      "end_col": 31,
+      "name": "takes_one",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 27,
+          "col": 16,
+          "end_line": 27,
+          "end_col": 42,
+          "name": "jobs",
+          "type": {
+            "kind": "handle_type",
+            "line": 27,
+            "col": 24,
+            "end_line": 27,
+            "end_col": 42,
+            "handle": "channel",
+            "item": {
+              "kind": "named_type",
+              "line": 27,
+              "col": 35,
+              "end_line": 27,
+              "end_col": 42,
+              "name": "integer"
+            }
+          }
+        }
+      ],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 28,
+          "col": 5,
+          "end_line": 28,
+          "end_col": 31,
+          "name": "n",
+          "value": {
+            "kind": "call",
+            "line": 28,
+            "col": 14,
+            "end_line": 28,
+            "end_col": 31,
+            "function": {
+              "kind": "name",
+              "line": 28,
+              "col": 14,
+              "end_line": 28,
+              "end_col": 21,
+              "name": "receive from"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 28,
+                "col": 27,
+                "end_line": 28,
+                "end_col": 31,
+                "name": "jobs"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 30,
+      "col": 1,
+      "end_line": 31,
+      "end_col": 22,
+      "name": "doubled",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 30,
+          "col": 14,
+          "end_line": 30,
+          "end_col": 26,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 30,
+            "col": 19,
+            "end_line": 30,
+            "end_col": 26,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 30,
+        "col": 34,
+        "end_line": 30,
+        "end_col": 41,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 31,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 22,
+          "value": {
+            "kind": "binary",
+            "line": 31,
+            "col": 17,
+            "end_line": 31,
+            "end_col": 22,
+            "op": "*",
+            "left": {
+              "kind": "name",
+              "line": 31,
+              "col": 17,
+              "end_line": 31,
+              "end_col": 18,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 31,
+              "col": 21,
+              "end_line": 31,
+              "end_col": 22,
+              "value": 2
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

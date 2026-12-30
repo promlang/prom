@@ -410,6 +410,15 @@ flow shown ty as text, gives text:
     if ty starts with "optional ":
         set shown to run shown with ty: characters 10 to (length of ty) of ty
         finish with shown + " (optional)"
+    if ty starts with "channel of ":
+        set shown to run shown with ty: characters 12 to (length of ty) of ty
+        finish with "channel of " + shown
+    if ty starts with "task of ":
+        set shown to run shown with ty: characters 9 to (length of ty) of ty
+        finish with "task of " + shown
+    if ty starts with "shared cell of ":
+        set shown to run shown with ty: characters 16 to (length of ty) of ty
+        finish with "shared cell of " + shown
     if ty is "outcome of nothing":
         finish with "outcome"
     if ty starts with "outcome of ":
@@ -901,9 +910,9 @@ flow type_fields scene as checker.scene and w as statements.walk and fields as l
 # list, a table or an optional value of them, and the records and choices
 # with fields of the project that hold one (`symbols.owned`).
 flow is_owned symbols as checker.symbols and ty as text, gives yes/no:
-    if (ty is one of "stream", "process") or ty ends with " stream" or ty ends with " process":
+    if (ty is one of "stream", "process") or ty ends with " stream" or ty ends with " process" or ty starts with "task of ":
         finish with yes
-    if count of owned of symbols is 0:
+    if count of owned of symbols is 0 and not ty contains "task of ":
         finish with no
     finish with run holds_handle with owned: owned of symbols, ty: ty
 
@@ -918,7 +927,7 @@ flow holds_handle owned as table of yes/no and ty as text, gives yes/no:
             if not more and t starts with prefix:
                 set t to characters (length of prefix + 1) to (length of t) of t
                 set more to yes
-    finish with (t is one of "stream", "process") or owned has t
+    finish with (t is one of "stream", "process") or t starts with "task of " or owned has t
 
 # How the handle `name` was given away, when it was (spec/system.md §11.2):
 # the end of the message of E0410; empty when it was not.
@@ -1004,6 +1013,8 @@ flow path_root value as expr, gives expr:
 # `process`, the name of a record or choice type (`job`), `list`, `table`,
 # or `value`.
 flow handle_word ty as text, gives text:
+    if ty starts with "task of ":
+        finish with "task"
     if ty starts with "list of ":
         finish with "list"
     if ty starts with "table of ":
@@ -1852,6 +1863,33 @@ flow tried value as expr, gives yes/no:
         set callee to function of value
         when callee is "name":
             finish with name of callee is "try"
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# The cell of `change c as x:` (spec/system.md §12.5), which the parser
+# reads as a `for each` over the call of `change` on `c`; missing for any
+# other value.
+flow changed_cell value as expr, gives expr, optional:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            if name of callee is "change" and count of arguments of value is 1:
+                finish with first of arguments of value
+            finish
+        otherwise:
+            finish
+    otherwise:
+        finish
+
+# Whether a value is `start run f with ...` (spec/system.md §12.3), which
+# may be a line of its own.
+flow started value as expr, gives yes/no:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            finish with name of callee is "start run"
         otherwise:
             finish with no
     otherwise:

@@ -1701,3 +1701,152 @@ fn processes_on_every_engine() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Tasks, channels and shared cells (spec/system.md §12): the tests of
+/// tests/fixtures/offline/tasks pass and print the same on every engine,
+/// every value `dyn` and with lowering's types worked out in prom; a
+/// program whose tasks all wait stops with the deadlock error, which names
+/// each wait, on every engine and in an executable, which also runs the
+/// pool as `prom run` does.
+#[test]
+fn tasks_on_every_engine() {
+    let dir = scratch("tasks");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let from = root().join("tests/fixtures/offline/tasks");
+    for f in ["main.prom", "prom.toml"] {
+        std::fs::copy(from.join(f), project.join(f)).unwrap();
+    }
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let prom = |engine: &str, at: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(at)
+            .args(args)
+            .env("NO_COLOR", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        ran(cmd.output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    let test = ["test", "--offline", "--no-cache"];
+    let want = prom("vm", &project, &test);
+    assert_eq!(want.code, Some(0), "{want:?}");
+    assert!(
+        want.stdout.contains("9 passed, 0 failed, 0 skipped"),
+        "{want:?}"
+    );
+    for engine in &engines[1..] {
+        let got = prom(engine, &project, &test);
+        assert_eq!(
+            (got.code, &got.stdout),
+            (want.code, &want.stdout),
+            "{engine}: {got:?}"
+        );
+    }
+
+    // A program: workers on a pool, and, given `stuck`, a deadlock.
+    let program = dir.join("program");
+    std::fs::create_dir_all(&program).unwrap();
+    std::fs::write(
+        program.join("prom.toml"),
+        "[project]\nname = \"pool\"\n\n[program]\nmain = \"/main.main\"\n\n[permissions]\ntasks = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        program.join("main.prom"),
+        r#"flow main, gives integer:
+    set args to program arguments
+    if count of args is 1:
+        run stuck
+    set jobs to channel of integer
+    set results to channel of integer
+    set workers to an empty list
+    for each w from 1 to 4:
+        add start run square with jobs: jobs, results: results to workers
+    for each n from 1 to 100:
+        send n to jobs
+    close jobs
+    set total to 0
+    for each n from 1 to 100:
+        set total to total + (receive from results otherwise 0)
+    for each w in workers:
+        set k to wait for w
+    write total as text + "\n" to standard output
+    finish with 0
+
+flow square jobs as channel of integer and results as channel of integer, gives integer:
+    for each n in jobs:
+        send n * n to results
+    finish with 0
+
+flow stuck:
+    set a to channel of text
+    set b to channel of text
+    set t to start run echo with from: a, into: b
+    set r to receive from b
+    write r otherwise "none" to standard output
+
+flow echo from as channel of text and into as channel of text, gives integer:
+    for each v in from:
+        send v to into
+    finish with 1
+"#,
+    )
+    .unwrap();
+    // `t` is not used after its start: letting it go waits for it there
+    // (spec/system.md §11.2), before `receive from b`.
+    let deadlock = "error: every task is waiting, and none can go on: `echo` (line 34) waits to receive from a channel; the program, letting go of a task, waits for the task of `echo`\n";
+    let main = ["run", "main.prom", "--program", "--"];
+    for engine in &engines {
+        let r = prom(engine, &program, &main);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(0), "338350\n", ""),
+            "{engine}"
+        );
+        let mut stuck = main.to_vec();
+        stuck.push("stuck");
+        let r = prom(engine, &program, &stuck);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(1), "", deadlock),
+            "{engine}"
+        );
+    }
+
+    #[cfg(unix)]
+    if let Some(runtime) = can_build() {
+        let exe = dir.join("pool");
+        let r = std::process::Command::new(prom_exe())
+            .current_dir(&program)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&exe)
+            .env("NO_COLOR", "1")
+            .env("PROM_RT_LIB", &runtime.path)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let r = ran(std::process::Command::new(&exe).output().unwrap());
+        assert_eq!((r.code, r.stdout.as_str()), (Some(0), "338350\n"), "{r:?}");
+        let r = ran(std::process::Command::new(&exe)
+            .arg("stuck")
+            .output()
+            .unwrap());
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(1), "", deadlock),
+            "the executable"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

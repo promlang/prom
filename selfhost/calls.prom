@@ -106,7 +106,7 @@ flow shown_builtin name as text, gives text:
 flow arity name as text, gives integer:
     if name is one of "project folder", "current folder", "temporary folder", "user cache folder", "time now", "clock now", "program arguments", "program path", "environment variables", "standard input", "standard output", "standard error":
         finish with 0
-    if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from", "run command, waiting at most", "wait for, waiting at most":
+    if name is one of "write to file", "write to file, private", "append to file", "move file", "move folder", "copy file", "write to", "read up to bytes from", "run command, waiting at most", "wait for, waiting at most", "channel of, holding", "send", "receive from, waiting at most":
         finish with 2
     if name is one of "part", "bytes of", "set item":
         finish with 3
@@ -169,7 +169,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         otherwise:
             set name to ""
         set fixed to run fixed_kind with name: name
-        set known to name is one of all or name is one of system_ops
+        set task_ops to run task_names
+        set known to name is one of all or name is one of system_ops or name is one of task_ops
         if not known and fixed is "":
             set note to "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
             set span to run values.span_of with scene: scene, value: function of value
@@ -224,6 +225,8 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
             finish with run type_of_sum with scene: scene, w: w, args: args
         if name is "sort":
             finish with run type_of_sort with scene: scene, w: w, args: args
+        if name is one of task_ops:
+            finish with run type_of_task_call with scene: scene, w: w, name: name, args: args, value: value
         if name is one of "try", "or stop" or name is one of system_ops:
             finish with run type_of_system_call with scene: scene, w: w, name: name, args: args, value: value
         if fixed is not "" or name is one of "empty bytes", "as bytes", "digest of", "byte of", "bytes of", "byte":
@@ -512,7 +515,11 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             set span to run values.span_of with scene: scene, value: a
             set now to run values.err with scene: scene, w: now, code: "E0401", at: span, message: "`try` goes only before an operation that can fail for reasons outside the program", notes: ["those are the operations on files, folders and streams, such as `read text of file`, `write v to file p` and `open file p for reading`, and `n random bytes`; a flow's `stop` and the program's own mistakes, such as an item past the end of a list, are not caught (spec/system.md §6.4)"]
             finish with now with ty: "unknown"
-        finish with now with ty: "outcome of " + ty of now
+        set tried to ty of now
+        if operation is "receive from, waiting at most" and tried starts with "optional ":
+            # `missing` is a failure then (`"timed out"`, `"closed"`).
+            set tried to characters 10 to (length of tried) of tried
+        finish with now with ty: "outcome of " + tried
     if name is "or stop":
         set a_2 to first of args
         set now to run values.type_of with scene: scene, w: w, value: a_2
@@ -533,6 +540,8 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
         if standard is not "":
             set sig to sig with uses: "uses standard streams", browser: standard is not "standard input"
     set now to w
+    set task_gives to ""
+    set channel_closed to no
     set i to 0
     for each a in args:
         set i to i + 1
@@ -550,8 +559,18 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
             if want is "process":
                 set fits to fits or t_2 is "process"
                 set needs to "a process, made with `start command`"
+                if name is "wait for":
+                    set needs to "a process, made with `start command`, or a task, made with `start run`"
+                    if t_2 starts with "task of ":
+                        # `wait for t` (spec/system.md §12.3).
+                        set fits to yes
+                        set task_gives to characters 9 to (length of t_2) of t_2
             else if want is "stream":
                 set fits to fits or t_2 is "stream"
+                if name is "close" and t_2 starts with "channel of ":
+                    # `close c` (spec/system.md §12.2).
+                    set fits to yes
+                    set channel_closed to yes
                 if name is "is a terminal":
                     set needs to "a stream, such as `standard output`"
             else:
@@ -562,6 +581,18 @@ flow type_of_system_call scene as checker.scene and w as statements.walk and nam
                 set shown_2 to run values.shown with ty: t_2
                 set words to run shown_builtin
                 set now to run values.err with scene: scene, w: now, code: "E0250", at: span_2, message: "`" + words + "` needs " + needs + ", found " + shown_2, notes: an empty list
+    if task_gives is not "" or channel_closed:
+        # On a task or a channel (spec/system.md §12): what tasks do.
+        set sig to sig with uses: "", browser: no
+        if task_gives is not "":
+            set sig to sig with gives: task_gives
+            set now to run task_used with w: now, marker: "\u{1}waits for a task"
+        if browser of symbols of scene:
+            set span_4 to run values.span_of with scene: scene, value: value
+            set words_4 to run shown_builtin
+            set why_4 to run tasks_why
+            set now to run values.err with scene: scene, w: now, code: "E0421", at: span_4, message: "`" + words_4 + "` cannot run in the browser playground", notes: [why_4]
+        finish with now with ty: gives of sig
     # `close s` gives the stream away (spec/system.md §8.5): it can't be
     # used after.
     # Closing a field (`close input of p`) only lends what holds it.
@@ -611,6 +642,8 @@ flow system_operation value as values.expr, gives text:
     when value is "call":
         set callee to function of value
         when callee is "name":
+            if name of callee is one of "send", "receive from, waiting at most":
+                finish with name of callee
             set names to run system_names
             if name of callee is one of names:
                 set sig to run system_signature with name: name of callee
@@ -660,7 +693,7 @@ flow variable_granted name as text and grants as list of text and fold as yes/no
 # be one it grants. A name worked out while running is checked then.
 flow outside_environment scene as checker.scene and w as statements.walk and args as list of values.expr and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
     set written to ""
     set is_text to no
     set at to value
@@ -733,7 +766,7 @@ flow program_granted name as text and grants as list of text and fold as yes/no,
 # A path, or a program worked out while running, is checked then.
 flow outside_programs scene as checker.scene and w as statements.walk and command as values.expr and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
     set program to run written_program with command: command
     set written to ""
     if program is not missing:
@@ -773,7 +806,7 @@ flow in_folder full as text and folder as text, gives yes/no:
 # checked then.
 flow outside_path scene as checker.scene and w as statements.walk and path as values.expr and need as text and value as values.expr, gives statements.walk:
     set grants to permissions of symbols of scene
-    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no }
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
     set written to ""
     set is_text to no
     when path is "text":
@@ -1092,3 +1125,157 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
         set shown to run values.shown with ty: t
         set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`item` needs a list, found " + shown, notes: an empty list
     finish with now with ty: "unknown"
+
+
+# ----- tasks, channels and shared cells -----
+
+# The built-ins of tasks, channels and shared cells (spec/system.md §12),
+# by the names the parser gives them. `wait for` and `close` are the system
+# layer's, on a task and a channel too.
+flow task_names, gives list of text:
+    finish with "channel of", "channel of, holding", "send", "receive from", "receive from, waiting at most", "shared", "snapshot of", "change" and "start run"
+
+# Why the browser playground cannot do what tasks do (E0421).
+flow tasks_why, gives text:
+    finish with "the playground runs one thing at a time: run the program with `prom run` to start tasks, make channels and shared cells (spec/system.md §16.3)"
+
+# The walk with `marker` among what its flow does (`system`): `runs tasks`,
+# or a way of waiting (`\u{1}` and what it does, as E0415 says it), which
+# no `change` block may do (spec/system.md §12.5). Markers are not shown.
+flow task_used w as statements.walk and marker as text, gives statements.walk:
+    if marker is one of system of w:
+        finish with w
+    finish with w with system: system of w + [marker]
+
+# The type of what a channel, task or cell holds, from the type of one
+# (`channel of text` gives `text`); `unknown` when `ty` is not one, and
+# E0250 when it is neither that nor `unknown`.
+flow handle_item scene as checker.scene and w as statements.walk and prefix as text and arg as values.expr and needs as text, gives statements.walk:
+    set t to ty of w
+    if t starts with prefix:
+        finish with w with ty: characters (length of prefix + 1) to (length of t) of t
+    if t is not "unknown":
+        set span to run values.span_of with scene: scene, value: arg
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: w, code: "E0250", at: span, message: needs + ", found " + shown, notes: an empty list
+        finish with now with ty: "unknown"
+    finish with w with ty: "unknown"
+
+# The calls of tasks, channels and shared cells (spec/system.md §12): their
+# types, E0420 without `tasks = true`, E0421 in the browser playground,
+# and what each adds to what its flow does (`task_used`).
+flow type_of_task_call scene as checker.scene and w as statements.walk and name as text and args as list of values.expr and value as values.expr, gives statements.walk:
+    set now to w
+    set ty to "nothing"
+    set marker to ""
+    set needs_grant to no
+    if name is one of "channel of", "channel of, holding":
+        # The first value is a `table of X` that only carries `X`.
+        set now to run values.type_of with scene: scene, w: now, value: first of args
+        set carried to ty of now
+        set ty to "channel of unknown"
+        if carried starts with "table of ":
+            set ty to "channel of " + characters 10 to (length of carried) of carried
+        if name is "channel of, holding":
+            set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "integer"
+        set needs_grant to yes
+    else if name is "send":
+        set now to run values.type_of with scene: scene, w: now, value: item 2 of args
+        set now to run handle_item with scene: scene, w: now, prefix: "channel of ", arg: item 2 of args, needs: "`send v to c` needs a channel, made with `channel of`"
+        set now to run values.check_expr with scene: scene, w: now, value: first of args, expected: ty of now
+        # An owned handle sent is given away (spec/system.md §12.2).
+        set sent to first of args
+        when sent is "name" or "field":
+            set now to run values.give_away with scene: scene, w: now, value: sent, how: "sent on a channel"
+        otherwise:
+            set now to now
+        set marker to "\u{1}sends on a channel"
+    else if name is one of "receive from", "receive from, waiting at most":
+        set now to run values.type_of with scene: scene, w: now, value: first of args
+        set now to run handle_item with scene: scene, w: now, prefix: "channel of ", arg: first of args, needs: "`receive from` needs a channel, made with `channel of`"
+        set item to ty of now
+        set ty to "unknown"
+        if item is not "unknown":
+            set ty to "optional " + item
+        if name is "receive from, waiting at most":
+            set now to run builtin_arg with scene: scene, w: now, name: name, arg: item 2 of args, want: "integer"
+        set marker to "\u{1}receives from a channel"
+    else if name is "shared":
+        set now to run values.type_of with scene: scene, w: now, value: first of args
+        set ty to "shared cell of " + ty of now
+        set needs_grant to yes
+    else if name is "snapshot of":
+        set now to run values.type_of with scene: scene, w: now, value: first of args
+        set now to run handle_item with scene: scene, w: now, prefix: "shared cell of ", arg: first of args, needs: "`snapshot of` needs a shared cell, made with `shared`"
+        set ty to ty of now
+    else if name is "change":
+        set now to run values.type_of with scene: scene, w: now, value: first of args
+        set now to run handle_item with scene: scene, w: now, prefix: "shared cell of ", arg: first of args, needs: "`change` needs a shared cell, made with `shared`"
+        set ty to ty of now
+        set marker to "\u{1}changes a shared cell"
+    else:
+        # `start run f with ...`: a task of what `f` gives. The handles
+        # written after `with` are given to the task (spec/system.md
+        # §11.2).
+        set started to first of args
+        set now to run values.type_of with scene: scene, w: now, value: started
+        set gives to ty of now
+        set ty to "task of " + gives
+        when started is "run":
+            set how to "given to the task of `" + target of started + "`"
+            set passed to an empty list
+            for each a in arguments of started:
+                add name of a to passed
+                set given to value of a
+                when given is "name" or "field":
+                    set now to run values.give_away with scene: scene, w: now, value: given, how: how
+                otherwise:
+                    set now to now
+            # And those passed by their own name: the flow run is the last
+            # one the walk met (`values.check_run`).
+            set inputs to run run_inputs with scene: scene, w: now
+            for each input in inputs:
+                if not (input is one of passed):
+                    set by_name to values.expr.name { line: line of started, col: col of started, end_line: line of started, end_col: col of started, name: input }
+                    set now to run values.give_away with scene: scene, w: now, value: by_name, how: how
+        otherwise:
+            set now to now
+        set needs_grant to yes
+        set marker to "\u{1}starts a task"
+    if needs_grant:
+        set now to run task_used with w: now, marker: "runs tasks"
+    if marker is not "":
+        set now to run task_used with w: now, marker: marker
+    if browser of symbols of scene:
+        set span to run values.span_of with scene: scene, value: value
+        set words to run shown_builtin
+        set why to run tasks_why
+        set now to run values.err with scene: scene, w: now, code: "E0421", at: span, message: "`" + words + "` cannot run in the browser playground", notes: [why]
+    else if needs_grant:
+        set now to run outside_tasks with scene: scene, w: now, value: value
+    finish with now with ty: ty
+
+# The inputs of the flow the walk ran last (`values.check_run`), by name.
+flow run_inputs scene as checker.scene and w as statements.walk, gives list of text:
+    if count of calls of w is 0:
+        finish with an empty list
+    set key to last of calls of w split by " "
+    set home to first of key
+    set name to last of key
+    set syms to symbols of scene
+    set found_info to (syms.flows[home] otherwise table of checker.flow_info)[name]
+    set info to found_info otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0, takes: an empty list }
+    finish with inputs of info
+
+# E0420 (spec/system.md §7.2, §12.3) for what makes tasks, channels and
+# shared cells: they need `tasks = true` under `[permissions]`.
+flow outside_tasks scene as checker.scene and w as statements.walk and value as values.expr, gives statements.walk:
+    set grants to permissions of symbols of scene
+    set g to grants otherwise checker.permissions { reads: an empty list, writes: an empty list, environment: an empty list, programs: an empty list, root: "", home: "", drive: "", fold: no, tasks: no }
+    if tasks of g:
+        finish with w
+    set grant to "add `tasks = true` under `[permissions]` in prom.toml"
+    if not (has_config of symbols of scene):
+        set grant to "run it with `prom run --allow tasks`, or make it a project: a prom.toml with `tasks = true` under `[permissions]`"
+    set span to run values.span_of with scene: scene, value: value
+    finish with run values.err with scene: scene, w: w, code: "E0420", at: span, message: "this runs tasks, and the project does not grant it", notes: ["a program starts tasks, makes channels and shared cells only when it is granted: " + grant]

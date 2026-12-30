@@ -91,6 +91,7 @@ permissions has:
     home: text            "the home folder (`~`), whole; empty when it is not known"
     drive: text           "on Windows, the drive a path written from `/` is on (`/c:`); empty elsewhere"
     fold: yes/no          "whether paths are compared in lower case (Windows)"
+    tasks: yes/no         "whether it may start tasks, make channels and shared cells (spec/system.md §12.3)"
 
 # A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
 # is in no file (a file that cannot be read, E0200) has no `file` and no
@@ -432,6 +433,13 @@ type_node is one of:
         end_line: integer
         end_col: integer
         name: text
+    handle_type has:
+        line: integer
+        col: integer
+        end_line: integer
+        end_col: integer
+        handle: text         "`channel`, `task` or `shared cell` (spec/system.md §12)"
+        item: type_node
 
 # `name: value` after `run f with` or `hand over to f with`.
 argument has:
@@ -542,12 +550,17 @@ flow report_of project as project and w as walked, gives report:
             set more to no
             for each c in calls[key] otherwise an empty list:
                 for each s in system[c] otherwise an empty list:
-                    if not (s is one of mine):
+                    if not (s is one of mine) and not s starts with "\u{2}":
                         add s to mine
                         set more to yes
             if more:
                 set system[key] to mine
                 set growing to yes
+
+    # E0415 (spec/system.md §12.5): a `change` block that runs a flow
+    # that waits, at any depth.
+    set waiting_changes to run changes_wait with units: units, system: system, ai: ai
+    set found to found + waiting_changes
 
     # The modules reported on, and their problems.
     set focus to run focus with project: project, uses: uses
@@ -563,7 +576,11 @@ flow report_of project as project and w as walked, gives report:
                     for each s in steps[key] otherwise an empty list:
                         if not (name of s is one of names):
                             add name of s to names
-                    add { name: name of d, uses_ai: ai has key, system: system[key] otherwise an empty list, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
+                    set shown_system to an empty list
+                    for each u in system[key] otherwise an empty list:
+                        if not (u starts with "\u{1}" or u starts with "\u{2}"):
+                            add u to shown_system
+                    add { name: name of d, uses_ai: ai has key, system: shown_system, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
             add { name: module, file: file of book of scene of unit, flows: flows } to summaries
     set syntax to an empty list
     for each m in modules of project:
@@ -583,6 +600,35 @@ flow report_of project as project and w as walked, gives report:
         diagnostics: problems
         modules: summaries
         errors_elsewhere: errors_elsewhere
+
+# E0415 for each `change` block that runs a flow that waits or asks the AI
+# (spec/system.md §12.5), from the entries `statements.check_change` left
+# in what each flow does (`system`, every flow's at any depth): `\u{2}`,
+# where the block's `change` is, and the flows it runs, `\u{3}` between.
+flow changes_wait units as list of unit and system as table of list of text and ai as table of yes/no, gives list of diagnostic:
+    set out to an empty list
+    for each unit in units:
+        set module to module of scene of unit
+        for each d in declarations of unit:
+            if d is "flow":
+                for each u in system[module + " " + name of d] otherwise an empty list:
+                    if u starts with "\u{2}":
+                        set parts to characters 2 to (length of u) of u split by "\u{3}"
+                        set what to ""
+                        for each k from 5 to count of parts:
+                            set c to item k of parts
+                            if what is "":
+                                for each v in system[c] otherwise an empty list:
+                                    if what is "":
+                                        set waits to run statements.waits_by with done: v
+                                        if waits is not "":
+                                            set what to "runs `" + (last of (c split by " ")) + "`, which " + waits
+                                if what is "" and ai has c:
+                                    set what to "runs `" + (last of (c split by " ")) + "`, which asks the AI"
+                        if what is not "":
+                            set at to places.span { line: item 1 of parts as integer otherwise 0, col: item 2 of parts as integer otherwise 0, end_line: item 3 of parts as integer otherwise 0, end_col: item 4 of parts as integer otherwise 0 }
+                            add run problem with book: book of scene of unit, code: "E0415", at: at, message: "a `change` block holds its cell until it ends, so it must not wait, and this one " + what, notes: ["do it before or after the block (spec/system.md §12.5)"] to out
+    finish with out
 
 # The report of a project whose files are given as text (`sources`), each
 # with what the lexer and the parser gave for it when that is known: the
@@ -1316,6 +1362,11 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
         # `outcome of X` (spec/system.md §6.2).
         set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
         finish with { ty: "outcome of " + ty of inner, diagnostics: diagnostics of inner }
+    when type is handle_type:
+        # `channel of X`, `task of X`, `shared cell of X` (spec/system.md
+        # §12).
+        set inner_2 to run resolve_type with scene: scene, type: item of type, quiet: quiet
+        finish with { ty: handle of type + " of " + ty of inner_2, diagnostics: diagnostics of inner_2 }
     when type is one_of_type:
         set found to an empty list
         if not quiet:

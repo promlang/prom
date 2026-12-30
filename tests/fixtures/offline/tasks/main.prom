@@ -1,0 +1,205 @@
+# Tasks, channels and shared cells (spec/system.md §12): a pool of workers
+# fed by a channel, a pipeline, a counter and a memo table in shared
+# cells, tasks kept and waited for, and what fails. Every result is the
+# same on every run, whatever order the tasks run in.
+
+checked has:
+    path: text
+    size: integer
+
+# A pool of workers: each takes paths from `jobs` until it is closed, and
+# sends what it found to `results`.
+flow check_all files as list of text and workers as integer, gives list of checked:
+    set jobs to channel of text, holding 4
+    set results to channel of checked
+    for each n from 1 to workers:
+        start run check_worker with jobs: jobs, results: results
+    for each f in files:
+        send f to jobs
+    close jobs
+    set found to an empty list
+    for each n from 1 to count of files:
+        set r to receive from results
+        if r is not missing:
+            add r to found
+    finish with found sorted by path
+
+flow check_worker jobs as channel of text and results as channel of checked:
+    for each path in jobs:
+        send { path: path, size: length of path } to results
+
+flow pool, gives list of text:
+    set files to an empty list
+    for each n from 1 to 40:
+        add "file " + n as text to files
+    set found to run check_all with files: files, workers: 4
+    set out to an empty list
+    for each c in items 1 to 3 of found:
+        add path of c + ": " + size of c as text to out
+    add count of found as text to out
+    finish with out
+
+# A pipeline: one task doubles what comes in and sends it on, in order.
+# What it sends waits in `outbox` until all is sent: with room for one
+# value there, the two would wait for each other (a deadlock).
+flow doubled numbers as list of integer, gives list of integer:
+    set inbox to channel of integer, holding 1
+    set outbox to channel of integer
+    set t to start run doubler with inbox: inbox, outbox: outbox
+    for each n in numbers:
+        send n to inbox
+    close inbox
+    set out to an empty list
+    for each v in outbox:
+        add v to out
+    set ended to wait for t
+    add ended to out
+    finish with out
+
+flow doubler inbox as channel of integer and outbox as channel of integer, gives integer:
+    set seen to 0
+    for each n in inbox:
+        send n * 2 to outbox
+        set seen to seen + 1
+    close outbox
+    finish with seen
+
+# A counter shared by tasks started on lines of their own, which are all
+# waited for before `bump_all` finishes.
+flow counted, gives integer:
+    set c to shared 0
+    run bump_all with c: c, tasks: 8
+    finish with snapshot of c
+
+flow bump_all c as shared cell of integer and tasks as integer:
+    for each n from 1 to tasks:
+        start run bump with c: c, times: 200
+
+flow bump c as shared cell of integer and times as integer:
+    for each k from 1 to times:
+        change c as v:
+            set v to v + 1
+
+# A memo table in a cell: each task adds its own keys.
+flow memo, gives list of text:
+    set seen to shared table of integer
+    set tasks to an empty list
+    for each n from 1 to 4:
+        add start run remember with seen: seen, n: n to tasks
+    for each t in tasks:
+        set ignored to wait for t
+    set counts to snapshot of seen
+    set out to an empty list
+    for each k in keys of counts sorted:
+        add k + "=" + (counts[k] otherwise 0) as text to out
+    finish with out
+
+flow remember seen as shared cell of table of integer and n as integer, gives integer:
+    for each k from 1 to n:
+        change seen as t:
+            set t["key " + k as text] to (t["key " + k as text] otherwise 0) + 1
+    finish with n
+
+# Tasks kept in a list, each waited for in turn.
+flow squares, gives list of integer:
+    set tasks to an empty list
+    for each n from 1 to 5:
+        add start run square with n: n to tasks
+    set out to an empty list
+    for each t in tasks:
+        add wait for t to out
+    finish with out
+
+flow square n as integer, gives integer:
+    finish with n * n
+
+flow stopping n as integer, gives integer:
+    if n is more than 2:
+        stop with "too big: " + n as text
+    finish with n
+
+# What fails: a task that stopped, a channel with nothing in it, one
+# closed.
+flow failures, gives list of text:
+    set out to an empty list
+    set t to start run stopping with n: 5
+    set r to try wait for t
+    if r is failed:
+        add kind of problem of r as text + ": " + message of problem of r to out
+    set t2 to start run stopping with n: 1
+    set r2 to try wait for t2
+    if r2 is done:
+        add "done: " + value of r2 as text to out
+    set c to channel of integer, holding 1
+    set w to try receive from c, waiting at most 5
+    if w is failed:
+        add kind of problem of w as text to out
+    send 7 to c
+    close c
+    set w2 to try receive from c, waiting at most 5
+    if w2 is done:
+        add "still there: " + value of w2 as text to out
+    set w3 to try receive from c, waiting at most 5
+    if w3 is failed:
+        add kind of problem of w3 as text to out
+    set gone to receive from c
+    add (gone is missing) as text to out
+    set s to try send 3 to c
+    if s is failed:
+        add "send: " + kind of problem of s as text to out
+    finish with out
+
+flow untried, gives integer:
+    set t to start run stopping with n: 5
+    set r to wait for t
+    finish with r
+
+# A task started on a line of its own that stops stops its starter, once
+# every task it started has ended.
+flow own_line_stop, gives integer:
+    set c to shared 0
+    start run bump with c: c, times: 50
+    start run stopping with n: 9
+    finish with 1
+
+# Tasks that start tasks.
+flow nested, gives integer:
+    set t to start run fan with depth: 3
+    finish with wait for t
+
+flow fan depth as integer, gives integer:
+    if depth is 0:
+        finish with 1
+    set a to start run fan with depth: depth - 1
+    set b to start run fan with depth: depth - 1
+    set x to wait for a
+    set y to wait for b
+    finish with x + y
+
+test "a pool of workers" for pool:
+    expect result: "file 1: 6", "file 10: 7", "file 11: 7" and "40"
+
+test "a pipeline" for doubled:
+    numbers: 1, 2, 3, 4 and 5
+    expect result: 2, 4, 6, 8, 10 and 5
+
+test "a shared counter" for counted:
+    expect result: 1600
+
+test "a memo table" for memo:
+    expect result: "key 1=4", "key 2=3", "key 3=2" and "key 4=1"
+
+test "tasks in a list" for squares:
+    expect result: 1, 4, 9, 16 and 25
+
+test "what fails" for failures:
+    expect result: "other: too big: 5", "done: 1", "timed out", "still there: 7", "closed", "yes" and "send: closed"
+
+test "a task that stopped, waited for" for untried:
+    expect stop: "too big: 5"
+
+test "a task of a line of its own that stopped" for own_line_stop:
+    expect stop: "too big: 9"
+
+test "tasks that start tasks" for nested:
+    expect result: 8

@@ -1160,7 +1160,7 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 ))?))?,
                 Gives::Details => find(Type::Builtin(crate::types::Builtin::Details))?,
                 Gives::MaybeText => find(Type::Optional(text))?,
-                Gives::Stream | Gives::Process => find(Type::Dyn)?,
+                Gives::Stream | Gives::Process | Gives::Dyn => find(Type::Dyn)?,
                 Gives::Finished => find(Type::Builtin(crate::types::Builtin::Finished))?,
                 Gives::TextTable => find(Type::Table(text, crate::ast::Keys::Text))?,
                 Gives::Nothing => find(Type::Nothing)?,

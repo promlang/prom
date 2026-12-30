@@ -1,0 +1,13 @@
+# expect: E0420
+# Tasks, channels and shared cells need `tasks = true` under
+# `[permissions]` (spec/system.md §7.2, §12.3): without it, each phrase
+# that makes one is an error at its line.
+flow counted, gives integer:
+    set c to shared 0
+    set jobs to channel of integer, holding 2
+    set t to start run doubled with n: 2
+    send 1 to jobs
+    finish with (wait for t) + (snapshot of c)
+
+flow doubled n as integer, gives integer:
+    finish with n * 2

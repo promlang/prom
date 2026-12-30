@@ -1434,6 +1434,65 @@ flow numbered lines as text, gives text:
 - `prom check` shows `runs programs` after `system`. The playground runs
   no program (E0421).
 
+### 5.21. Tasks, channels and shared cells (advanced)
+
+A program can do several things at once (spec/system.md §12): a **task**
+runs a flow beside the one that started it, a **channel** carries values
+from one task to another, and a **shared cell** holds one value that
+tasks change one at a time.
+
+```prom
+flow squares numbers as list of integer, gives integer:
+    set jobs to channel of integer
+    set results to channel of integer
+    for each w from 1 to 4:
+        start run square_all with jobs: jobs, results: results
+    for each n in numbers:
+        send n to jobs
+    close jobs
+    set total to 0
+    for each n in numbers:
+        set total to total + (receive from results otherwise 0)
+    finish with total
+
+flow square_all jobs as channel of integer and results as channel of integer:
+    for each n in jobs:
+        send n * n to results
+```
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `start run f with ...` | task of X | runs `f` as a task, and goes on; `X` is what `f` gives |
+| `wait for t` | X | waits for the task to end, and gives what it gave (it stops if the task stopped) |
+| `channel of X` | channel of X | a channel with no limit |
+| `channel of X, holding n` | channel of X | one that holds at most `n` values: `send` waits for room |
+| `send v to c` | | puts `v` in the channel |
+| `receive from c` | X, optional | the next value; `missing` once the channel is closed and empty |
+| `receive from c, waiting at most n` | X, optional | the same, waiting at most `n` ms |
+| `for each v in c:` | | each value, until the channel is closed and empty |
+| `close c` | | no more values; `send` after it fails with kind `"closed"` |
+| `shared v` | shared cell of X | a cell holding `v` |
+| `change c as x:` | | one task at a time: `x` holds the value, and the cell holds what `x` holds at the end |
+| `snapshot of c` | X | the value it holds now |
+
+- **A task on a line of its own** (`start run f with ...`) belongs to the
+  flow that started it, which waits for all of them as it finishes; if one
+  stopped, the flow stops with its message. A task kept in a name is a
+  handle (E0410): `wait for` it, or the program waits for it where it is
+  let go.
+- **`try`** goes before `send`, `wait for t` and `receive from c, waiting
+  at most n`; they fail with kind `"closed"`, `"timed out"` or the task's
+  own problem.
+- **Nothing in a `change` block may wait** (E0415): no `send`, `receive`,
+  `wait for`, other `change`, `start run`, files, programs or `ask`, in it
+  or in the flows it runs. So cells never deadlock.
+- **A deadlock is an error**: when every task waits on a channel or on
+  another task, the run stops and names each wait (`every task is
+  waiting, and none can go on: ...`).
+- **Tasks need a grant**: `tasks = true` under `[permissions]`, or `prom
+  run --allow tasks` for a single file (E0420 without). `prom check` shows
+  `runs tasks` after `system`. The playground runs no task (E0421).
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.

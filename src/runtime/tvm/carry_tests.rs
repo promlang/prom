@@ -113,6 +113,12 @@ fn processes() -> Vec<(String, String)> {
     fixture("processes", &["main.prom", "prom.toml", "child.prom"])
 }
 
+/// The offline tests of tasks, channels and shared cells (spec/system.md
+/// §12).
+fn tasks() -> Vec<(String, String)> {
+    fixture("tasks", &["main.prom", "prom.toml"])
+}
+
 /// The folder of the offline fixture `name`.
 fn fixture_dir(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -297,6 +303,7 @@ fn a_carried_program_is_the_program_made() {
         files(),
         program(),
         processes(),
+        tasks(),
     ] {
         let here = lowered_here(&files);
         let bytes = lowered_of(&here);
@@ -403,6 +410,17 @@ fn a_carried_program_runs_as_the_program_made() {
         (program(), "arguments_in_a_test", serde_json::json!({})),
         (program(), "variables", serde_json::json!({})),
         (program(), "streams", serde_json::json!({})),
+        (tasks(), "pool", serde_json::json!({})),
+        (
+            tasks(),
+            "doubled",
+            serde_json::json!({"numbers": [1, 2, 3]}),
+        ),
+        (tasks(), "counted", serde_json::json!({})),
+        (tasks(), "memo", serde_json::json!({})),
+        (tasks(), "failures", serde_json::json!({})),
+        (tasks(), "own_line_stop", serde_json::json!({})),
+        (tasks(), "nested", serde_json::json!({})),
     ];
     for (files, name, inputs) in cases {
         let mut here = lowered_here(&files);
@@ -503,6 +521,7 @@ fn bytes_that_are_not_a_lowered_program_are_refused() {
         files(),
         program(),
         processes(),
+        tasks(),
     ] {
         let here = lowered_here(&files);
         let good = lowered_of(&here);

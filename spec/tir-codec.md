@@ -429,7 +429,7 @@ width, a float of 1 or 2 bytes or not signed, big endian without its order.
 
 An operation of the system (`runtime::system::Op::code`) is n = 2 × the
 operation + 1 if it is tried (`try`, giving an outcome). The operations
-(typed.md §6.81, §6.83, §6.88, §6.90), with the values each takes:
+(typed.md §6.81, §6.83, §6.88, §6.90, §6.92), with the values each takes:
 
 | Operation | Written | Takes |
 |---|---|---|
@@ -491,10 +491,29 @@ operation + 1 if it is tried (`try`, giving an outcome). The operations
 | 55 | `wait for p` | p |
 | 56 | `wait for p, waiting at most n` | p, n |
 | 57 | `end process p` (never tried) | p |
+| 58 | `channel of X` (never tried) | |
+| 59 | `channel of X, holding n` (never tried) | n |
+| 60 | `send v to c` | v, c, where |
+| 61 | `receive from c` (never tried) | c, where |
+| 62 | `receive from c, waiting at most n` | c, n, where |
+| 63 | `wait for t`, on a task | t, where |
+| 64 | `shared v` (never tried) | v |
+| 65 | `snapshot of c` (never tried) | c |
+| 66 | `change c as x:` taken (never tried) | c |
+| 67 | the end of `change c as x:` (never tried) | the hold, x |
+| 68 | the tasks of a flow, as it starts (never tried) | |
+| 69 | waiting for the tasks of a flow, as it finishes (never tried) | the tasks, where |
 
-Refused: n of 116 or more, and n odd (tried) for an operation never tried.
-A stream (`s`) and a process (`p`) are `dyn` values: they have no type
-code of their own.
+`where` is a text, `` `f` (line n) ``, that names the wait in the message of
+a deadlock (spec/system.md §12, *As built (S8)*).
+
+Refused: n of 140 or more, and n odd (tried) for an operation never tried.
+A stream (`s`), a process (`p`), a channel (`c`), a task (`t`) and a shared
+cell are `dyn` values: they have no type code of their own. `start run f
+with ...` is a built-in on `dyn` values (`dynop` 10), named `start run`
+(the flow, as an integer: its module × 2³² + its declaration, then the
+values of its inputs) or `start run in` (the same after the tasks of the
+flow that starts it, for a task on a line of its own).
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a
 `binop` (`u8`: 0 or, 1 and, 2 `=`, 3 `≠`, 4 `<`, 5 `≤`, 6 `>`, 7 `≥`, 8 `+`,

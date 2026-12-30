@@ -348,6 +348,11 @@ impl<'p> Replay<'p, '_> {
                         _ => id_of(self)?,
                     };
                     self.types.set_expr(e, id);
+                    if text.starts_with("channel of ") {
+                        self.types.set_handle(e, crate::types::Handle::Channel);
+                    } else if text.starts_with("task of ") {
+                        self.types.set_handle(e, crate::types::Handle::Task);
+                    }
                 }
                 ASK => {
                     let places = places.get_or_insert_with(|| Places::of(source, f));
@@ -430,6 +435,13 @@ impl<'p> Replay<'p, '_> {
             "stream" => Type::Dyn,
             // A child process (spec/system.md §10.2), a handle too.
             "process" => Type::Dyn,
+            // Channels, tasks and shared cells (spec/system.md §12).
+            _ if text.starts_with("channel of ")
+                || text.starts_with("task of ")
+                || text.starts_with("shared cell of ") =>
+            {
+                Type::Dyn
+            }
             _ => {
                 if let Some(inner) = text.strip_prefix("list of ") {
                     Type::List(self.ty(inner)?)

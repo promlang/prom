@@ -2060,6 +2060,7 @@ fn permissions_record(p: &Project) -> Value {
         ("home", Value::text(home)),
         ("drive", Value::text(crate::permissions::drive(&p.root))),
         ("fold", Value::Bool(cfg!(windows))),
+        ("tasks", Value::Bool(grants.tasks)),
     ])
 }
 

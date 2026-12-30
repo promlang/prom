@@ -195,7 +195,7 @@ Where each kind ends, in short:
 | `hand_over` | as `run` |
 | `named_type` | the last part of the name |
 | `yes_no_type` | `no` |
-| `list_type`, `table_type`, `outcome_type`, `new_table` | the item type |
+| `list_type`, `table_type`, `outcome_type`, `handle_type`, `new_table` | the item type |
 | `one_of_type` | the last option |
 | `integer`, `number`, `text`, `yes_no`, `missing`, `name` | the token |
 | `field` | the field's name; written `b of a`, the end of `a` |
@@ -304,6 +304,7 @@ Example: `use /support/billing as b`
 | `one_of_type` | `one of billing, refund, "needs reply"` (only after `answer is`) | `options`: list of the answers, a quoted answer as the text it holds (`needs reply`) |
 | `table_type` | `table of number` | `item`: *type* (the type of the values); `by_integer`: bool (`table of number by integer`: keyed by integers) |
 | `outcome_type` | `outcome of text` | `item`: *type* (the type of the value when it is `done`; spec/system.md §6.2) |
+| `handle_type` | `channel of text`, `task of integer`, `shared cell of table of integer` | `handle`: `channel`, `task` or `shared cell`; `item`: *type* (what it carries, gives or holds; spec/system.md §12) |
 
 Built-in types (`text`, `number`, `integer`, and the two-word `system problem`
 and `problem kind`) are `named_type` like any other.

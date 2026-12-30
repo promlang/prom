@@ -22,6 +22,7 @@ mod native;
 pub mod process;
 pub(crate) mod says;
 pub mod system;
+mod tasks;
 mod text_fn;
 pub mod tir;
 mod tvm;

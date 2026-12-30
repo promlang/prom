@@ -1429,6 +1429,85 @@ sockets) and no `ask`. The checker finds them as it finds permissions (§7).
 `together` may be built on the same threads, and stays deterministic: its
 branches neither share cells nor channels (E0301 already).
 
+*As built (S8)*, where the design left a choice, was silent, or said two
+things (typed.md §6.92 has the rest):
+
+- **Phrases.** `channel of X`, `channel of X, holding n`, `send v to c`,
+  `receive from c`, `receive from c, waiting at most n`, `start run f with
+  ...`, `shared v`, `snapshot of c` and `change c as x:` are built-ins
+  named by their words, like those of S4 to S7; `wait for t` and `close c`
+  are S7's, on a task and a channel too. `start` is special only before
+  `run` and a flow's name, `shared` only before a value (`shared` alone is
+  a name, `shared of x` a field), `channel` only before `of`, and `change`
+  only at the start of a line followed by a value and `as`. `try` goes
+  before `send`, `receive from c, waiting at most n` and `wait for t`.
+  `holding n` takes 1 or more; another number stops the run.
+- **Time limits** stay integer milliseconds, as S7's are: nothing in §12
+  needs durations, which still wait for the steps that need them.
+- **`receive`** gives `missing` once the channel is closed and empty;
+  `try receive from c, waiting at most n` gives an outcome of the value's
+  type, whose failure has the kind `"timed out"` or `"closed"` (both were
+  kinds already). `missing` is not sent: `send` takes a value of the
+  channel's item type, not an optional one (E0250), so that `receive`
+  never gives it for a value.
+- **What crosses** to another task (what is sent, the inputs of `start
+  run`, what a task gives, what a cell holds) is marked shared on the way
+  (typed.md §4.5). A handle given to `start run` is given away (§11.2):
+  written after `with`, or passed by its own name. A task is an owned
+  handle; a channel and a cell are shared ones. A task let go without
+  `wait for` is waited for there (§11.2, rule 4), and what it gave, or
+  the message it stopped with, is not looked at: keep a task to wait for
+  it, or start it on a line of its own.
+- **Tasks started on lines of their own** belong to the flow that started
+  them: it makes their group as it starts, and waits for all of them as
+  it finishes, any way it finishes: after the value of `finish with` is
+  worked out (as Go's deferred `wg.Wait()` runs after the `return` value
+  is), so `finish with snapshot of c` reads the cell before they end; run
+  them from a flow of their own to read it after. When one of them
+  stopped, the flow stops with the message of the first one started that
+  stopped, once all have ended. A flow that stops waits for its tasks
+  too, then stops as it would have.
+- **A `change` block takes the value out** of the cell, so that `x` holds
+  it once and `set`, `add` and `remove` change it in place (§12.5), and
+  puts back what `x` holds when the block ends, `finish` inside it
+  included. While a block holds the cell, `snapshot of` it from another
+  task waits for the block to end (short: E0415); from the block's own
+  task, it stops the run (`use the name the block gives`), as `change` on
+  the same cell does. A task that stops inside the block leaves the cell
+  empty: whatever reads it after stops with `a task stopped inside a
+  change block, ...` (Rust's poisoned mutex, without the way past it).
+- **E0415** is found as permissions are (§7): what the block does itself,
+  reported at `change`, and the flows it runs, at any depth. What waits:
+  `send`, `receive` (and `for each` over a channel), `wait for` a task,
+  `change`, `start run` (a task it starts could wait for the same cell),
+  `hold lock`, reading or writing files, running programs, the standard
+  streams, and `ask`.
+- **Deadlock.** The run counts its threads that are not waiting (the
+  program's own one, and each task's); waits that count are on a channel
+  (`receive`, `for each`, `send` waiting for room), on a task (`wait
+  for`, letting go of a task, a flow waiting for its tasks as it
+  finishes) and the end of the run (the program waiting for tasks still
+  running). Waits with a time limit, on a cell, a file lock, a process or
+  standard input do not count: each can end without another task. When
+  every thread waits in one that counts, the run stops with an error
+  (not a `stop`: `try` does not catch it): `every task is waiting, and
+  none can go on:` and each wait, sorted, `; ` between them, like ``
+  `check_worker` (line 41) waits to receive from a channel``, `` `main`
+  (line 12) waits for the task of `check_worker` `` or `the program,
+  letting go of a task, waits for the task of `f``.
+- **Permissions.** `start run`, `channel of` and `shared` need `tasks =
+  true` (`--allow tasks` for a file without `prom.toml`), E0420 without;
+  the other phrases need nothing more, since what they work on comes from
+  one of these. `prom check`'s summary says `runs tasks`.
+- **Threads.** Each running task has a thread of its own from a pool
+  (kept for the next task when its work is done; up to 64 kept idle),
+  with the large stack the program runs on (`STACK_BYTES`). `together`'s
+  branches run on the same pool, each with a deadlock watch of its own
+  (its branches share no channel, E0301).
+- **The playground** refuses every phrase of §12, and `wait for` and
+  `close` on a task or channel, with E0421; one reached anyway fails with
+  the kind `"not available"`.
+
 Grammar:
 
 ```
@@ -1947,7 +2026,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **C1** (built, PROM-175) | The user store (§15, as built §15.7) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |
 | **S6** (built, PROM-177) | The entry flow, arguments, environment, standard streams, `exit` (§9.1, §9.2, §9.4); `[program]`, `prom run --program` | the command line in prom: `cli/mod.rs` (1,515), `trace_cli.rs` (642), `fmt_cli.rs` (81); `main.rs` becomes a call into the linked prom program |
 | **S7** (built, PROM-180) | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
-| **S8** | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
+| **S8** (built, PROM-182) | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
 | **S9** | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom | `cli/serve.rs` (889) deleted; `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates |
 | **S10** | `unsafe` (§14): `[permissions] unsafe`, machine types, memory records, raw operations, atomics, foreign and exported flows, E0430 to E0433, on both engines; first user: `k_text_eq` in prom, compared with the Rust one | the way for S11 and S12 |
 | **S11** | The kernel in prom, one function per PR: the 33 `k_*` functions, `t_kernel_on`'s built-ins, `text_fn.rs`, `says.rs`, channels and cells; the kernel built from a seed (§14.4) | the kernel parts of `tvm/tnative.rs` and `tvm/kernel.rs`, `runtime/text_fn.rs`, `runtime/says.rs` |

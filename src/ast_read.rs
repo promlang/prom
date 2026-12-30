@@ -513,6 +513,12 @@ impl<'a> Reader<'a> {
             "list_type" => TypeRef::List(Box::new(self.ty(field(t, "item")?)?), span),
             "table_type" => TypeRef::Table(Box::new(self.ty(field(t, "item")?)?), keys_of(t), span),
             "outcome_type" => TypeRef::Outcome(Box::new(self.ty(field(t, "item")?)?), span),
+            // `channel of X`, `task of X`, `shared cell of X` (spec/system.md
+            // §12): `dyn` values, whose item the checker alone looks at.
+            "handle_type" => {
+                let handle = format!("{} of", str_field(t, "handle")?);
+                TypeRef::Named(self.qual(&handle, self.at(s)?)?.0)
+            }
             "one_of_type" => {
                 // `one of a, "b c", d`
                 let first = self.at(s)? + 2;

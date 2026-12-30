@@ -118,8 +118,18 @@ impl<'p> Runtime<'p, '_> {
             }
             DynOp::Builtin(k) => {
                 let values: Vec<&Value> = (0..a.len()).map(lent).collect();
-                let v = self.dyn_builtin(text(k), &values)?;
-                put(v);
+                let v = match (text(k), values.as_slice()) {
+                    // `start run f with ...` (spec/system.md §12.3): the
+                    // flow, then its inputs; on a line of its own, the
+                    // flow's tasks first.
+                    ("start run", [target, inputs @ ..]) => self.start_task(None, target, inputs),
+                    ("start run in", [group, target, inputs @ ..]) => {
+                        self.start_task(Some(group), target, inputs)
+                    }
+                    (name, _) => self.dyn_builtin(name, &values),
+                };
+                self.trace.extend(crate::runtime::tasks::take_trace());
+                put(v?);
             }
             DynOp::Record(k) => {
                 // Each value straight to its field, the names in order,

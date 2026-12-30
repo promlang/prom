@@ -1171,6 +1171,9 @@ flow type_text t as checker.type_node, gives text:
     when t is outcome_type:
         set inner to run type_text with t: item of t
         finish with "outcome of " + inner
+    when t is handle_type:
+        set inner_2 to run type_text with t: item of t
+        finish with handle of t + " of " + inner_2
     when t is one_of_type:
         set names to run names_text with names: options of t
         finish with "one of " + names
@@ -2055,6 +2058,8 @@ flow walk_type wk as walk and t as checker.type_node, gives walk:
     when t is table_type:
         finish with run walk_type with wk: wk, t: item of t
     when t is outcome_type:
+        finish with run walk_type with wk: wk, t: item of t
+    when t is handle_type:
         finish with run walk_type with wk: wk, t: item of t
     otherwise:
         finish with wk

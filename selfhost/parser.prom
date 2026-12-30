@@ -1191,6 +1191,21 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         finish with run read_type with n: { kind: "one_of_type", line: line of start, col: col of start, end_line: line of e, end_col: col of e, options: options }, after: s
     if k is "name":
         set w to run text_at with at: at of after
+        if (w is "channel" or w is "task") and k2 is "of":
+            # `channel of X`, `task of X` (spec/system.md §12).
+            set item_3 to run type_of with after: { at: at of after + 2, errors: errors of after }, one_of: no
+            if not ok of item_3:
+                finish with item_3
+            finish with run read_type with n: { kind: "handle_type", line: line of start, col: col of start, end_line: end_line of node of item_3, end_col: end_col of node of item_3, handle: w, item: item 1 of (types of item_3 otherwise an empty list) }, after: next of item_3
+        if w is "shared":
+            # `shared cell of X` (spec/system.md §12.5).
+            set cell_word to run word_is with at: at of after + 1, word: "cell"
+            set of_word to run peek with at: at of after + 2
+            if cell_word and of_word is "of":
+                set item_4 to run type_of with after: { at: at of after + 3, errors: errors of after }, one_of: no
+                if not ok of item_4:
+                    finish with item_4
+                finish with run read_type with n: { kind: "handle_type", line: line of start, col: col of start, end_line: end_line of node of item_4, end_col: end_col of node of item_4, handle: "shared cell", item: item 1 of (types of item_4 otherwise an empty list) }, after: next of item_4
         if w is "outcome" and k2 is "of":
             # `outcome of X` (spec/system.md §6.2).
             set item_2 to run type_of with after: { at: at of after + 2, errors: errors of after }, one_of: no
@@ -1359,6 +1374,8 @@ flow statement cur as cursor and after as spot, gives statement_read:
             set verb to run text_at with at: at of after
             if verb is "hold":
                 finish with run hold_statement
+            if verb is "change":
+                finish with run change_statement
             set is_action to run is_action with word: verb
             if is_action:
                 finish with run action_statement
@@ -2795,6 +2812,11 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         set word to run is_name with code: k
         if not word:
             finish with run postfix
+    set w_0 to run text_at with at: at
+    if w_0 is one of "receive", "snapshot", "shared", "channel":
+        set task_phrase to run task_phrase
+        if ok of task_phrase:
+            finish with task_phrase
     # Only `of`, a number, a text, `(` or a name can come after the first
     # word of a phrase: anything else after a name is read at once.
     set k_2 to run peek with at: at + 1
@@ -2991,7 +3013,7 @@ flow try_phrase cur as cursor and after as spot and fields as yes/no, gives valu
 # Whether a statement of files, folders or streams (spec/system.md §8,
 # §9.4) may start with `word`.
 flow is_action word as text, gives yes/no:
-    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close", "exit", "end"
+    finish with word is one of "write", "append", "make", "move", "copy", "delete", "touch", "flush", "close", "exit", "end", "send"
 
 # Whether `, private` (spec/system.md §8.2) is at `at`.
 flow private_follows cur as cursor and at as integer, gives yes/no:
@@ -3058,6 +3080,20 @@ flow action_value cur as cursor and after as spot, gives value_read:
             finish with no_action
         set e_2 to run end_of with at: at of next of stream - 1
         finish with run builtin_call with name: "write to", word: at, from: start, to: e_2, arguments: [value of value, value of stream], after: next of stream
+    when w is "send":
+        # `send v to c` (spec/system.md §12.2).
+        set sent to run expression with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no
+        if not ok of sent:
+            finish with no_action
+        set to_word to run peek with at: at of next of sent
+        set starts_7 to run value_starts with at: at of next of sent + 1
+        if to_word is not "to" or not starts_7:
+            finish with no_action
+        set channel to run expression with after: { at: at of next of sent + 1, errors: errors of next of sent }, whole: "", in_list: no
+        if not ok of channel:
+            finish with no_action
+        set e_7 to run end_of with at: at of next of channel - 1
+        finish with run builtin_call with name: "send", word: at, from: start, to: e_7, arguments: [value of sent, value of channel], after: next of channel
     when w is "exit":
         # `exit with code n` (spec/system.md §9.1).
         set with_word to run peek with at: at + 1
@@ -3178,6 +3214,125 @@ flow hold_statement cur as cursor and after as spot, gives statement_read:
         finish with run statement_failed with after: next of body
     set e_2 to run last_end with at: at of next of body
     finish with run statement_of with n: { kind: "if", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, condition: value of condition, body: statements of body, else_body: missing }, after: next of body
+
+# `change c as x:` and its block (spec/system.md §12.5), read as a `for
+# each` over the call of `change` on the cell: the block runs once, `x`
+# holding the cell's value. Any other line that starts with `change` is
+# read as before.
+flow change_statement cur as cursor and after as spot, gives statement_read:
+    set at to at of after
+    set starts to run value_starts with at: at + 1
+    if not starts:
+        finish with run expression_statement
+    # The cell is read without `as`, which ends it.
+    set cell to run of_phrase with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no, fields: yes
+    if not ok of cell:
+        finish with run expression_statement
+    set as_word to run peek with at: at of next of cell
+    if as_word is not "as":
+        finish with run expression_statement
+    set start to run place_of with at: at
+    set variable to run ident with after: { at: at of next of cell + 1, errors: errors of next of cell }
+    if not ok of variable:
+        finish with run statement_failed with after: next of variable
+    set e to { line: end_line of value of cell, col: end_col of value of cell }
+    set call to run builtin_call with name: "change", word: at, from: start, to: e, arguments: [value of cell], after: next of variable
+    set body to run block_after_colon with after: next of variable
+    if not ok of body:
+        finish with run statement_failed with after: next of body
+    set e_2 to run last_end with at: at of next of body
+    finish with run statement_of with n: { kind: "for_each", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, variable: text of variable, in: value of call, body: statements of body }, after: next of body
+
+# `channel of X` and `channel of X, holding n` (spec/system.md §12.2), at
+# `at of after`: the call of the built-in on `n`, after a `new_table` of
+# the type `X` that only carries the type, for the checker (the runtime
+# never makes it).
+flow channel_phrase cur as cursor and after as spot, gives value_read:
+    set at to at of after
+    set start to run place_of with at: at
+    set item to run type_of with after: { at: at + 2, errors: errors of after }, one_of: no
+    if not ok of item:
+        finish with run value_failed with after: next of item
+    set node_item to item 1 of (types of item otherwise an empty list)
+    set n_item to node of item
+    set carried to values.expr.new_table { line: line of n_item, col: col of n_item, end_line: end_line of n_item, end_col: end_col of n_item, item: node_item, by_integer: no }
+    set s to next of item
+    set name to "channel of"
+    set arguments to [carried]
+    set e to { line: end_line of n_item, col: end_col of n_item }
+    set comma to run peek with at: at of s
+    set holding_word to run word_is with at: at of s + 1, word: "holding"
+    set starts to run value_starts with at: at of s + 2
+    if comma is "," and holding_word and starts:
+        set room to run additive with after: { at: at of s + 2, errors: errors of s }, whole: "", in_list: no, fields: yes
+        if not ok of room:
+            finish with room
+        set name to "channel of, holding"
+        add value of room to arguments
+        set s to next of room
+        set e to { line: end_line of value of room, col: end_col of value of room }
+    finish with run builtin_call with name: name, word: at, from: start, to: e, arguments: arguments, after: s
+
+# `start run f with ...` (spec/system.md §12.3), at `at of after`: the
+# call of the built-in `start run` on the `run` of `f`. Like a `run`, it is
+# the whole value of a line (E0117).
+flow start_phrase cur as cursor and after as spot and whole as text, gives value_read:
+    set start to run place_of with at: at of after
+    set inner to run run_expression with after: { at: at of after + 1, errors: errors of after }, whole: whole
+    if not ok of inner:
+        finish with inner
+    set e to { line: end_line of value of inner, col: end_col of value of inner }
+    finish with run builtin_call with name: "start run", word: at of after, from: start, to: e, arguments: [value of inner], after: next of inner
+
+# The phrases of tasks, channels and shared cells that read a value
+# (spec/system.md §12), at `at of after`: `channel of X`, `receive from c` (with `,
+# waiting at most d`), `shared v` and `snapshot of c`, each the call of the
+# built-in its words name. Not ok, and nothing said, when the words do not
+# follow: `shared` alone is still a name, `shared of x` a field.
+flow task_phrase cur as cursor and after as spot, gives value_read:
+    set at to at of after
+    set w to run text_at with at: at
+    set k_2 to run peek with at: at + 1
+    set none to run value_failed with after: after
+    set start to run place_of with at: at
+    if w is "channel" and k_2 is "of":
+        # `channel of X`, `channel of X, holding n` (spec/system.md §12.2).
+        finish with run channel_phrase
+    if w is "receive" and k_2 is "from":
+        set starts to run value_starts with at: at + 2
+        if not starts:
+            finish with none
+        set channel to run of_phrase with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of channel:
+            finish with channel
+        set name to "receive from"
+        set arguments to [value of channel]
+        set s to next of channel
+        set e to { line: end_line of value of channel, col: end_col of value of channel }
+        set waiting to run waiting_follows with at: at of s
+        if waiting:
+            set limit to run additive with after: { at: at of s + 4, errors: errors of s }, whole: "", in_list: no, fields: yes
+            if not ok of limit:
+                finish with limit
+            set name to "receive from, waiting at most"
+            add value of limit to arguments
+            set s to next of limit
+            set e to { line: end_line of value of limit, col: end_col of value of limit }
+        finish with run builtin_call with name: name, word: at, from: start, to: e, arguments: arguments, after: s
+    if w is "snapshot" and k_2 is "of":
+        set cell to run of_phrase with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of cell:
+            finish with cell
+        finish with run builtin_call with name: "snapshot of", word: at, from: start, to: { line: end_line of value of cell, col: end_col of value of cell }, arguments: [value of cell], after: next of cell
+    if w is "shared" and k_2 is not "of":
+        set starts_2 to run value_starts with at: at + 1
+        if not starts_2:
+            finish with none
+        set held to run of_phrase with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of held:
+            finish with held
+        finish with run builtin_call with name: "shared", word: at, from: start, to: { line: end_line of value of held, col: end_col of value of held }, arguments: [value of held], after: next of held
+    finish with none
 
 # The phrases of the system that are a few words and no value (spec/
 # system.md §8.1, §9.2 to §9.5) at `at`: `project folder`, `current
@@ -3791,6 +3946,14 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
                     finish with run value_failed with after: next of keys
                 finish with run value_of with n: { kind: "new_table", line: line of start, col: col of start, end_line: line of end of keys, end_col: col of end of keys, item: item 1 of (types of item otherwise an empty list), by_integer: by_integer of keys }, after: next of keys
         set name to run text_at with at: at of after
+        if k is "name" and name is "start":
+            set k_t to run peek with at: at of after + 1
+            if k_t is "run":
+                set k_f to run peek with at: at of after + 2
+                set flow_named to run is_name with code: k_f
+                if flow_named:
+                    # `start run f with ...` (spec/system.md §12.3).
+                    finish with run start_phrase
         set e to run end_of with at: at of after
         set value_of to run value_of with n: { kind: "name", line: line of start, col: col of start, end_line: line of e, end_col: col of e, name: name }, after: s
         finish with value_of with text: name

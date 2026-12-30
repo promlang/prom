@@ -57,6 +57,7 @@ const KINDS: &[&str] = &[
     "one_of_type",
     "table_type",
     "outcome_type",
+    "handle_type",
     // statements
     "ask",
     "set",

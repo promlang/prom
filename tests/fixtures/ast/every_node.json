@@ -2,7 +2,7 @@
   "kind": "file",
   "line": 1,
   "col": 1,
-  "end_line": 93,
+  "end_line": 102,
   "end_col": 1,
   "declarations": [
     {
@@ -1924,6 +1924,237 @@
                 ]
               }
             ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 94,
+      "col": 1,
+      "end_line": 95,
+      "end_col": 50,
+      "name": "drain",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 94,
+          "col": 12,
+          "end_line": 94,
+          "end_col": 35,
+          "name": "jobs",
+          "type": {
+            "kind": "handle_type",
+            "line": 94,
+            "col": 20,
+            "end_line": 94,
+            "end_col": 35,
+            "handle": "channel",
+            "item": {
+              "kind": "named_type",
+              "line": 94,
+              "col": 31,
+              "end_line": 94,
+              "end_col": 35,
+              "name": "text"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "handle_type",
+        "line": 94,
+        "col": 43,
+        "end_line": 94,
+        "end_col": 58,
+        "handle": "task",
+        "item": {
+          "kind": "named_type",
+          "line": 94,
+          "col": 51,
+          "end_line": 94,
+          "end_col": 58,
+          "name": "integer"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 95,
+          "col": 5,
+          "end_line": 95,
+          "end_col": 50,
+          "value": {
+            "kind": "call",
+            "line": 95,
+            "col": 17,
+            "end_line": 95,
+            "end_col": 50,
+            "function": {
+              "kind": "name",
+              "line": 95,
+              "col": 17,
+              "end_line": 95,
+              "end_col": 22,
+              "name": "start run"
+            },
+            "arguments": [
+              {
+                "kind": "run",
+                "line": 95,
+                "col": 23,
+                "end_line": 95,
+                "end_col": 50,
+                "target": "counted",
+                "arguments": [
+                  {
+                    "kind": "argument",
+                    "line": 95,
+                    "col": 40,
+                    "end_line": 95,
+                    "end_col": 50,
+                    "name": "jobs",
+                    "value": {
+                      "kind": "name",
+                      "line": 95,
+                      "col": 46,
+                      "end_line": 95,
+                      "end_col": 50,
+                      "name": "jobs"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 97,
+      "col": 1,
+      "end_line": 101,
+      "end_col": 18,
+      "name": "counted",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 97,
+          "col": 14,
+          "end_line": 97,
+          "end_col": 37,
+          "name": "jobs",
+          "type": {
+            "kind": "handle_type",
+            "line": 97,
+            "col": 22,
+            "end_line": 97,
+            "end_col": 37,
+            "handle": "channel",
+            "item": {
+              "kind": "named_type",
+              "line": 97,
+              "col": 33,
+              "end_line": 97,
+              "end_col": 37,
+              "name": "text"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 97,
+        "col": 45,
+        "end_line": 97,
+        "end_col": 52,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 98,
+          "col": 5,
+          "end_line": 98,
+          "end_col": 15,
+          "name": "n",
+          "value": {
+            "kind": "integer",
+            "line": 98,
+            "col": 14,
+            "end_line": 98,
+            "end_col": 15,
+            "value": 0
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 99,
+          "col": 5,
+          "end_line": 100,
+          "end_col": 23,
+          "variable": "j",
+          "in": {
+            "kind": "name",
+            "line": 99,
+            "col": 19,
+            "end_line": 99,
+            "end_col": 23,
+            "name": "jobs"
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 100,
+              "col": 9,
+              "end_line": 100,
+              "end_col": 23,
+              "name": "n",
+              "value": {
+                "kind": "binary",
+                "line": 100,
+                "col": 18,
+                "end_line": 100,
+                "end_col": 23,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 100,
+                  "col": 18,
+                  "end_line": 100,
+                  "end_col": 19,
+                  "name": "n"
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 100,
+                  "col": 22,
+                  "end_line": 100,
+                  "end_col": 23,
+                  "value": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 101,
+          "col": 5,
+          "end_line": 101,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 101,
+            "col": 17,
+            "end_line": 101,
+            "end_col": 18,
+            "name": "n"
           }
         }
       ]

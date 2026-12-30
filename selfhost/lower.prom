@@ -225,6 +225,9 @@ flow ty_new st as state and text as text, gives state:
     # held as `dyn` values.
     if text is one of "unknown", "stream", "process":
         set simple to "dyn"
+    # Channels, tasks and shared cells (spec/system.md §12) too.
+    if text starts with "channel of " or text starts with "task of " or text starts with "shared cell of ":
+        set simple to "dyn"
     if simple is not "":
         finish with run interned_of with st: st, kind: simple, inner: 0
     if text starts with "list of ":
@@ -982,10 +985,14 @@ flow flow_of st as state and stamp as integer and slots as list of integer and v
             set i to i + 1
         for each u in unset of w:
             set item (u * 3 + 3) of vi to 1
-        set kept to kept_flow { m: m, d: d, vi: vi, var_names: names of sc, var_types: vars of rf, in_types: in_types of info, gives: gives of info, targets: targets of w, runs: runs of w }
+        set tasks to no
+        for each tt in type_texts of typed:
+            if tt contains "channel of " or tt contains "task of " or tt contains "shared cell of ":
+                set tasks to yes
+        set kept to kept_flow { m: m, d: d, vi: vi, var_names: names of sc, var_types: vars of rf, in_types: in_types of info, gives: gives of info, targets: targets of w, runs: runs of w, tasks: tasks }
         finish with flow_done { st: st of rf, out: now, stamp: now_stamp, slots: slots of info, vals: fvals, kept: kept }
     otherwise:
-        finish with flow_done { st: st, out: out, stamp: stamp, slots: slots, vals: vals, kept: kept_flow { m: m, d: d, vi: an empty list, var_names: an empty list, var_types: an empty list, in_types: an empty list, gives: 0, targets: an empty list, runs: an empty list } }
+        finish with flow_done { st: st, out: out, stamp: stamp, slots: slots, vals: vals, kept: kept_flow { m: m, d: d, vi: an empty list, var_names: an empty list, var_types: an empty list, in_types: an empty list, gives: 0, targets: an empty list, runs: an empty list, tasks: no } }
 
 # `b`, at least `size` items long; what is past its end is not set.
 flow grown b as list of integer and size as integer, gives list of integer:
@@ -2669,6 +2676,7 @@ kept_flow has:
     gives: integer
     targets: list of integer   "the `add`, `set t[k] to` and `remove` lines whose list or table may have no value"
     runs: list of run_set
+    tasks: yes/no              "whether it has a channel, a task or a shared cell (spec/system.md §12), which only the Rust lowering lowers"
 
 # A flow run: its module, its place there, its name, the values given to
 # it (registers), the type of each input and what it gives.
@@ -7545,6 +7553,8 @@ flow lowered_none why as text, gives lowered_flow:
 # lowering.
 flow lower_flow st as state and kept as list of kept_flow and at_flow as table of integer by integer and flow_ids as list of table of integer and kf as kept_flow and path as text and max_repeat as integer, gives lowered_flow:
     set decl to item (d of kf + 1) of declarations of item (m of kf + 1) of modules of st
+    if tasks of kf:
+        finish with run lowered_none with why: "tasks (spec/system.md §12)"
     when decl is "flow":
         set atn to at_n of st
         set cx to lcx:
