@@ -16550,8 +16550,9 @@ listener held twice, and what fails, with its kinds) listens on
 127.0.0.1 port 0, runs on every engine (`the_engines_agree`), is carried
 (`tvm/carry_tests.rs`) and compared with `PROM_LOWER=compare`
 (tests/cli.rs). `sockets_on_every_engine` (tests/engines.rs) runs it
-with the `prom` binary on the VM, every value `dyn`, lowering in prom
-and natively, a program that serves and asks, with `prom run`, with
+with the `prom` binary on the VM (lowering in prom, the default), every
+value `dyn`, lowering compared and in Rust, and natively, a program that
+serves and asks, with `prom run`, with
 `--allow`, and as an executable. Error fixtures: `sockets_ungranted.prom`
 and `sockets_granted/` (E0420); the playground's
 `sockets_in_the_playground` (E0421). tests/serve.rs: the fourteen tests
@@ -16560,10 +16561,12 @@ compares whole replies (status line, headers, body) for keep-alive,
 411, 415, two lengths, 413, a body that is not JSON, 404, 405, a path
 that is not UTF-8, 421, 431, `HTTP/2.0`, a trace that is not there, a
 header that is not UTF-8 and a connection that sends nothing.
-`selfhost.prom`'s `lower.prom` reads `listener` as `dyn` and leaves a flow
-that uses a socket phrase or a listener to the Rust lowering (`lowered_none
-"sockets (spec/system.md §13)"`), a narrow change while PROM-179 rewrites
-it.
+`selfhost/lower.prom` reads `listener` as `dyn` and leaves a flow that
+uses a socket phrase or a listener to the Rust lowering (`lowered_none
+"sockets (spec/system.md §13)"`), a narrow change: with lowering in prom
+the default (§6.91, step 8), a project with such a flow takes lowering's
+types from Rust and lower.prom's TIR of every other flow, as it does for
+tasks.
 
 **The same replies.** A differential test of release builds of main
 (6a44a09) and this branch: 76 raw requests (every check above, keep-alive,
