@@ -217,6 +217,17 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   slower than the Rust code for now (94 ms against 7 ms on the selfhost
   project), which is why it is not the default. The browser playground
   leaves it out.
+- `selfhost/lower.prom` lowers the flows that run tasks, channels and
+  shared cells, and the flows that run with every value `dyn`, which were
+  still lowered in Rust (PROM-184, PROM-156 step 9; spec/typed.md §6.93).
+  `PROM_LOWER=compare` finds no difference on every file and folder of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0, on both engines, with and
+  without every value `dyn`. The flows a project runs with every value
+  `dyn` are lowered in one run of `lower.prom` for the whole project, the
+  first time one is needed. `PROM_EVERY_FLOW_DYN=1` no longer runs prom's
+  own programs that way, only the project's. The browser playground still
+  lowers in Rust: linking `lower.prom` into it would make it 19% larger
+  (brotli).
 - A flow the typed engines do not run typed (the checker warned W0280, a
   value that may be missing used without a check; a value never of the type
   the checker gives its place; two inputs of one name; a flow that runs one

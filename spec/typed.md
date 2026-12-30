@@ -16449,6 +16449,168 @@ larger front end, which executables carry, and `value/task.rs` and
 playground after `wasm-opt -Oz` 2 627 464 → 2 694 141 bytes (+2.5%;
 brotli 779 432 → 797 119, +18 kB).
 
+### 6.93. Lowering in prom: tasks, channels, shared cells and every value `dyn` (PROM-184)
+
+Step 9 of PROM-156 is to lower everything in `selfhost/lower.prom`, so
+that the lowering in Rust can be deleted. After §6.91 three things still
+lowered in Rust whatever `PROM_LOWER` said: the flows that name a task, a
+channel or a shared cell (§6.92), the flows lowered with every value `dyn`
+(§6.74), and the browser playground (§6.69). This change moves the first
+two. It measures the third and leaves it in Rust, for the reason given
+below. The deletion waits for the third and for the bootstrap
+(*What is left in Rust*).
+
+**Tasks, channels and shared cells.** The TIR keeps a handle's type `dyn`,
+as Rust does. Rust tells a channel from a task with a table beside the
+types, filled from the checker's log (`Types::handle`: a type written
+`channel of ...` or `task of ...`). `lower.prom` now does the same.
+`replay` notes each such value (`replay_info.handles`), and `flow_of`
+keeps the kind in the bits of the third number of the value
+(`handle_is`). The phrases are lowered as `lower.rs` lowers them, one flow
+for each Rust function:
+
+- the calls by `task_call`, `task_op` and `start_run`;
+- the group of tasks started on lines of their own by `starts_tasks` and
+  `wait_tasks`, waited for at every way out (`finished`) and before the
+  implicit return;
+- `change` by `l_change` and `changes_done`;
+- `for each` over a channel by `for_each_received`.
+
+The tables of system operations gain operations 58 to 69 (their names,
+arities, what they take and give, and whether they can be tried).
+`lower_flow` no longer leaves such a flow to Rust (`lowered_none "tasks
+..."` is gone). So `types_lowering` no longer falls back to Rust's types
+for a project with tasks. The fallback stays for any flow `lower.prom`
+would leave (no flow of the sweep is left).
+
+**Every value `dyn`.** A new entry of `lower.prom`, `dynamic_tirs`, lowers
+the flows `roots` and every flow they run, in turn, with every value
+`dyn`. Its order is `Runtime::tir_dynamic_each`'s: the roots, then the
+calls of each in order, each flow once. It gives, for each flow, its
+module, its place, and its TIR or why not (`prom_types::read_tirs`).
+`lower_flow` takes `dynamic`, and then:
+
+- every variable, input and result is `dyn`;
+- the inputs are checked as the flow starts (DynOp 17, as Rust's
+  `R_INPUT`);
+- a written integer or yes/no is made a `dyn` constant at once (`konst`
+  kinds 14 and 15, Rust's `just_written_const`);
+- a quoted answer of a choice is the choice's text (kind 10,
+  `quoted_answer`);
+- nothing the checker says is trusted (`checked` gives -1).
+
+On the Rust side:
+
+- `tir_dynamic_each` calls `prom_dynamic` unless `PROM_LOWER=rust` or the
+  program carries its TIR (an executable, §6.74).
+- `prom_dynamic` verifies each TIR. With `compare`, it lowers every flow
+  in Rust too and stops on the first byte that differs (`same_tir`, which
+  `prom_lowered` now uses as well).
+- What the prom checker gave of the types is kept once they are read
+  (`Shapes::keep_typing`, cleared with the types), because the flows run
+  `dyn` are lowered later, when the first one runs. Before this change it
+  was dropped on a thread of its own.
+- `dynamic_tirs` reads the project's files again with the prom parser and
+  works the types out again (`types_state`). So it runs once for each
+  project: the first flow run with every value `dyn` asks it for every
+  flow lowering keeps (no roots). The TIRs are kept as bytes by module and
+  declaration (`Shapes::dyn_tirs`, cleared with the types), and each
+  request walks them from its roots in Rust's order. A first version that
+  ran `lower.prom` for each request made `typed_layouts`, which runs a
+  flow `dyn` for each wrong input it tries, take over an hour instead of
+  two minutes. The one run is what the first such flow of a process
+  costs: on a copy of `selfhost/` (some 29,000 lines), 0.3 to 0.5 s
+  (release, a loaded machine) where the Rust lowering took 70 µs for that
+  flow alone; on `examples/shop`, 0.6 to 1.0 ms against 55 µs. Lowering
+  only the flows asked for, or lowering them as the check runs, is left
+  for later. The typed path, which every command takes by default, does
+  not change.
+
+A project whose types it carries, so that no check gave them in this
+process, still lowers `dyn` in Rust (`Runtime::checked_by_prom`). That is
+prom's own programs: the trees and types linked into prom
+(`selfhost::whole`, which the tests run), and an executable, which
+carries its `dyn` TIR anyway. Asking lower.prom for those would check
+prom's own programs again, running the flows being lowered. A first
+version did, and `the_engines_agree` hung on the lock of the `dyn`
+program. `PROM_EVERY_FLOW_DYN=1` no longer runs the programs linked into
+prom with every value `dyn` either (`tvm::typed_run_at`): the aid is for
+a project's own flows, which still run that way.
+
+**The playground stays in Rust.** Lowering in `lower.prom` in the
+browser means linking `lower.prom` into the playground's module. That
+means `lower.check_sources` and `lower.dynamic_tirs` as roots,
+`lower.prom` out of `PLAYGROUND_LEFT_OUT`, and `check_memory` running
+`lower.check_sources`. It also lets the module leave the Rust lowering out
+(`tir/lower.rs` behind `cfg(not(target_arch = "wasm32"))`). Built that way
+(branch `prom-184-playground-lower`, with `playground/build.sh`'s
+`wasm-opt -Oz`):
+
+| | main | lowering in `lower.prom` |
+|---|---|---|
+| module, bytes | 2,694,141 | 3,413,964 (+26.7%) |
+| gzip -9 | 1,048,529 | 1,287,636 (+22.8%) |
+| brotli -q 11 | 800,490 | 955,653 (+19.4%) |
+| code section | 1,272,460 | 1,225,489 (-46,971) |
+| data section (the image) | 1,416,098 | 2,183,005 (+766,907) |
+
+`lower.prom`'s linked program is about twice its source (376 kB), as the
+checker's is. Leaving the Rust lowering out saves 47 kB of code. The
+playground's program is not packed (§6.67), because the server's brotli
+does better on it. Its page loads the module whole, from the site's own
+repository, so a part fetched only on the first run would be a change to
+the site as well. Within the 3% this step allows, the playground keeps
+lowering in Rust: its module is unchanged here. *What is left in Rust*
+names what would let it move.
+
+**`PROM_LOWER`** is unchanged: `prom` (the default), `rust` (a way back)
+and `compare`. They now cover the flows lowered with every value `dyn`
+too.
+
+**What is left in Rust, and why.** The lowering (`tir/lower.rs`,
+`lowered.rs`) and the replay of the checker's log (`prom_types::types`)
+remain, for:
+
+- `PROM_LOWER=rust` and `compare`;
+- the playground (above);
+- the bootstrap. `build.rs` (`linking::build`) lowers the selfhost
+  programs in Rust from the seed's trees and types, to link them into
+  prom. Running `lower.prom` there first needs `lower.prom` lowered, so
+  the seed would have to carry its TIR: a change of the seed's format.
+- the tests that lower the selfhost programs directly: `whole()`,
+  `own_tests`, `keep_tests` and the TIR tests of `tvm`.
+
+The Rust trees (`ast.rs`, `ast_read.rs`, `cache/ast_codec.rs`) are not the
+lowering's alone. The runtime is built over them: declarations, flows,
+inputs and the places of messages (`Runtime`, `lower_decls`). So do `prom
+fmt`'s checks (`fmt.rs` walks them) and the cache of trees. They stay
+whatever becomes of the lowering. The two walks the rest of the runtime
+needs from `lower.rs`, the statements and values of a flow and the
+registers of an instruction, moved out of it to `tir/walk.rs` and
+`tir/regs.rs`, so that deleting `lower.rs` takes nothing else with it.
+
+**Equivalence.** See the sweeps and the comparison with main in the pull request (PROM-184); filled in below when the comparison ends.
+
+**Speed** (release builds of main 00ce924 and of this change, default
+path, empty caches, runs alternated at random, wall-time medians in ms
+with quartiles, CPU in brackets; the machine's load 26 to 33):
+
+| | main | this change |
+|---|---|---|
+| `run lexer.prom` on a copy of `selfhost/`, 31 runs | 216.0 (211.4–225.9; 396) | 216.8 (212.2–219.1; 399) |
+| the same, again | 215.7 (211.4–223.9; 394) | 215.4 (211.9–228.5; 397) |
+| `examples/shop` `test --offline`, 61 runs | 10.1 (9.5–11.4; 10.8) | 10.0 (9.6–11.3; 10.6) |
+
+No change beyond noise: the typed path is the same code. The flows
+lowered with every value `dyn` are off that path (see above for the
+first one's cost).
+
+**Sizes** (main 00ce924 → this change): `prom` 15,230,736 → 15,421,856
+bytes (+1.3%; stripped 13,927,960 → 14,126,032), the larger
+`lower.prom`'s code linked in. The seed 4,776,639 → 4,866,292 bytes
+(+1.9%; brotli 1,212,672 → 1,236,562). The playground's module, which
+leaves `lower.prom` out, 2,694,141 → 2,690,132 bytes (brotli 800,490 →
+795,404).
 ### 6.94. Sockets, and `prom serve` written in prom, as built (M12 S9, PROM-185)
 
 The ninth step of the system layer (spec/system.md §17): TCP sockets
