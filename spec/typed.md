@@ -16381,6 +16381,40 @@ waits on what it waits for, so their order is fixed; the fixture ran 800
 times (200 on each engine, with and without every value `dyn`) without
 a failure.
 
+**Equivalence** (release builds of main 24f8f6a and this branch on it,
+each on its own copy of the repository at 24f8f6a and of v0.9.0, v0.12.0
+and v0.15.0, on the native engine and the VM, each with and without every
+value `dyn`, the harness of §6.88): 29 048 commands (3 417 traces with
+their `prom trace` and `prom replay`) give the same exit code, output and
+messages byte for byte, but for 208: 204 in `tests/fixtures/offline/`,
+which differ only in the trace files picked up afterwards (the race of
+§6.86), and 4 where the fake provider took a second and a time was shown
+in seconds, which the harness does not mask. That folder alone, one
+command at a time: 5 500 commands (2 152 traces), no difference. `prom
+build` of ten examples and bench programs, run with their tests' inputs
+natively and on the VM: the same output; only the size an executable
+reports differs (14.1 MB then 14.4 MB). No difference was intended.
+
+**Speed** (medians of 10 runs, pr/base; warm: the store kept; cold: the
+store and `.prom-cache` removed): natively 0.92 to 1.02 warm and 0.95 to
+1.02 cold (`check selfhost` 1.02 / 1.00, `test examples --offline` 0.96 /
+0.95); on the VM 0.98 to 1.05 warm and 1.02 to 1.04 cold: no change
+beyond noise. Tasks on the pool, as an executable (primes below 4 000 000
+in 64 slices, workers taking them from a channel; medians of 11 runs):
+1 235 ms with one worker, 632 with 2, 320 with 4, 207 with 8 (6.0
+times); the same program in Go (goroutines and channels) 349, 181, 104
+and 60 ms (5.8 times). The scaling is Go's; what is left is the speed of
+the code each flow is compiled to, not of tasks.
+
+**Sizes** (base → pr): `prom` 14 932 160 → 15 231 440 bytes (+299 kB,
++2.0%; stripped 13 663 296 → 13 927 984); `libprom_rt.a` 22 515 248 →
+22 921 896; an executable (`fib`) 14 093 672 → 14 385 736 (+292 kB): the
+larger front end, which executables carry, and `value/task.rs` and
+`runtime/tasks.rs`. The seed 4 667 143 → 4 773 833 bytes (+2.3%; brotli
+1 188 310 → 1 219 104); rebased on b7d6b17 (PROM-179), 4 776 639. The
+playground after `wasm-opt -Oz` 2 627 464 → 2 694 141 bytes (+2.5%;
+brotli 779 432 → 797 119, +18 kB).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
