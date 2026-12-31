@@ -50,6 +50,15 @@ pub(super) fn lower<'p>(
     layouts: &Layouts,
     dynamic: bool,
 ) -> Tir {
+    // While prom is built, every flow is lowered by `selfhost/lower.prom`
+    // (the seed's, spec/typed.md §6.96): this runs only to compare.
+    #[cfg(prom_stage0)]
+    if crate::prom_types::lower_mode() != crate::prom_types::LowerMode::Compare {
+        panic!(
+            "the lowering in Rust ran while prom was being built (flow `{}`)",
+            flow.name.name
+        );
+    }
     let types = rt.checked_types();
     let find = |t: Type| types.find(&t).expect("the scalar types are in every table");
     let basic = Basic {

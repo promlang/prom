@@ -3090,7 +3090,7 @@ pub mod linking {
     /// The version of the seed's format ([`write_seed`]): 2 holds what
     /// `selfhost/lower.prom` made of the selfhost programs (their types and
     /// TIR, spec/typed.md §6.96) where 1 held what the checker gave of
-    /// their types. A change to the format, or to the encodings it holds
+    /// their types, lowered in Rust. A change to the format, or to the encodings it holds
     /// (`ast_codec`, the flow types and TIR of spec/tir-codec.md), that
     /// makes the seed in the repository unreadable needs the seed refreshed
     /// in two steps (§6.57).
@@ -3099,21 +3099,12 @@ pub mod linking {
     /// A seed, read and checked ([`Seed::read`]): the files of the
     /// selfhost project it was made from, each with its text and the bytes
     /// of its tree (`ast_codec`, empty for a file that is not a `.prom`
-    /// one), and what it is lowered with ([`Lowering`]).
+    /// one), and what `selfhost/lower.prom` made of that project: the
+    /// types lowering takes and the TIR of every flow (the flow types of
+    /// spec/tir-codec.md §9, spec/typed.md §6.96).
     pub struct Seed {
         files: Vec<(String, String, Vec<u8>)>,
-        lowering: Lowering,
-    }
-
-    /// What a seed's selfhost programs are lowered with.
-    enum Lowering {
-        /// Format 1: what the prom checker gave of the types lowering
-        /// takes (`checked.typing`, spec/typed.md §6.56), lowered in Rust.
-        Typing(Value),
-        /// Format 2: what `selfhost/lower.prom` made of the project, the
-        /// types lowering takes and the TIR of every flow (the flow types
-        /// of spec/tir-codec.md §9, §6.96).
-        Lowered(Vec<u8>),
+        lowered: Vec<u8>,
     }
 
     /// What `lower.check_sources` worked out of the project it checked, in
@@ -3194,12 +3185,10 @@ pub mod linking {
             if r.str() != Some(SEED_MAGIC) {
                 return Err("not a seed of the selfhost programs".into());
             }
-            // Format 1 is still read, so that the seed in the repository
-            // could be refreshed into format 2 (spec/typed.md §6.96).
-            let format = match r.uint().ok_or_else(bad)? {
-                n @ (1 | SEED_FORMAT) => n,
+            match r.uint().ok_or_else(bad)? {
+                SEED_FORMAT => {}
                 n => return Err(format!("a seed of format {n}, not {SEED_FORMAT}")),
-            };
+            }
             let n = r.len().ok_or_else(bad)?;
             let mut files = Vec::with_capacity(n.min(64));
             for _ in 0..n {
@@ -3210,24 +3199,16 @@ pub mod linking {
                 files.push((path, text, tree));
             }
             let len = r.len().ok_or_else(bad)?;
-            let lowering = r.bytes(len).ok_or_else(bad)?;
+            let lowered = r.bytes(len).ok_or_else(bad)?.to_vec();
             if !r.at_end() || u64::from_le_bytes(*sum) != cache::bytes::sum(body) {
                 return Err("the seed is damaged (its checksum is not its bytes')".into());
             }
-            let lowering = match format {
-                1 => Lowering::Typing(
-                    cache::value_codec::decode(lowering).ok_or("the seed's types are damaged")?,
-                ),
-                _ => Lowering::Lowered(lowering.to_vec()),
-            };
-            Ok(Seed { files, lowering })
+            Ok(Seed { files, lowered })
         }
 
         /// The selfhost project the seed was made from, with every tree and
-        /// what it is lowered with ([`Lowering`]): the types and TIR
-        /// `selfhost/lower.prom` made of it (spec/typed.md §6.96), so that
-        /// no flow is lowered in Rust; or, in a seed of format 1, the prom
-        /// checker's types (§6.56), lowered in Rust. Kept for the rest of
+        /// the types and TIR `selfhost/lower.prom` made of it (spec/typed.md
+        /// §6.96), so that no flow is lowered in Rust. Kept for the rest of
         /// the process: what the selfhost programs run on while prom is
         /// built.
         fn project(&self) -> Result<&'static Project, String> {
@@ -3262,15 +3243,10 @@ pub mod linking {
             if !problems.is_empty() {
                 return Err(format!("the seed's project has problems: {problems:?}"));
             }
-            let types = match &self.lowering {
-                Lowering::Typing(typing) => crate::prom_types::types(&p, typing),
-                Lowering::Lowered(bytes) => crate::prom_types::decode(&p, bytes),
-            }
-            .map_err(|e| format!("the seed's types: {e}"))?;
+            let types = crate::prom_types::decode(&p, &self.lowered)
+                .map_err(|e| format!("the seed's types: {e}"))?;
             #[cfg(not(target_arch = "wasm32"))]
-            if let Lowering::Lowered(_) = self.lowering {
-                left_to_rust(&p, &types)?;
-            }
+            left_to_rust(&p, &types)?;
             p.shapes.set_checked(types);
             Ok(Box::leak(Box::new(p)))
         }
@@ -3329,8 +3305,10 @@ pub mod linking {
     /// end written in prom that runs now (the one linked into prom, or a
     /// seed's while prom is built), its trees the prom parser's, and what
     /// the prom checker gives of the types lowering takes for it
-    /// (`checked.typing`). An error with the problems found when it has
-    /// any.
+    /// (`checked.typing`), with what `selfhost/lower.prom` made of the
+    /// project in its `lowered` ([`lowered_of`]) unless `PROM_LOWER=rust`
+    /// (never while prom is built). An error with the problems found when
+    /// it has any.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_sources() -> Result<(Project, Value), String> {
         read_sources_of(sources())

@@ -9,14 +9,16 @@
 //! them into `prom` (spec/typed.md §6.50), with `prom-stage0`, the very
 //! sources of the library built for the machine that runs this script.
 //! The selfhost programs are compiled by themselves, never by the Rust
-//! lexer, parser and checker (§6.57): the seed (`stage0/seed/selfhost.seed`,
-//! or the file `PROM_SEED` names) holds their trees and the prom checker's
-//! types as an earlier build read them; its program, lowered, runs on the
-//! typed VM over the selfhost sources as they are now, and what it reads
-//! makes their trees (`selfhost.ast`, in the format of the parse cache,
-//! decoded instead of parsing 7,000 lines when the whole project is needed,
-//! see `ParseCache::prebuilt`); their typed program, made by lowering and
-//! ownership with the prom checker's types (`selfhost.image`); for the
+//! lexer, parser and checker (§6.57), nor lowered in Rust (§6.96): the seed
+//! (`stage0/seed/selfhost.seed`, or the file `PROM_SEED` names) holds their
+//! trees and what `selfhost/lower.prom` made of them (their types and the TIR
+//! of every flow) as an earlier build read them; its program runs on the
+//! typed VM over the selfhost sources as they are now, reading, checking and
+//! lowering them (`lower.check_sources`), and what it makes gives their trees
+//! (`selfhost.ast`, in the format of the parse cache, decoded instead of
+//! parsing 7,000 lines when the whole project is needed, see
+//! `ParseCache::prebuilt`, with lower.prom's types and TIR after them);
+//! their typed program, made by ownership from that TIR (`selfhost.image`); for the
 //! native engine, their machine code, compiled by Cranelift for the target
 //! and put in `prom`'s text by a `global_asm!` (`selfhost.code`,
 //! `selfhost_code.rs`); and the seed of the sources as they are now
