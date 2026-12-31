@@ -16888,7 +16888,16 @@ linked into prom carries `never_lowered` (it has no trees to lower), as
 the playground's did. `prom_types::carried`, which replayed the typing
 for both, is gone. The tests that lower prom's own programs directly
 (`own_tests`, `keep_tests`, `tvm::linked`'s and `tvm::tests`' that build
-`whole`'s typed program) so lower lower.prom's TIR.
+`whole`'s typed program) so lower lower.prom's TIR. With
+`PROM_LOWER=compare`, a project whose types are carried is not compared
+with the Rust lowering flow by flow: it would lower with lower.prom's
+types, which do not mark channels, tasks and listeners as the replay of
+the checker's log does (`Types::handle`), and `serve.prom`'s `for each c
+in l` over a listener differs for that reason alone. Prom's own programs
+are compared as a project instead: `prom build selfhost --flow serve`
+(and `worker`, and the lexer's `tokens_of`) with `PROM_LOWER=compare`
+lowers all 1,133 of their flows, typed and with every value `dyn`, with
+no difference.
 `selfhost::tests::the_prebuilt_types_are_lower_prom_s` checks that the
 bytes linked into prom are what the linked lower.prom gives for the
 selfhost sources now, and that their types are those the replay in Rust

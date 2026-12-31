@@ -2625,7 +2625,12 @@ impl<'p> Runtime<'p, '_> {
             return None;
         };
         let tir = self.read_prom_tir(m, decl, &flow.name.name, bytes, layouts);
-        if lower_mode() == LowerMode::Compare {
+        // Not a project whose types are carried (prom's own programs): the
+        // Rust lowering would take lower.prom's types, which do not mark
+        // what is a channel, a task or a listener as the replay of the
+        // checker's log does (`Types::handle`). They are compared as a
+        // project of their own (spec/typed.md §6.96).
+        if lower_mode() == LowerMode::Compare && !self.p.shapes.carries_types() {
             let want = lower::lower(self, m, decl, flow, layouts, false);
             self.same_tir(&want, &tir, layouts, "");
             return Some(want);
