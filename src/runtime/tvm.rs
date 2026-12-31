@@ -70,11 +70,8 @@ mod keep_tests;
 #[cfg(test)]
 mod tests;
 
-/// A register as the engine reaches it. Three `u32`s: the registers of the
-/// program linked into prom are used where they are in the binary
-/// (`linked::read_slots`, spec/typed.md §6.53).
+/// A register as the engine reaches it.
 #[derive(Clone, Copy, Debug)]
-#[repr(C)]
 pub(crate) struct Slot {
     /// Its offset in the frame.
     at: u32,

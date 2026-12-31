@@ -211,6 +211,10 @@ pub struct Project {
     /// folder where files it does not use have errors. Only the modules the
     /// check reported on are lowered then (spec/typed.md §6.64).
     pub lowers: Option<Vec<bool>>,
+    /// Small flows run in place where they are run (spec/typed.md §4.8):
+    /// always, but in the selfhost programs linked into the browser
+    /// playground, which are smaller without and no slower there (§6.96).
+    pub(crate) in_place: bool,
     /// The shapes of its record types, built by the runtime the first time
     /// a flow needs one, and shared by every run of the project.
     pub(crate) shapes: crate::runtime::Shapes,
@@ -522,6 +526,7 @@ fn load_parts(
             in_memory: false,
             browser: false,
             lowers: None,
+            in_place: true,
             shapes: Default::default(),
         },
         diags,
@@ -1146,6 +1151,7 @@ fn from_memory_parts<'f>(
             folder: None,
             browser: false,
             lowers: None,
+            in_place: true,
             shapes: Default::default(),
         },
         diags,

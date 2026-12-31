@@ -545,7 +545,6 @@ impl Types {
 
     /// The TIR `selfhost/lower.prom` made of `f`, or why it made none;
     /// `None` when it was not asked to lower `f`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prom_tir(&self, f: &FlowDecl) -> Option<&PromTir> {
         self.prom_tirs.get(&addr(f))
     }

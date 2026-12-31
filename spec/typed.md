@@ -16920,6 +16920,68 @@ and 18.3 ms; load 33 to 97), and builds in the same time (clean debug
 build 108.6 s on main and with it; after a selfhost source changes,
 17.6 to 18.0 s and 16.6 to 17.6 s).
 
+**The browser playground lowers with lower.prom (PROM-188).** §6.93
+linked `lower.check_sources` and `lower.dynamic_tirs` into the
+playground on a branch, and its module grew by a fifth, brotli: the
+image of `lower.prom`'s flows added 770 kB, and leaving the Rust lowering
+out saved 47 kB of code. The playground now lowers with lower.prom, as
+that branch did, and three changes to what is linked into it bring the
+growth to 2%:
+
+1. **No registers or parts apart without machine code.** The image wrote
+   each flow's registers beside its TIR, 12 bytes each, so that the
+   engines could use them where they were in the binary (§6.53), and what
+   a run on machine code needs of the TIR apart from it (§6.52). A
+   program linked without machine code (the playground's; a native
+   `prom` whose code could not be made) runs every flow from its TIR,
+   which already holds each register's place in the frame and its type.
+   Its registers are now made from the TIR the first time the flow runs
+   (`keep::tir_regs`, `Regs::InTir`), each register's size being its
+   type's, and nothing is written apart. Registers used in place in the
+   binary (`Slots::InBinary`, `read_slots`) are gone: only that image had
+   them. A program with machine code is written as before
+   (`compact_slot_bytes`, §6.67), so a native `prom`'s
+   `selfhost.image` is unchanged.
+2. **No small flows run in place in the playground's selfhost programs.**
+   Inlining (§4.8) copies a small flow's blocks into each caller;
+   `lower.prom` has many small flows called from many places. The project
+   built for the playground's image says so (`Project::in_place`, false
+   there, true everywhere else), and its flows keep their calls. Every
+   other project, the user's programs in the playground included, is
+   inlined as before.
+3. **Bare names.** The TIR of the playground's flows leaves out the names
+   of registers and of the flows its calls run (`ordered_program`'s
+   `bare`): calls find their flow by module and declaration, and only
+   messages about the TIR itself (dumps, the verifier's) show the names.
+
+Built as `playground/build.sh` builds it (`wasm-opt -Oz`, then gzip -9 and
+brotli -q 11), against main at 4990770:
+
+| | main | §6.93's branch | + 1 | + 2 | + 3 (this) |
+|---|---|---|---|---|---|
+| module, bytes | 2,728,478 | 3,456,478 | 2,649,319 | 2,459,218 | 2,389,918 (-12.4%) |
+| gzip -9 | 1,060,569 | 1,304,189 | 1,140,810 | 1,056,444 | 1,036,630 (-2.3%) |
+| brotli -q 11 | 803,392 | 966,925 | 891,270 | 833,953 | 819,389 (+2.0%) |
+
+The image without the registers and parts apart is much smaller raw
+(they compress well, so less so with brotli). Inlining in `lower.prom`
+alone accounts for 34 kB of brotli: linked without it but with the
+other selfhost programs inlined, the module is 853,629 bytes brotli.
+
+The playground's answers are main's: `check`, `test`, `flows`, `run` (its
+first flow, no inputs) and `tokens` of each of the repository's 204
+`.prom` files give the same JSON byte for byte from both modules (1,020
+calls, none different), `scripts/wasm-vm.sh` passes, and so does
+`playground/test-depth.sh`. In Node, checking every example
+takes about as long on both builds of this branch, with inlining and
+without (13.5 against 13.9 ms, then 15.5 against 14.4: the noise of a
+loaded machine); the module itself loads faster, being smaller. Against
+main, a check is slower in the browser, because `lower.prom` runs on the
+VM where Rust ran (11.6 against 13.8 ms for every example, with
+inlining). The probe of `playground/test-depth.sh` finds the prom checker
+checking 962 nested `if` blocks before the browser's stack runs out
+(392 needed), as on main.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

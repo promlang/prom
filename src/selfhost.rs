@@ -885,16 +885,23 @@ fn check_memory(
         })
         .collect();
     let input = project_record(p, earlier, "", vec![], Some(files), true);
-    let out = run_once(
-        selfhost().checker,
-        "check_sources",
-        vec![
-            ("project", input),
-            ("sources", Value::list(sources)),
-            ("give_reads", Value::Bool(true)),
-            ("hold", Value::Bool(false)),
-        ],
-    )?;
+    let mut inputs = vec![
+        ("project", input),
+        ("sources", Value::list(sources)),
+        ("give_reads", Value::Bool(true)),
+        ("hold", Value::Bool(false)),
+    ];
+    // With the types and TIR lowering takes, worked out by `lower.prom`
+    // from the trees the check has just read (`lower.check_sources`,
+    // spec/typed.md §6.93): in `lowered` of its `typing`.
+    let m = match selfhost().lower {
+        Some(lower) => {
+            inputs.extend(crate::prom_types::lowering_inputs(p));
+            lower
+        }
+        None => selfhost().checker,
+    };
+    let out = run_once(m, "check_sources", inputs)?;
     let Value::Record(out) = out else {
         return Err("check_sources gives a record".into());
     };
@@ -2262,10 +2269,7 @@ fn prom_types(p: &Project) -> crate::types::Types {
     // No clock in WebAssembly without a host.
     #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
-    #[cfg(not(target_arch = "wasm32"))]
     let types = crate::prom_types::types_lowering(p, &typing);
-    #[cfg(target_arch = "wasm32")]
-    let types = crate::prom_types::types(p, &typing);
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
         eprintln!(
@@ -2274,9 +2278,7 @@ fn prom_types(p: &Project) -> crate::types::Types {
         );
     }
     // Kept for the flows lowered with every value `dyn` (spec/typed.md
-    // §6.93): only a count is taken. Not in the playground, which lowers
-    // in Rust.
-    #[cfg(not(target_arch = "wasm32"))]
+    // §6.93): only a count is taken.
     p.shapes.keep_typing(typing);
     match types {
         Ok(types) => types,
@@ -2438,6 +2440,16 @@ pub fn lower_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String
         true => run(),
         false => on_large_stack(run),
     }
+}
+
+/// Runs the flow `flow` of `selfhost/lower.prom` once, keeping nothing: in
+/// the browser playground, on the one thread there is.
+#[cfg(target_arch = "wasm32")]
+pub fn lower_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .lower
+        .ok_or("the selfhost programs have no lower.prom")?;
+    run_once(m, flow, inputs)
 }
 
 /// Runs the flow `flow` of `selfhost/dump.prom` (what `prom tokens` and
@@ -3366,8 +3378,10 @@ pub mod linking {
 
     /// The flows of the selfhost programs the browser playground runs, by
     /// module and name: `lexer.tokens_of`, which colors a file
-    /// ([`tokens`]), `checker.check_sources`, which reads and checks one
-    /// ([`load_memory`]), and `output.check_text`, which prints what the
+    /// ([`tokens`]), `checker.check_sources`, which reads and checks one,
+    /// `lower.check_sources`, which also lowers it, and `lower.dynamic_tirs`,
+    /// which lowers its flows with every value `dyn` ([`load_memory`],
+    /// spec/typed.md §6.93), and `output.check_text`, which prints what the
     /// check found ([`crate::output::check_text`]). Its image keeps these
     /// and the flows they run, and no other (spec/typed.md §6.66), so a
     /// flow or a file of the selfhost programs it never runs adds nothing
@@ -3375,24 +3389,24 @@ pub mod linking {
     pub const PLAYGROUND_ROOTS: &[(&str, &str)] = &[
         ("/lexer", "tokens_of"),
         ("/checker", "check_sources"),
+        ("/lower", "check_sources"),
+        ("/lower", "dynamic_tirs"),
         ("/output", "check_text"),
     ];
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
     /// answers, `--estimate`, what `prom tokens` and `prom ast` print,
-    /// lowering's types (`PROM_LOWER`), the store and `prom serve`, which
-    /// it never runs, and which none
-    /// of its flows uses (its project is checked without them when prom is
+    /// the store and `prom serve`, which it never runs, and which none of
+    /// its flows uses (its project is checked without them when prom is
     /// built). So their declarations, types and paths are not in its module
-    /// either (spec/typed.md §6.68, §6.69, §6.73, §6.82); `Selfhost::fmt`,
-    /// `Selfhost::lsp`, `Selfhost::estimate`, `Selfhost::dump` and
-    /// `Selfhost::lower` are `None` there.
+    /// either (spec/typed.md §6.68, §6.69, §6.73); `Selfhost::fmt`,
+    /// `Selfhost::lsp`, `Selfhost::estimate` and `Selfhost::dump` are
+    /// `None` there. It lowers with `lower.prom` (§6.93).
     pub const PLAYGROUND_LEFT_OUT: &[&str] = &[
         "dump.prom",
         "estimate.prom",
         "fmt.prom",
-        "lower.prom",
         "lsp.prom",
         "serve.prom",
         "store.prom",
@@ -3813,7 +3827,10 @@ pub mod linking {
         };
         let whole = match target.roots {
             Some(_) => {
-                let (p, typing) = read_sources_of(&files)?;
+                let (mut p, typing) = read_sources_of(&files)?;
+                // Smaller without small flows run in place, and no slower in
+                // the browser (spec/typed.md §6.96).
+                p.in_place = false;
                 let types = crate::prom_types::decode(&p, lowered_of(&typing)?)
                     .map_err(|e| format!("the playground's selfhost programs' types: {e}"))?;
                 left_to_rust(&p, &types)?;

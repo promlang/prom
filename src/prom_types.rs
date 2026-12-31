@@ -593,8 +593,8 @@ impl<'p> Replay<'p, '_> {
 /// lowering in Rust from what the checker gives (`rust`, kept as a way
 /// back), or both, stopping on the first difference (`compare`). It says
 /// the same of the flows lowered with every value `dyn` (§6.74, §6.93).
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum LowerMode {
     Rust,
     Prom,
@@ -604,6 +604,12 @@ pub(crate) enum LowerMode {
 /// `PROM_LOWER`, read once; `prom` when it is not set (or empty); any
 /// other value than `prom`, `rust` and `compare` stops the process with
 /// exit code 2.
+/// In the browser playground, lowering is `selfhost/lower.prom`'s.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn lower_mode() -> LowerMode {
+    LowerMode::Prom
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lower_mode() -> LowerMode {
     static MODE: std::sync::OnceLock<LowerMode> = std::sync::OnceLock::new();
@@ -632,6 +638,11 @@ pub(crate) fn lower_mode() -> LowerMode {
 /// `prom` (the default) or `compare`, a failure of `selfhost/lower.prom`
 /// or a difference, which come from prom's own code, never from the
 /// user's. With `prom`, it says how to lower in Rust instead.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn lower_failed(e: &str) -> ! {
+    panic!("lower.prom: {e}")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lower_failed(e: &str) -> ! {
     match lower_mode() {
@@ -648,6 +659,11 @@ pub(crate) fn lower_failed(e: &str) -> ! {
 /// `PROM_LOWER` says ([`lower_mode`]). With `prom` and `compare`, a
 /// failure of `selfhost/lower.prom` or a difference stops the process,
 /// saying why: they are there to find one.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, String> {
+    from_prom(p, typing)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, String> {
     let mode = lower_mode();
@@ -695,7 +711,6 @@ pub(crate) fn types_lowering(p: &Project, typing: &Value) -> Result<Types, Strin
 }
 
 /// The [`Types`] `selfhost/lower.prom` works out for `p` from `typing`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn from_prom(p: &Project, typing: &Value) -> Result<Types, String> {
     decode(p, &prom_bytes(p, typing)?)
 }
@@ -773,9 +788,9 @@ pub(crate) fn lower_aside(p: &Project, reads: &[Value], typing: &Value) {
 
 /// The bytes `selfhost/lower.prom` gives for `p` and `typing`
 /// (spec/tir-codec.md §9).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
     // Worked out beside the reading of the trees ([`lower_aside`]).
+    #[cfg(not(target_arch = "wasm32"))]
     if let Value::Record(r) = typing {
         let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
         if aside.as_ref().is_some_and(|(at, _)| *at == r.addr())
@@ -799,6 +814,7 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
     if let Value::Record(r) = typing
         && let Some(Value::Bytes(b)) = r.get("lowered")
     {
+        #[cfg(not(target_arch = "wasm32"))]
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
                 "typed: lower.prom's {} bytes given by the check",
@@ -817,6 +833,7 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
             ])
         })
         .collect();
+    #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
     let mut inputs = vec![
         ("sources", Value::list(sources)),
@@ -828,6 +845,7 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
     let Value::Bytes(b) = out else {
         return Err("lower.prom gave what is not bytes".into());
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
         eprintln!(
             "typed: lower.prom ran in {} us and gave {} bytes",
@@ -848,10 +866,12 @@ pub(crate) fn prom_bytes(p: &Project, typing: &Value) -> Result<Vec<u8>, String>
 /// not (the project's typed program was taken from its cache), what it
 /// gives when it checks `p` again; the files are read by the prom parser
 /// again.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn dynamic_tirs(p: &Project, roots: &[(usize, usize)]) -> Result<DynamicTirs, String> {
     let typing = match p.shapes.lowered_with() {
         Some(typing) => typing,
+        #[cfg(target_arch = "wasm32")]
+        None => return Err("no types of the prom checker to lower the flows with".into()),
+        #[cfg(not(target_arch = "wasm32"))]
         None => {
             let typing = crate::selfhost::typing_of(p)
                 .ok_or("the prom checker gave no types to lower the flows with")?;
@@ -889,13 +909,11 @@ pub(crate) fn dynamic_tirs(p: &Project, roots: &[(usize, usize)]) -> Result<Dyna
 
 /// Flows lowered by `selfhost/lower.prom`: each one's module, its place
 /// and its TIR, or why it was not lowered.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type DynamicTirs = Vec<(usize, usize, Result<Vec<u8>, String>)>;
 
 /// [`DynamicTirs`] from the bytes `selfhost/lower.prom` writes them as
 /// (spec/tir-codec.md §9: how many, then for each its module, its place,
 /// and 1 with its TIR or 0 with why).
-#[cfg(not(target_arch = "wasm32"))]
 fn read_tirs(bytes: &[u8]) -> Result<DynamicTirs, String> {
     use crate::cache::bytes::Reader;
     let cut = || "the TIR lower.prom gave is cut short".to_string();
@@ -924,7 +942,6 @@ fn read_tirs(bytes: &[u8]) -> Result<DynamicTirs, String> {
 /// What `selfhost/lower.prom` needs of `p` besides its trees and types to
 /// lower its flows (spec/typed.md §6.87): the path of each module's file,
 /// as a message of the TIR names it, and `max_repeat`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lowering_inputs(p: &Project) -> Vec<(&'static str, Value)> {
     let paths = p
         .modules

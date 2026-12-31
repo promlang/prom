@@ -869,8 +869,11 @@ fn a_program_read_ahead_that_is_not_sound_is_not_read() {
 /// The project of [`source`] running on its program as `build.rs` links
 /// the selfhost programs' into prom (spec/typed.md §6.50): written by
 /// `linked::write` from the program made, read back by `linked::read`;
-/// the flows that do not run typed run in the project made whole.
-fn linked(src: &str) -> Project {
+/// the flows that do not run typed run in the project made whole. Packed
+/// with `pack` as when machine code is linked too (spec/typed.md §6.67:
+/// the registers and what machine code needs of the TIR apart from it),
+/// or not, as when it is not (the registers in the TIR, nothing apart).
+fn linked_as(src: &str, pack: bool) -> Project {
     fn whole() -> &'static Project {
         static WHOLE: std::sync::OnceLock<Project> = std::sync::OnceLock::new();
         WHOLE.get_or_init(|| project(&source()))
@@ -885,7 +888,7 @@ fn linked(src: &str) -> Project {
         let kernel = super::tnative::linked::kernel_of(prog);
         #[cfg(not(prom_native))]
         let kernel = vec![];
-        linked::write(&rt, prog, &kernel, false, &[prog.flows.len()]).expect("a program to link")
+        linked::write(&rt, prog, &kernel, pack, &[prog.flows.len()]).expect("a program to link")
     };
     let p = project(src);
     let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
@@ -894,51 +897,41 @@ fn linked(src: &str) -> Project {
     p
 }
 
-/// A flow's registers are read where they are in the bytes when those are
-/// at a multiple of 4, copied otherwise, the same either way; registers
-/// of a type the layouts do not have, or of another size, are not read
-/// (spec/typed.md §6.53).
+/// A flow linked without machine code has its registers in its TIR
+/// alone, made from there the same as the program made them; registers of
+/// a type the program does not have are not read (spec/typed.md §6.96).
 #[test]
-fn registers_are_read_where_they_are() {
+fn registers_are_made_from_the_tir() {
     let made = project(&source());
     let rt = Runtime::new(&made, &NoAi);
     let prog = rt.typed_program();
+    let types = prog.layouts.len();
     let mut seen = 0;
     for fl in prog.flows.iter().filter(|f| !f.slots.is_empty()) {
-        let want = format!("{:?}", &*fl.slots);
-        for at in 0..8 {
-            let bytes = linked::slot_bytes(&fl.slots, at);
-            // Put `at` bytes from a multiple of 8, as written, and one byte
-            // further, where the registers are not at a multiple of 4.
-            for shift in [0, 1] {
-                let mut room = vec![0u64; (at + shift + bytes.len()).div_ceil(8)];
-                // SAFETY: the bytes of `room`, which is as long.
-                let all = unsafe {
-                    std::slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u8>(), room.len() * 8)
-                };
-                all[at + shift..at + shift + bytes.len()].copy_from_slice(&bytes);
-                let all: &'static [u8] = Box::leak(Vec::from(&*all).into_boxed_slice());
-                // The copy keeps the offsets from a multiple of 8 only when
-                // the allocator gives 8 bytes at least: read where it is.
-                let part = &all[at + shift..at + shift + bytes.len()];
-                let got = linked::read_slots(part, &prog.layouts).expect("registers");
-                assert_eq!(format!("{:?}", &*got), want, "{}", fl.tir.name);
-                let in_place = matches!(got, linked::Slots::InBinary(_));
-                let aligned = (part.as_ptr().addr() + 1 + bytes[0] as usize).is_multiple_of(4);
-                assert_eq!(in_place, aligned && cfg!(target_endian = "little"));
+        let Some(bytes) = keep::encode_tir(&fl.tir) else {
+            continue;
+        };
+        let regs = keep::tir_regs(&bytes, types).expect("registers");
+        let got: Vec<String> = regs
+            .iter()
+            .map(|&(at, ty)| format!("{at} {} {}", prog.layouts.get(ty).size, ty.0))
+            .collect();
+        let want: Vec<String> = fl
+            .slots
+            .iter()
+            .map(|s| format!("{} {} {}", s.at, s.size, s.ty.0))
+            .collect();
+        assert_eq!(got, want, "{}", fl.tir.name);
+        // A program with fewer types than the registers name.
+        let most = regs.iter().map(|(_, t)| t.0 as usize).max().unwrap_or(0);
+        assert!(keep::tir_regs(&bytes, most).is_none());
+        // Cut short: refused, or read up to where it is cut, never a panic.
+        assert!(keep::tir_regs(&[], types).is_none());
+        for n in 1..bytes.len().min(64) {
+            if let Some(got) = keep::tir_regs(&bytes[..n], types) {
+                assert_eq!(got, regs);
             }
         }
-        // A type the layouts do not have, then a size its layout does not.
-        let mut bad = linked::slot_bytes(&fl.slots, 0);
-        let first = 1 + bad[0] as usize;
-        let ty = (prog.layouts.len() as u32).to_le_bytes();
-        bad[first + 8..first + 12].copy_from_slice(&ty);
-        let bad: &'static [u8] = Box::leak(bad.into_boxed_slice());
-        assert!(linked::read_slots(bad, &prog.layouts).is_none());
-        let mut bad = linked::slot_bytes(&fl.slots, 0);
-        bad[first + 4] ^= 1;
-        let bad: &'static [u8] = Box::leak(bad.into_boxed_slice());
-        assert!(linked::read_slots(bad, &prog.layouts).is_none());
         seen += 1;
     }
     assert!(seen > 0);
@@ -946,8 +939,14 @@ fn registers_are_read_where_they_are() {
 
 #[test]
 fn a_linked_program_is_the_program_made() {
+    for pack in [false, true] {
+        a_linked_program_is_the_program_made_as(pack);
+    }
+}
+
+fn a_linked_program_is_the_program_made_as(pack: bool) {
     let src = source();
-    let (made, read) = (project(&src), linked(&src));
+    let (made, read) = (project(&src), linked_as(&src, pack));
     assert!(Runtime::new(&read, &NoAi).typed_program().linked.is_some());
     same_flows(&flows_without_shapes(&made), &flows_without_shapes(&read));
     let schemas = |p: &Project| {
@@ -982,8 +981,12 @@ fn a_linked_program_is_the_program_made() {
             "{}",
             t.name
         );
-        let apart = b.apart().expect("kept apart");
+        // Without machine code, nothing is kept apart: every run reads the
+        // TIR (spec/typed.md §6.96).
         let name = &t.name;
+        if !pack {
+            assert!(b.apart().is_none(), "{name}");
+        }
         assert_eq!(
             format!("{:?}", b.texts()),
             format!("{:?}", t.texts),
@@ -1019,6 +1022,9 @@ fn a_linked_program_is_the_program_made() {
         );
         assert_eq!(b.zero(), a.zero(), "{name}");
         let insts: Vec<&Inst> = t.blocks.iter().flat_map(|b| b.code.iter()).collect();
+        let Some(apart) = b.apart() else {
+            continue;
+        };
         for (at, i) in apart.kernel.iter() {
             assert_eq!(
                 format!("{i:?}"),
@@ -1034,7 +1040,7 @@ fn a_linked_program_is_the_program_made() {
     }
     // The source has instructions machine code runs through the kernel.
     #[cfg(prom_native)]
-    assert!(kernel > 0);
+    assert!(kernel > 0 || !pack);
     #[cfg(not(prom_native))]
     let _ = kernel;
     let types = pm.types(&rm);

@@ -874,6 +874,32 @@ fn room(n: usize) -> usize {
     n.min(1 << 12)
 }
 
+/// The registers of the TIR [`encode_tir`] wrote, each where it is in the
+/// frame and its type, read from its start without the rest: what a flow
+/// linked without its registers apart from its TIR runs with
+/// (`tvm::linked`, spec/typed.md §6.96). `None` when the bytes are not
+/// such, or a type is not one of the program's `types`.
+pub(crate) fn tir_regs(bytes: &[u8], types: usize) -> Option<Vec<(u32, TypeId)>> {
+    let r = &mut Reader::new(bytes);
+    r.str()?;
+    let n = r.len()?;
+    let mut out = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let ty = r.u32()?;
+        if ty as usize >= types {
+            return None;
+        }
+        let at = r.u32()?;
+        r.u8()?;
+        if r.u8()? == 1 {
+            r.str()?;
+        }
+        r.u8()?;
+        out.push((at, TypeId(ty)));
+    }
+    Some(out)
+}
+
 /// `None` when a constant cannot be written.
 fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
     w.str(&t.name);

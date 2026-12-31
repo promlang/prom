@@ -217,6 +217,14 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   slower than the Rust code for now (94 ms against 7 ms on the selfhost
   project), which is why it is not the default. The browser playground
   leaves it out.
+- The browser playground lowers with `selfhost/lower.prom`, as `prom`
+  does (PROM-188, PROM-156 step 9; spec/typed.md §6.96). Its module grew
+  2.0% (brotli; 803 kB to 819 kB) rather than the 20% of linking
+  `lower.prom` as it was: a program linked without machine code no longer
+  carries its flows' registers and machine-code parts apart from their
+  TIR (they are made from it), and the selfhost programs linked into the
+  playground keep their calls (no small flow run in place) and leave out
+  names only messages about the TIR show. Its answers are the same.
 - The bootstrap seed carries what `selfhost/lower.prom` made of prom's
   own programs, their types and the TIR of every flow, instead of the
   checker's typing (PROM-187, PROM-156 step 9; spec/typed.md §6.96). A

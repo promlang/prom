@@ -76,9 +76,10 @@ impl Part {
 /// Where a flow's registers are in the binary.
 #[derive(Clone)]
 enum Regs {
-    /// Beside its TIR, used where they are ([`read_slots`], spec/typed.md
-    /// §6.53).
-    Here(&'static [u8]),
+    /// In its TIR alone, made from its registers when first needed
+    /// ([`keep::tir_regs`]): a program without machine code, whose every
+    /// run reads the TIR (spec/typed.md §6.96).
+    InTir,
     /// Apart from its TIR, which is packed: short ([`compact_slot_bytes`],
     /// §6.67). Never in the playground, whose program is not packed.
     #[cfg(not(target_arch = "wasm32"))]
@@ -160,36 +161,17 @@ impl std::fmt::Debug for LazyTir {
 }
 
 /// A flow's registers as the engines reach them: made with the flow, or
-/// read from the binary the first time they are needed (only the
-/// registers of its TIR are read), where they are in it when they can be
-/// (spec/typed.md §6.53).
+/// made from the binary the first time they are needed (only the
+/// registers of its TIR are read).
 pub(crate) struct LazySlots {
-    slots: OnceLock<Slots>,
+    slots: OnceLock<Box<[Slot]>>,
     from: Option<Source>,
-}
-
-/// A flow's registers: made, or in the binary.
-pub(super) enum Slots {
-    Made(Box<[Slot]>),
-    InBinary(&'static [Slot]),
-}
-
-impl Deref for Slots {
-    type Target = [Slot];
-
-    #[inline]
-    fn deref(&self) -> &[Slot] {
-        match self {
-            Slots::Made(s) => s,
-            Slots::InBinary(s) => s,
-        }
-    }
 }
 
 impl LazySlots {
     pub(crate) fn ready(slots: Box<[Slot]>) -> LazySlots {
         LazySlots {
-            slots: OnceLock::from(Slots::Made(slots)),
+            slots: OnceLock::from(slots),
             from: None,
         }
     }
@@ -202,7 +184,15 @@ impl LazySlots {
             // SAFETY: the program's own layouts, which outlive its flows.
             let layouts = unsafe { &*f.layouts };
             match &f.regs {
-                Regs::Here(bytes) => read_slots(bytes, layouts),
+                Regs::InTir => keep::tir_regs(f.bytes.get(), f.types).map(|regs| {
+                    regs.into_iter()
+                        .map(|(at, ty)| Slot {
+                            at,
+                            size: layouts.get(ty).size as u32,
+                            ty,
+                        })
+                        .collect()
+                }),
                 #[cfg(not(target_arch = "wasm32"))]
                 Regs::Short(bytes) => read_compact_slots(bytes, layouts),
             }
@@ -226,14 +216,7 @@ impl Deref for LazySlots {
 impl DerefMut for LazySlots {
     fn deref_mut(&mut self) -> &mut [Slot] {
         let _ = &**self;
-        let slots = self.slots.get_mut().expect("read just now");
-        if let Slots::InBinary(s) = slots {
-            *slots = Slots::Made((*s).into());
-        }
-        match slots {
-            Slots::Made(s) => s,
-            Slots::InBinary(_) => unreachable!("made just now"),
-        }
+        self.slots.get_mut().expect("read just now")
     }
 }
 
@@ -327,58 +310,8 @@ impl LinkedTypes {
     }
 }
 
-/// The size in bytes of a register as [`write`] writes it: its offset in
-/// the frame, the size of its type's layout and its type, as [`Slot`] has
-/// them (`u32`, little-endian).
-const SLOT_BYTES: usize = 12;
-
-const _: () =
-    assert!(std::mem::size_of::<Slot>() == SLOT_BYTES && std::mem::align_of::<Slot>() == 4);
-
-/// A flow's registers as [`write`] writes them apart from its TIR: how
-/// many bytes of padding, those bytes, then each register as [`Slot`] has
-/// it ([`SLOT_BYTES`]), so that they start at a multiple of 4 in the
-/// binary and are used where they are (spec/typed.md §6.53). Each is
-/// checked against the layouts; when they are not at such a place (bytes
-/// not linked into prom), they are copied.
-pub(super) fn read_slots(bytes: &'static [u8], layouts: &Layouts) -> Option<Slots> {
-    let (&pad, rest) = bytes.split_first()?;
-    let regs = rest.get(usize::from(pad)..)?;
-    if regs.len() % SLOT_BYTES != 0 {
-        return None;
-    }
-    let word = |i: usize, k: usize| {
-        let at = i * SLOT_BYTES + 4 * k;
-        u32::from_le_bytes([regs[at], regs[at + 1], regs[at + 2], regs[at + 3]])
-    };
-    let n = regs.len() / SLOT_BYTES;
-    for i in 0..n {
-        let ty = word(i, 2) as usize;
-        if ty >= layouts.len() || layouts.get(TypeId(ty as u32)).size != word(i, 1) as usize {
-            return None;
-        }
-    }
-    if cfg!(target_endian = "little") && regs.as_ptr().addr() % std::mem::align_of::<Slot>() == 0 {
-        // SAFETY: `Slot` is three `u32`s (`repr(C)`, no padding, checked
-        // above), the bytes are as many registers, little-endian on a
-        // little-endian machine, aligned as `Slot`, part of the binary and
-        // never changed; each is a register the layouts have.
-        let slots = unsafe { std::slice::from_raw_parts(regs.as_ptr().cast::<Slot>(), n) };
-        return Some(Slots::InBinary(slots));
-    }
-    let made: Box<[Slot]> = (0..n)
-        .map(|i| Slot {
-            at: word(i, 0),
-            size: word(i, 1),
-            ty: TypeId(word(i, 2)),
-        })
-        .collect();
-    Some(Slots::Made(made))
-}
-
 /// `slots` written short: how many, then each one's offset in the frame
-/// and its type (LEB128), its size being its type's ([`read_slots`]
-/// checks they agree). What a program whose TIR is packed has of its
+/// and its type (LEB128), its size being its type's. What a program whose TIR is packed has of its
 /// flows' registers, read by [`read_compact_slots`] (spec/typed.md
 /// §6.67).
 #[cfg(not(target_arch = "wasm32"))]
@@ -397,7 +330,7 @@ pub(super) fn compact_slot_bytes(slots: &[Slot]) -> Vec<u8> {
 /// whenever a run enters a flow or the kernel reads its frame for the
 /// first time: in a loop of its own, the usual number one byte.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_compact_slots(bytes: &[u8], layouts: &Layouts) -> Option<Slots> {
+fn read_compact_slots(bytes: &[u8], layouts: &Layouts) -> Option<Box<[Slot]>> {
     /// The number (LEB128) at `*at` in `b`, which it moves past it.
     #[inline(always)]
     fn uint(b: &[u8], at: &mut usize) -> Option<u32> {
@@ -438,23 +371,7 @@ fn read_compact_slots(bytes: &[u8], layouts: &Layouts) -> Option<Slots> {
             ty: TypeId(ty),
         });
     }
-    (at == bytes.len()).then(|| Slots::Made(made.into()))
-}
-
-/// The bytes [`read_slots`] reads of `slots`, written `at` bytes from a
-/// multiple of 4: so padded that the registers start at a multiple of 4.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn slot_bytes(slots: &[Slot], at: usize) -> Vec<u8> {
-    let pad = (4 - (at + 1) % 4) % 4;
-    let mut out = Vec::with_capacity(1 + pad + slots.len() * SLOT_BYTES);
-    out.push(pad as u8);
-    out.resize(1 + pad, 0);
-    for s in slots {
-        for word in [s.at, s.size, s.ty.0] {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-    }
-    out
+    (at == bytes.len()).then(|| made.into())
 }
 
 /// Pads `w` with a part of zeros (how many, then those), so that a part
@@ -591,24 +508,29 @@ pub(crate) fn write(
             e.len(bytes.len());
             tir_at += bytes.len();
             blobs.buf.extend_from_slice(&bytes);
-            // The registers at a multiple of 4 from the start of the blobs,
-            // which starts at a multiple of 8 in the binary ([`read_slots`]);
-            // with `pack`, apart from the TIR, which is packed, and short
-            // ([`compact_slot_bytes`]): a run on machine code reads those of
-            // the flows it enters and of those that call the kernel.
+            // With `pack` (machine code linked), the registers apart from
+            // the TIR, which is packed, and short ([`compact_slot_bytes`]): a
+            // run on machine code reads those of the flows it enters and of
+            // those that call the kernel. Without, none: every run reads the
+            // TIR, and they are made from its registers (spec/typed.md
+            // §6.96).
             let regs = match pack {
                 true => compact_slot_bytes(&fl.slots),
-                false => slot_bytes(&fl.slots, blobs.buf.len()),
+                false => vec![],
             };
             e.len(regs.len());
             if !pack {
                 blobs.buf.extend_from_slice(&regs);
             }
+            // What a run on machine code needs of the TIR, apart from it:
+            // nothing without machine code, whose runs read the TIR.
             let mut apart = Writer::default();
-            let mut slow = kernel.get(k).cloned().unwrap_or_default();
-            slow.sort_unstable();
-            slow.dedup();
-            keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
+            if pack {
+                let mut slow = kernel.get(k).cloned().unwrap_or_default();
+                slow.sort_unstable();
+                slow.dedup();
+                keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
+            }
             e.len(apart.buf.len());
             match pack {
                 true => {
@@ -1147,9 +1069,11 @@ impl Bytes {
                         apart,
                     );
                 }
-                let tir = Part::Here(cold.bytes(nt)?);
-                let regs = Regs::Here(cold.bytes(nr)?);
-                (tir, regs, cold.bytes(na)?)
+                // No machine code: the registers in the TIR, nothing apart.
+                if nr != 0 || na != 0 {
+                    return None;
+                }
+                (Part::Here(cold.bytes(nt)?), Regs::InTir, &[][..])
             };
             let from = || Source {
                 bytes: tir.clone(),
@@ -1173,7 +1097,7 @@ impl Bytes {
                 },
                 apart: LazyApart {
                     apart: OnceLock::new(),
-                    from: Some((apart, self.n_types)),
+                    from: (!apart.is_empty()).then_some((apart, self.n_types)),
                 },
                 callees,
                 code: OnceLock::new(),
@@ -1256,12 +1180,12 @@ pub(crate) fn build(
         Linking::Roots(roots) => {
             let keep = reachable(whole, roots)?;
             let order: Vec<usize> = (0..keep.len()).filter(|&k| keep[k]).collect();
-            made = ordered_program(&rt, whole, &order);
+            made = ordered_program(&rt, whole, &order, true);
             (&made, vec![order.len()])
         }
         Linking::Tools(tools) => {
             let (order, sizes) = parts(whole, tools);
-            made = ordered_program(&rt, whole, &order);
+            made = ordered_program(&rt, whole, &order, false);
             (&made, sizes)
         }
     };
@@ -1380,10 +1304,25 @@ fn reachable(prog: &Program, roots: &[(usize, usize)]) -> Option<Vec<bool>> {
 /// ([`reachable`], [`parts`]), so each call still finds its flow. The
 /// types and the layouts are the whole program's.
 #[cfg(not(target_arch = "wasm32"))]
-fn ordered_program(rt: &Runtime, prog: &Program, order: &[usize]) -> Program {
+/// With `bare`, without the names nothing but messages about the TIR
+/// shows (of its registers, and of the flows its calls run, which they
+/// find by module and declaration): the browser playground's program
+/// (spec/typed.md §6.96).
+fn ordered_program(rt: &Runtime, prog: &Program, order: &[usize], bare: bool) -> Program {
     let tirs = order
         .iter()
-        .map(|&k| (*prog.flows[k].tir).clone())
+        .map(|&k| {
+            let mut t = (*prog.flows[k].tir).clone();
+            if bare {
+                for r in t.regs.iter_mut() {
+                    r.name = None;
+                }
+                for c in t.calls.iter_mut() {
+                    c.flow.clear();
+                }
+            }
+            t
+        })
         .collect();
     let modes = order.iter().map(|&k| prog.flows[k].mode).collect();
     rt.program_of(prog.types(rt), prog.layouts.clone(), tirs, &[], Some(modes))
