@@ -226,7 +226,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `dyn` are lowered in one run of `lower.prom` for the whole project, the
   first time one is needed. `PROM_EVERY_FLOW_DYN=1` no longer runs prom's
   own programs that way, only the project's. The browser playground still
-  lowers in Rust: linking `lower.prom` into it would make it 19% larger
+  lowers in Rust: linking `lower.prom` into it would make it 20% larger
   (brotli).
 - A flow the typed engines do not run typed (the checker warned W0280, a
   value that may be missing used without a check; a value never of the type

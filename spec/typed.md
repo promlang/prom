@@ -16538,14 +16538,16 @@ On the Rust side:
   for later. The typed path, which every command takes by default, does
   not change.
 
-A project whose types it carries, so that no check gave them in this
-process, still lowers `dyn` in Rust (`Runtime::checked_by_prom`). That is
-prom's own programs: the trees and types linked into prom
-(`selfhost::whole`, which the tests run), and an executable, which
-carries its `dyn` TIR anyway. Asking lower.prom for those would check
-prom's own programs again, running the flows being lowered. A first
-version did, and `the_engines_agree` hung on the lock of the `dyn`
-program. `PROM_EVERY_FLOW_DYN=1` no longer runs the programs linked into
+A project whose types are carried (`Shapes::carry_types`), so that no
+check gave them in this process, still lowers `dyn` in Rust
+(`Runtime::checked_by_prom`). That is prom's own programs: the trees and
+types linked into prom (`selfhost::whole`, which the tests run), and an
+executable, which carries its `dyn` TIR anyway. Asking lower.prom for
+those would check prom's own programs again, running the flows being
+lowered. A first version did, and `the_engines_agree` hung on the lock of
+the `dyn` program. Any other project's types are the prom checker's:
+when its typed program came from its cache, `dynamic_tirs` asks the
+checker again (`selfhost::typing_of`). `PROM_EVERY_FLOW_DYN=1` no longer runs the programs linked into
 prom with every value `dyn` either (`tvm::typed_run_at`): the aid is for
 a project's own flows, which still run that way.
 
@@ -16558,16 +16560,17 @@ means `lower.check_sources` and `lower.dynamic_tirs` as roots,
 (branch `prom-184-playground-lower`, with `playground/build.sh`'s
 `wasm-opt -Oz`):
 
-| | main | lowering in `lower.prom` |
+| | main (79b57b0) | lowering in `lower.prom` |
 |---|---|---|
-| module, bytes | 2,694,141 | 3,413,964 (+26.7%) |
-| gzip -9 | 1,048,529 | 1,287,636 (+22.8%) |
-| brotli -q 11 | 800,490 | 955,653 (+19.4%) |
-| code section | 1,272,460 | 1,225,489 (-46,971) |
-| data section (the image) | 1,416,098 | 2,183,005 (+766,907) |
+| module, bytes | 2,732,453 | 3,456,478 (+26.5%) |
+| gzip -9 | 1,062,425 | 1,304,189 (+22.8%) |
+| brotli -q 11 | 804,829 | 966,925 (+20.1%) |
+| code section | 1,283,446 | 1,236,914 (-46,532) |
+| data section (the image) | 1,443,379 | 2,214,043 (+770,664) |
 
 `lower.prom`'s linked program is about twice its source (376 kB), as the
-checker's is. Leaving the Rust lowering out saves 47 kB of code. The
+checker's is. Leaving the Rust lowering out saves 47 kB of code. The same
+branch passes `scripts/wasm-vm.sh`, with the same output. The
 playground's program is not packed (§6.67), because the server's brotli
 does better on it. Its page loads the module whole, from the site's own
 repository, so a part fetched only on the first run would be a change to
@@ -16601,28 +16604,44 @@ needs from `lower.rs`, the statements and values of a flow and the
 registers of an instruction, moved out of it to `tir/walk.rs` and
 `tir/regs.rs`, so that deleting `lower.rs` takes nothing else with it.
 
-**Equivalence.** See the sweeps and the comparison with main in the pull request (PROM-184); filled in below when the comparison ends.
+**Equivalence.** `PROM_LOWER=compare` (which stops at the first
+difference) over every file and folder of the repository and of v0.9.0,
+v0.12.0 and v0.15.0, 1,368 targets, on both engines. Typed: 3,888
+commands for each engine (`build`, `test`, `run`), 760 of them comparing
+their project's types, 0 failures; 29,636 flows lowered by lower.prom, 0
+left to Rust, and the 374 flows `build` lowers with every value `dyn`
+compared byte for byte. With `PROM_EVERY_FLOW_DYN=1`: 2,520 commands for
+each engine, 0 failures, 2,417 flows lowered with every value `dyn` by
+lower.prom and compared. The outputs of main's binary and this change's,
+command by command, are compared in the pull request.
 
-**Speed** (release builds of main 00ce924 and of this change, default
+**Speed** (release builds of main 79b57b0 and of this change, default
 path, empty caches, runs alternated at random, wall-time medians in ms
-with quartiles, CPU in brackets; the machine's load 26 to 33):
+with quartiles, CPU in brackets; the machine's load 19 to 31, from other
+work):
 
 | | main | this change |
 |---|---|---|
-| `run lexer.prom` on a copy of `selfhost/`, 31 runs | 216.0 (211.4–225.9; 396) | 216.8 (212.2–219.1; 399) |
-| the same, again | 215.7 (211.4–223.9; 394) | 215.4 (211.9–228.5; 397) |
-| `examples/shop` `test --offline`, 61 runs | 10.1 (9.5–11.4; 10.8) | 10.0 (9.6–11.3; 10.6) |
+| `run lexer.prom` on a copy of `selfhost/`, 31 runs | 299.6 (277.7–333.2; 482) | 285.0 (268.5–343.9; 481) |
+| the same, again | 302.8 (270.7–322.8; 492) | 299.6 (277.4–339.5; 496) |
+| `examples/shop` `test --offline`, 61 runs | 12.3 (10.9–17.4; 12.3) | 13.7 (11.3–18.3; 12.5) |
+| the same, again | 11.8 (11.1–14.1; 12.1) | 11.8 (11.1–13.9; 12.1) |
+
+Against main 00ce924 before the rebase, on a quieter machine (load 26 to
+33): `run lexer.prom` 216.0 and 215.7 against 216.8 and 215.4, `shop`
+10.1 against 10.0.
 
 No change beyond noise: the typed path is the same code. The flows
 lowered with every value `dyn` are off that path (see above for the
 first one's cost).
 
-**Sizes** (main 00ce924 → this change): `prom` 15,230,736 → 15,421,856
-bytes (+1.3%; stripped 13,927,960 → 14,126,032), the larger
-`lower.prom`'s code linked in. The seed 4,776,639 → 4,866,292 bytes
-(+1.9%; brotli 1,212,672 → 1,236,562). The playground's module, which
-leaves `lower.prom` out, 2,694,141 → 2,690,132 bytes (brotli 800,490 →
-795,404).
+**Sizes** (main 79b57b0 → this change): `prom` 15,451,872 → 15,639,872
+bytes (+1.2%; stripped 14,159,200 → 14,340,864), the larger
+`lower.prom`'s code linked in. The seed 4,927,266 → 5,021,918 bytes
+(+1.9%; brotli 1,256,617 → 1,283,667). The playground's module, which
+leaves `lower.prom` out, 2,732,453 → 2,728,478 bytes (brotli 804,829 →
+803,392).
+
 ### 6.94. Sockets, and `prom serve` written in prom, as built (M12 S9, PROM-185)
 
 The ninth step of the system layer (spec/system.md §17): TCP sockets
