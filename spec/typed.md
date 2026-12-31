@@ -16909,6 +16909,16 @@ Built from the new seed (release, aarch64 macOS), `selfhost.image`,
 `selfhost.code` and `selfhost.text` are the same bytes as main's: the
 TIR lower.prom made of prom's own programs is the one Rust made, so the
 programs linked into prom are the same, instruction for instruction.
+`selfhost.ast` grows from 1,525,173 bytes to 1,617,734 (lower.prom's
+bytes), and `prom` from 15,639,872 to 15,720,496. The seed shrinks from
+5,021,918 bytes to 4,845,485 (gzip -9: 1,788,745 to 1,880,107; brotli:
+1,283,667 to 1,466,606): lower.prom's TIR in place of the checker's
+typing. Prom runs at main's speed (`run lexer.prom` on a copy of the
+selfhost folder, empty caches, 41 runs in random order: 314.3 ms median
+on main, 311.1 ms; `test --offline` of `examples/shop`, 61 runs: 18.6
+and 18.3 ms; load 33 to 97), and builds in the same time (clean debug
+build 108.6 s on main and with it; after a selfhost source changes,
+17.6 to 18.0 s and 16.6 to 17.6 s).
 
 ## 7. Migration
 
