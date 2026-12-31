@@ -16824,6 +16824,83 @@ larger front end, which executables carry, and the sockets. The seed
 bytes (+1.4%; brotli 796 786 → 806 049, +9 kB): the checker's phrases;
 serve.prom is not in it.
 
+### 6.96. The lowering in Rust deleted (PROM-187, PROM-188)
+
+Step 9 of PROM-156: after §6.93 `selfhost/lower.prom` lowered every flow
+of every project, but the lowering in Rust (`tir/lower.rs`) and the
+replay of the checker's log (`prom_types::types`) stayed for three
+things: the bootstrap, prom's own programs, and the browser playground.
+This section says how each moved, in the order they landed.
+
+**The seed carries lower.prom's TIR (format 2).** Until now the seed
+held, after the trees, what the prom checker gave of the types
+(`checked.typing`, §6.57), and a build lowered in Rust twice: the seed's
+own programs, when each flow first ran, and the selfhost sources stage 1
+read, to link them. Lowering them in prom needs `lower.prom` running, so
+the seed has to carry it lowered. Format 2 (`SEED_FORMAT` 2) keeps the
+files, each with its path, its text and its tree, and puts in place of
+the typing what `lower.prom` made of the project: the bytes of
+spec/tir-codec.md §9 (the flow types and the TIR of every flow), as
+`lower.check_sources` gives them in `lowered`. Then:
+
+1. the seed's project is made from its trees, and its types are those
+   bytes, decoded (`prom_types::decode`); each flow runs on the TIR
+   `lower.prom` made of it (`Runtime::prom_lowered`);
+2. stage 1 runs `lower.check_sources` (§6.91) of the seed's programs on
+   the selfhost sources as they are now, which reads, checks and lowers
+   them in one run, and the bytes it gives are decoded into the types and
+   TIR of the project that is linked (`build_linked`), for a native
+   build and for the playground's smaller project alike;
+3. the next seed holds those bytes, and with `PROM_SEED_CHECK=1` stage 2
+   runs it on the same sources and must give the same seed, byte for
+   byte: lower.prom lowered by lower.prom lowers the sources as the
+   lower.prom of the seed did. The fixed point covers lowering now.
+
+`linking::left_to_rust` stops the build when lower.prom left a flow of
+prom's own programs unlowered, and in `prom-stage0` the lowering in Rust
+panics unless `PROM_LOWER=compare` asked for it (it compares); `rust` is
+read as `prom` there. So no flow of prom's own programs is lowered in
+Rust while prom is built.
+
+The format changed in two commits, as §6.57 asks: the first read both
+formats, wrote format 2 and refreshed the seed (stage 1 from the old
+seed, its programs lowered in Rust; stage 2 from the new one, lowered by
+lower.prom; the same 4,845,485 bytes); the second reads format 2 only.
+
+§6.57 explained why the seed held the front end's output and not TIR:
+TIR changes with almost every ticket. That now holds for the seed too. A
+change to the encodings of spec/tir-codec.md (§7's TIR, §9's flow
+types) that the seed's bytes no longer read as, or to what an
+instruction does, needs the seed refreshed in two steps, as for the
+trees: read the old form while the seed is refreshed, then drop it. And
+a construct `lower.prom` learns to lower can be used in `selfhost/`
+only once the seed has a lower.prom that lowers it: land it, refresh the
+seed, then use it. Additions (a new instruction, a new operation) need
+nothing.
+
+**Prom's own programs.** `selfhost.ast` ends with the same bytes, those
+of the sources prom is built from, in place of the typing. `whole`
+(the selfhost project with every tree, which the tests, the typed
+engines' fallback and `PROM_SELFHOST_LINKED=0` run) carries its types
+from them (`prebuilt_types`): its flows are lowered by lower.prom too, the
+TIR made when prom was built. The project made of the declarations
+linked into prom carries `never_lowered` (it has no trees to lower), as
+the playground's did. `prom_types::carried`, which replayed the typing
+for both, is gone. The tests that lower prom's own programs directly
+(`own_tests`, `keep_tests`, `tvm::linked`'s and `tvm::tests`' that build
+`whole`'s typed program) so lower lower.prom's TIR.
+`selfhost::tests::the_prebuilt_types_are_lower_prom_s` checks that the
+bytes linked into prom are what the linked lower.prom gives for the
+selfhost sources now, and that their types are those the replay in Rust
+gives. An executable made by `prom build` carries its program and its
+flows lowered with every value `dyn` (§6.79); they were made by
+lower.prom when it was built (§6.93), as for any project.
+
+Built from the new seed (release, aarch64 macOS), `selfhost.image`,
+`selfhost.code` and `selfhost.text` are the same bytes as main's: the
+TIR lower.prom made of prom's own programs is the one Rust made, so the
+programs linked into prom are the same, instruction for instruction.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

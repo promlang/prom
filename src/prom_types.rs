@@ -944,6 +944,7 @@ struct Numbered<'a> {
     exprs: Vec<&'a Expr>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn numbered(f: &FlowDecl) -> Numbered<'_> {
     let mut at = Numbered {
         stmts: vec![],

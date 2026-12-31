@@ -217,6 +217,14 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   slower than the Rust code for now (94 ms against 7 ms on the selfhost
   project), which is why it is not the default. The browser playground
   leaves it out.
+- The bootstrap seed carries what `selfhost/lower.prom` made of prom's
+  own programs, their types and the TIR of every flow, instead of the
+  checker's typing (PROM-187, PROM-156 step 9; spec/typed.md §6.96). A
+  build of prom no longer lowers anything in Rust: the seed's programs run
+  on the TIR it carries, and they lower the selfhost sources prom links.
+  `scripts/refresh-seed.sh --check` checks lowering's fixed point too. The
+  seed is 3.5% smaller (4.85 MB); `selfhost.image`, `selfhost.code` and
+  `selfhost.text` are unchanged.
 - `selfhost/lower.prom` lowers the flows that run tasks, channels, shared
   cells and sockets, and the flows that run with every value `dyn`, which were
   still lowered in Rust (PROM-184, PROM-156 step 9; spec/typed.md §6.93).
