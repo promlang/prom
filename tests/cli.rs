@@ -607,14 +607,15 @@ fn lowering_takes_the_prom_checkers_types() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Lowering's types, and the TIR of the flows it lowers, worked out by
-/// `selfhost/lower.prom` (`PROM_LOWER`, spec/typed.md §6.82, §6.87 and
-/// §6.91): unset (`prom`, the default), `prom` and `compare`, on both
-/// engines, `test` and `build` of the examples print what they print when
-/// lowered in Rust (`rust`), `compare` finds no difference, and lower.prom
-/// did run and lower flows; a value that is not a mode is refused.
+/// Lowering is `selfhost/lower.prom`'s alone (spec/typed.md §6.82, §6.87,
+/// §6.91, §6.96): on both engines, `test` and `build` of the examples and
+/// `test` of the fixtures that run outcomes, files, programs, child
+/// processes, tasks and sockets, typed and with every value `dyn`, lower
+/// every flow with it and print what they print with `PROM_LOWER` unset,
+/// set empty or `prom`. `rust` and `compare`, which asked for the lowering
+/// in Rust, deleted, and a value that is not a mode are refused.
 #[test]
-fn lowering_s_types_worked_out_in_prom_are_rusts() {
+fn lowering_is_lower_prom_s() {
     // `prom build` links against the runtime library: give it one, the way
     // the other tests that build do (tests/common/mod.rs).
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_prom"));
@@ -640,14 +641,10 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 let (want, want_out, want_err) = prom_env(
                     &dir,
                     case,
-                    &[
-                        ("PROM_ENGINE", engine),
-                        ("PROM_LOWER", "rust"),
-                        ("PROM_RT_LIB", rt_lib.as_str()),
-                    ],
+                    &[("PROM_ENGINE", engine), ("PROM_RT_LIB", rt_lib.as_str())],
                 );
                 // "" is `PROM_LOWER` empty: the default, `prom`.
-                for mode in ["", "prom", "compare"] {
+                for mode in ["", "prom"] {
                     let _ = std::fs::remove_dir_all(store_of(&dir));
                     let env = [
                         ("PROM_ENGINE", engine),
@@ -661,10 +658,9 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                         got_err.contains("worked out by lower.prom"),
                         "{what}: {got_err}"
                     );
-                    // lower.prom lowers every flow, `ask` too: none is
-                    // left to the Rust lowering (§6.89).
+                    // lower.prom lowers every flow, `ask` too (§6.89).
                     assert!(
-                        got_err.contains(" by lower.prom\n") && !got_err.contains(" in Rust for "),
+                        got_err.contains(" by lower.prom\n") && !got_err.contains(" not lowered "),
                         "{what}: {got_err}"
                     );
                     assert_eq!(want_out, got_out, "stdout of {what}");
@@ -673,12 +669,7 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                         .filter(|l| !l.starts_with("typed"))
                         .map(|l| format!("{l}\n"))
                         .collect();
-                    let want_kept: String = want_err
-                        .lines()
-                        .filter(|l| !l.starts_with("typed"))
-                        .map(|l| format!("{l}\n"))
-                        .collect();
-                    assert_eq!(want_kept, kept, "stderr of {what}");
+                    assert_eq!(want_err, kept, "stderr of {what}");
                     assert_eq!(want.status.code(), got.status.code(), "{what}");
                 }
             }
@@ -689,7 +680,7 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
     // streams and locks (§8), programs, the environment and the standard
     // streams (§9), child processes (§10), tasks, channels and shared
     // cells (§12) and sockets (§13), lowered by lower.prom since §6.93:
-    // their types too, on both engines, typed and with every value `dyn`.
+    // on both engines, typed and with every value `dyn`.
     let fixtures: [(&str, &[&str]); 6] = [
         ("outcomes", &["main.prom", "prom.toml", "data/note.txt"]),
         ("files", &["main.prom", "prom.toml", "data/lines.txt"]),
@@ -709,39 +700,29 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 std::fs::copy(from.join(f), dir.join(f)).unwrap();
             }
             let args = ["test", "--offline", "--no-cache"];
+            // Some of their tests fail on purpose: as they do without the
+            // statistics.
             let (want, want_out, _) = prom_env(
                 &dir,
                 &args,
-                &[
-                    ("PROM_ENGINE", engine),
-                    ("PROM_LOWER", "rust"),
-                    ("PROM_EVERY_FLOW_DYN", dynamic),
-                ],
+                &[("PROM_ENGINE", engine), ("PROM_EVERY_FLOW_DYN", dynamic)],
             );
             let env = [
                 ("PROM_ENGINE", engine),
-                ("PROM_LOWER", "compare"),
                 ("PROM_EVERY_FLOW_DYN", dynamic),
                 ("PROM_TYPED_STATS", "1"),
             ];
             let (got, got_out, got_err) = prom_env(&dir, &args, &env);
             let what = format!("{name} on {engine}, PROM_EVERY_FLOW_DYN={dynamic}");
-            // No flow is left to the Rust lowering (§6.93).
-            assert!(!got_err.contains(" in Rust for "), "{what}: {got_err}");
-            // With every value `dyn`, lower.prom lowered them, compared
-            // with Rust's (§6.93).
+            assert_eq!(want_out, got_out, "{what}");
+            assert_eq!(want.status.code(), got.status.code(), "{what}: {got_err}");
+            assert!(!got_err.contains(" not lowered "), "{what}: {got_err}");
             if dynamic == "1" {
                 assert!(
                     got_err.contains("lowered with every value `dyn` by lower.prom"),
                     "{what}: {got_err}"
                 );
             }
-            assert!(
-                got_err.contains("worked out by lower.prom"),
-                "{what}: {got_err}"
-            );
-            // lower.prom lowered flows itself, compared byte for byte with
-            // the Rust lowering's (§6.87).
             let by_prom: usize = got_err
                 .lines()
                 .filter_map(|l| {
@@ -750,19 +731,26 @@ fn lowering_s_types_worked_out_in_prom_are_rusts() {
                 })
                 .sum();
             assert!(by_prom > 0, "{what}: {got_err}");
-            assert_eq!(want_out, got_out, "{what}");
-            assert_eq!(want.status.code(), got.status.code(), "{what}: {got_err}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
     let dir = example("shop");
-    let (out, _, err) = prom_env(
-        &dir,
-        &["test", "--offline", "--no-cache"],
-        &[("PROM_LOWER", "python")],
-    );
-    assert_eq!(out.status.code(), Some(2), "{err}");
-    assert!(err.contains("PROM_LOWER is `python`"), "{err}");
+    for (mode, says) in [
+        ("rust", "lowering in Rust is gone"),
+        ("compare", "lowering in Rust is gone"),
+        ("python", "it is `prom` (the default) or not set"),
+    ] {
+        let (out, _, err) = prom_env(
+            &dir,
+            &["test", "--offline", "--no-cache"],
+            &[("PROM_LOWER", mode)],
+        );
+        assert_eq!(out.status.code(), Some(2), "{mode}: {err}");
+        assert!(
+            err.contains(&format!("PROM_LOWER is `{mode}`: {says}")),
+            "{err}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

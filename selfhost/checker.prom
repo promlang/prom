@@ -478,7 +478,7 @@ typing has:
     options: table of list of text              "for each choice symbol, its options, in order"
     variants: table of yes/no                   "as `symbols.variants`: the choices whose options carry fields"
     flows: list of typed_flow                   "every flow of every module, in order"
-    lowered: bytes, optional                    "with `PROM_LOWER` set, the types lowering takes, as `lower.check_sources` works them out (spec/typed.md §6.84)"
+    lowered: bytes, optional                    "the types lowering takes and the TIR of every flow, as `lower.check_sources` works them out (spec/typed.md §6.84)"
 
 # The types of the values of one flow, as `statements.walk` writes them
 # down (`log`, values.noted).

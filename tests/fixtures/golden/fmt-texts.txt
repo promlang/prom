@@ -62,8 +62,8 @@ examples/support/support.prom (typed)	86f76a469e5a8fff01975d443aa10b11
 examples/support/support.prom (without types)	86f76a469e5a8fff01975d443aa10b11
 selfhost/calls.prom (typed)	9c78322932004391ef58caa5f60ccb71
 selfhost/calls.prom (without types)	01145d29cd2db01c31142a2216eb16d5
-selfhost/checker.prom (typed)	7346edb4a94ef46b86fbed078412ac43
-selfhost/checker.prom (without types)	3c737008f4661324ba95b4efcb0c1767
+selfhost/checker.prom (typed)	6ff64fb07fd61282e337f9aaadaef026
+selfhost/checker.prom (without types)	144af7e2885ded5e0ea0013d3347bea6
 selfhost/dump.prom (typed)	02c83241f2f90df64fc126e4fb2a5d04
 selfhost/dump.prom (without types)	02c83241f2f90df64fc126e4fb2a5d04
 selfhost/estimate.prom (typed)	dd87c23af4c54202e72a62a996249484
@@ -72,8 +72,8 @@ selfhost/fmt.prom (typed)	dae88f6613709d851e128bcb0b7adc1a
 selfhost/fmt.prom (without types)	09e8d12c5d6a764d498928958a6e4a44
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
-selfhost/lower.prom (typed)	cc1181c17ae4e905c6f01cbbd81e10e6
-selfhost/lower.prom (without types)	c581c3e8907907f8037377292f56c0d8
+selfhost/lower.prom (typed)	479f51d31228fe399f0c1f8bd65e0ddf
+selfhost/lower.prom (without types)	d5ab5e6b9fc29d79065fe1448d5fc401
 selfhost/lsp.prom (typed)	ae43ec66e8a9b3e4f1d58ed2faaa9d41
 selfhost/lsp.prom (without types)	12bd10e9a822b9e1f6d05198a93005a1
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20

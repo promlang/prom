@@ -1964,6 +1964,17 @@ impl<'p> Runtime<'p, '_> {
     /// declaration, read the first time; `None` when it carries none, why
     /// not when they cannot be read (checked by the checksum, so only bytes
     /// made to pass it).
+    /// Whether the project is prom's own programs (the selfhost project,
+    /// linked into prom or with every tree): its types are carried, and no
+    /// flow lowered with every value `dyn` with them, as an executable has
+    /// (spec/typed.md §6.96).
+    fn own_program(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.p.shapes.carries_types() && self.p.shapes.carried.get().is_none();
+        #[cfg(target_arch = "wasm32")]
+        self.p.shapes.carries_types()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn carried_dynamic(&self) -> Option<Result<&'p CarriedDyn, &'static str>> {
         let c = self.p.shapes.carried.get()?;
@@ -2611,11 +2622,10 @@ impl<'p> Runtime<'p, '_> {
         // `Value`s too: dropped, the run would read those files again and
         // give back more reads than the caller asked for, which it would
         // pair with the wrong files (PROM-166, spec/typed.md §6.80).
-        // Not prom's own programs, linked into it, which always run typed
-        // (spec/typed.md §6.93): `selfhost/lower.prom` lowers the flows
-        // that run with every value `dyn`.
-        let runs_dyn =
-            !fl.runs_typed() || (runs_every_flow_dyn() && self.p.shapes.linked().is_none());
+        // Not prom's own programs, which always run typed (spec/typed.md
+        // §6.93, §6.96): `selfhost/lower.prom` lowers the flows that run
+        // with every value `dyn`, and it lowers no flow of its own so.
+        let runs_dyn = !fl.runs_typed() || (runs_every_flow_dyn() && !self.own_program());
         let given = match given {
             Some(g) => match fl.bridge_inputs().iter().position(|(n, ..)| n == g.input) {
                 Some(k) if !runs_dyn && Arc::ptr_eq(&g.layouts, &prog.layouts) => Some((k, g)),

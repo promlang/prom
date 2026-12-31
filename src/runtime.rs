@@ -691,12 +691,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
         })
     }
 
-    /// The place of flow `name` among the declarations of module `m`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn flow_at(&self, m: usize, name: &str) -> Option<usize> {
-        self.flow(m, name).map(|f| f.decl)
-    }
-
     pub fn flows(&self, m: usize) -> Vec<&'p FlowSig> {
         self.decls(m)
             .iter()

@@ -747,5 +747,5 @@ project at its place, every type below the table's length, every number
 below the flow's count of values or statements, a statement given an
 answer being an `ask`, a `run` being one, a name set by a `run` being one
 the flow makes, and that every byte is used. A refusal stops the command
-with `prom: PROM_LOWER=<mode>: <why>` and exit code 101: these bytes come
+with `prom: lower.prom: <why>` and exit code 101: these bytes come
 from prom's own code, so a refusal is a bug, never a user's error.

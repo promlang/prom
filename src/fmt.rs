@@ -176,13 +176,13 @@ fn phrase_with(first: &str, lists: Vec<Value>) -> Formatted {
         .unwrap_or_else(|| Formatted::failed(first))
 }
 
-/// The types of `p`'s values as lowering takes them
-/// ([`crate::prom_types::types`]): the checker's (`typing`), and those
-/// worked out where it said `unknown` (`Types::finish_flow`). `p` has its
+/// The types of `p`'s values as lowering takes them, worked out by
+/// `selfhost/lower.prom` ([`crate::prom_types::from_prom`]): the checker's
+/// (`typing`), and those worked out where it said `unknown`. `p` has its
 /// trees: read for this, when a file's second pass asks about a value whose
 /// type the checker left `unknown` (`fmt.doubtful`), which is rare.
 fn refined(p: &crate::project::Project, typing: Option<&Value>) -> Option<crate::types::Types> {
-    crate::prom_types::types(p, typing?).ok()
+    crate::prom_types::from_prom(p, typing?).ok()
 }
 
 /// Where each value of a flow of module `m` of `p` whose type is a list

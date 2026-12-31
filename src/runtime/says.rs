@@ -342,30 +342,12 @@ pub fn not_that_option(field: &str, option: &str) -> String {
     format!("can't read the field `{field}`: the value is not `{option}`")
 }
 
-/// A field read on an answer of a choice without fields.
-#[cold]
-#[inline(never)]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn field_of_answer(field: &str) -> String {
-    format!("can't read the field `{field}` of an answer")
-}
-
 /// An `if`, `repeat while`, `not`, `and` or `or` on a value that is not
 /// yes/no.
 #[cold]
 #[inline(never)]
 pub fn not_yes_no(kind: &str) -> String {
     format!("a condition must be yes/no, but this is {}", a_kind(kind))
-}
-
-/// `sum of` or `sorted by` (`name` is `sum` or `sort`) without a field
-/// name: only the old call form can write that.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn needs_field_name(name: &str) -> &'static str {
-    match name {
-        "sum" => "`sum of` takes a field name, like `sum of amount in lines`",
-        _ => "`sorted by` takes a field name, like `orders sorted by total`",
-    }
 }
 
 #[cfg(test)]

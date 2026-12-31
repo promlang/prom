@@ -16982,6 +16982,93 @@ inlining). The probe of `playground/test-depth.sh` finds the prom checker
 checking 962 nested `if` blocks before the browser's stack runs out
 (392 needed), as on main.
 
+**The lowering in Rust deleted (PROM-187).** With the bootstrap and the
+playground on lower.prom, nothing needs the Rust lowering any more:
+
+- `tir/lower.rs` (3,777 lines) is deleted. `Runtime::tir_lowered` reads
+  the TIR lower.prom made of the flow (`Types::prom_tir`); a flow it did
+  not lower stops the process, saying why (`prom: lower.prom: ...`, exit
+  code 101), as any other failure of lower.prom does: a bug in prom,
+  never in the user's program. No flow of the sweeps is left unlowered.
+- The replay of the checker's log in Rust (`prom_types::types`, with the
+  comparison of types and TIRs: `prom_types.rs` goes from 1,356 lines to
+  539) and what only it used in `types.rs` (`Types::finish_flow`, its
+  refinement of holes and definite assignment, `Types::join` and the
+  rest: from 1,985 lines to 618) are deleted. In all, prom's Rust goes
+  from 109,354 lines on main to 103,133. `prom fmt`, which asked it for the
+  types of a file whose checker left `unknown` (`fmt::refined`), asks
+  `lower.prom` instead (`prom_types::from_prom`), on that rare path only.
+- With every value `dyn` (§6.74, §6.93), a flow is lowered by lower.prom
+  (`prom_dynamic`), or taken from what an executable carries
+  (`carried_dynamic_each`, §6.79). Prom's own programs are never lowered
+  so: `PROM_EVERY_FLOW_DYN=1` leaves them typed, linked into prom or not
+  (`own_program`), as it already did for the linked ones, and building
+  prom fails if a flow of theirs would not run typed (`linking::build`),
+  where it used to fall back to `whole`.
+- `PROM_LOWER` asked for the lowering in Rust (`rust`) or for both,
+  compared (`compare`). Both are now refused, as `--rust-frontend` was
+  when the Rust front end went (§6.62): `prom: PROM_LOWER is `rust`:
+  lowering in Rust is gone: ...`, exit code 2, so that no one runs a
+  comparison that no longer compares. `prom` and empty are taken and
+  change nothing; anything else is refused as before.
+- Dead code found with them: `Runtime::flow_at`, two messages of
+  `says.rs`, `ast::label_text`, the registers in place in the binary
+  (above).
+- The comments of `selfhost/lower.prom` and `selfhost/checker.prom` that
+  spoke of the lowering in Rust are rewritten, so the seed is refreshed
+  with them (4,845,106 bytes; fixed point checked).
+
+What stays in Rust of lowering, and why:
+
+- `tir/lower_decls.rs`: the declarations (records, choices, flows' inputs
+  and what they give) a project's runtime starts from, made from the Rust
+  tree's declarations; the TIR of every flow comes from lower.prom.
+- `tir/lowered.rs`: the codec of an executable's program and its flows
+  lowered with every value `dyn` (§6.79), not a lowering.
+- `prom_types.rs` (539 lines): it runs lower.prom (`prom_bytes`,
+  `lower_aside`, `dynamic_tirs`) and reads what it gives (`decode`:
+  spec/tir-codec.md §9).
+- The Rust syntax tree (`ast.rs`, `ast_read.rs`, `cache/ast_codec.rs`),
+  read from the prom parser's trees: lowering no longer reads it, but the
+  rest of the runtime still does. `decode` and `Types` key every value,
+  `ask` and flow by its node's address in that tree; `lower_decls` makes
+  the declarations from it; the typed engines find a flow's declaration
+  in it (`Runtime::tir`, the bridge's shapes, `--estimate`); `prom fmt`
+  walks it for lists (`fmt::list_places`); `selfhost.ast` and the seed
+  carry the trees in its codec, and the project cache keeps them so.
+  Removing it means keying lowering's results by module, declaration and
+  node number instead, and the declarations coming from the prom checker:
+  PROM-192.
+
+Without it, `prom` (release, aarch64 macOS) is 15,383,408 bytes, 256 kB
+less than on main (15,639,872), and the playground's module 2,389,185
+bytes (817,941 brotli: +1.8% on main). Its speed is main's: `run
+lexer.prom` on a copy of the selfhost folder, empty caches, 41 runs in
+random order, 314.3 ms median on main and 315.8 ms with it (CPU 514 and
+524 ms, load 33 to 97); `test --offline` of `examples/shop`, 61 runs,
+18.6 and 18.4 ms. A clean debug build of prom takes as long (108.6 s on
+main, 108.0 s), and so does one after a selfhost source changes (17.6
+to 18.0 s on main, 16.3 to 16.7 s).
+
+The output is the same: the sweep of `PROM_LOWER=compare` (before the
+deletion, with the binary of the first change) over every `.prom` file
+and folder of the repository and of v0.9.0, v0.12.0 and v0.15.0, on both
+engines, with and without every value `dyn`, and `build` of each, found
+no difference (521 projects' types compared, 29,387 flows lowered by
+lower.prom and none left to Rust, 2,417 with every value `dyn`, 239
+executables built); nor did prom's own programs built as a project
+(above, 1,133 flows typed and with every value `dyn`). After it, main's
+prom and this one ran the same 29,380 commands (`check`, `test` offline,
+with a pretending provider and `--estimate`, `run` of every test with
+its trace, `prom trace` and `prom replay` of 3,438 traces, `serve`) on
+the same corpus, both engines, plain and with every value `dyn`: 166
+differ, all `run` of tests/fixtures/offline, where runs of one binary in
+parallel share `.prom-traces` and one's trace is replaced by another's
+(`prom replay: cannot read ...`). Run one at a time, the 5,684 commands
+of that folder differ once: the last line of `serve`'s request log,
+not yet written when the server was stopped; the answers are the
+same.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

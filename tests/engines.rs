@@ -1380,8 +1380,8 @@ fn writes_and_locks_hold_on_every_engine() {
 /// the one `exit with code` gives from deep inside; a `stop` prints its
 /// message and exits with 1. A single file without `[program]` runs its
 /// flow `main`. Every engine gives the same output, messages and exit
-/// code, byte for byte, and so does lowering's types worked out in prom
-/// (`PROM_LOWER=compare`); an executable `prom build` makes of the project
+/// code, byte for byte, with every value `dyn` too; an executable `prom
+/// build` makes of the project
 /// is the program, run with its own arguments.
 #[test]
 fn programs_run_on_every_engine() {
@@ -1466,8 +1466,6 @@ flow leave code as integer:
             .stderr(std::process::Stdio::piped());
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
-            "lowering compared" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
-            "lowering in Rust" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "rust"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         let mut child = cmd.spawn().unwrap();
@@ -1478,13 +1476,7 @@ flow leave code as integer:
         }
         ran(child.wait_with_output().unwrap())
     };
-    // `vm` lowers in prom, the default (spec/typed.md §6.91, step 8).
-    let mut engines = vec![
-        "vm",
-        "every value dyn",
-        "lowering compared",
-        "lowering in Rust",
-    ];
+    let mut engines = vec!["vm", "every value dyn"];
     if Engine::native_available() {
         engines.push("native");
     }
@@ -1607,12 +1599,11 @@ fn processes_on_every_engine() {
             .env("PROM_NATIVE_BACKGROUND", "0");
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
-            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         ran(cmd.output().unwrap())
     };
-    let mut engines = vec!["vm", "every value dyn", "lowering in prom"];
+    let mut engines = vec!["vm", "every value dyn"];
     if Engine::native_available() {
         engines.push("native");
     }
@@ -1711,8 +1702,7 @@ fn processes_on_every_engine() {
 
 /// Tasks, channels and shared cells (spec/system.md §12): the tests of
 /// tests/fixtures/offline/tasks pass and print the same on every engine,
-/// every value `dyn`, with lowering in prom (the default) and compared
-/// with Rust's, typed and with every value `dyn` (spec/typed.md §6.93); a
+/// every value `dyn` (lowered by lower.prom, spec/typed.md §6.93); a
 /// program whose tasks all wait stops with the deadlock error, which names
 /// each wait, on every engine and in an executable, which also runs the
 /// pool as `prom run` does.
@@ -1735,21 +1725,11 @@ fn tasks_on_every_engine() {
             .env("PROM_NATIVE_BACKGROUND", "0");
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
-            "lowering in prom" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
-            "every value dyn, lowering in prom" => cmd
-                .env("PROM_ENGINE", "vm")
-                .env("PROM_EVERY_FLOW_DYN", "1")
-                .env("PROM_LOWER", "compare"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         ran(cmd.output().unwrap())
     };
-    let mut engines = vec![
-        "vm",
-        "every value dyn",
-        "lowering in prom",
-        "every value dyn, lowering in prom",
-    ];
+    let mut engines = vec!["vm", "every value dyn"];
     if Engine::native_available() {
         engines.push("native");
     }
@@ -1894,25 +1874,11 @@ fn sockets_on_every_engine() {
             .env("PROM_NATIVE_BACKGROUND", "0");
         match engine {
             "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
-            "lowering compared" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "compare"),
-            "every value dyn, lowering compared" => cmd
-                .env("PROM_ENGINE", "vm")
-                .env("PROM_EVERY_FLOW_DYN", "1")
-                .env("PROM_LOWER", "compare"),
-            "lowering in Rust" => cmd.env("PROM_ENGINE", "vm").env("PROM_LOWER", "rust"),
             _ => cmd.env("PROM_ENGINE", engine),
         };
         ran(cmd.output().unwrap())
     };
-    // `vm` lowers in prom, the default (spec/typed.md §6.91, step 8);
-    // with every value `dyn` too since §6.93.
-    let mut engines = vec![
-        "vm",
-        "every value dyn",
-        "lowering compared",
-        "every value dyn, lowering compared",
-        "lowering in Rust",
-    ];
+    let mut engines = vec!["vm", "every value dyn"];
     if Engine::native_available() {
         engines.push("native");
     }

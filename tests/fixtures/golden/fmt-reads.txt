@@ -62,8 +62,8 @@ examples/support/support.prom (lenient: false)	98e03bfeceaf9e2da18006f48050cabb
 examples/support/support.prom (lenient: true)	98e03bfeceaf9e2da18006f48050cabb
 selfhost/calls.prom (lenient: false)	4ba82a61e89fcf2d22b57d979a1d85d7
 selfhost/calls.prom (lenient: true)	4ba82a61e89fcf2d22b57d979a1d85d7
-selfhost/checker.prom (lenient: false)	ab5728afb970a35228bf425d0d773bc7
-selfhost/checker.prom (lenient: true)	ab5728afb970a35228bf425d0d773bc7
+selfhost/checker.prom (lenient: false)	30a8491322e3af193b78151a408b82f0
+selfhost/checker.prom (lenient: true)	30a8491322e3af193b78151a408b82f0
 selfhost/dump.prom (lenient: false)	4f334a528d2d5ec1c674eb18cfc5862a
 selfhost/dump.prom (lenient: true)	4f334a528d2d5ec1c674eb18cfc5862a
 selfhost/estimate.prom (lenient: false)	8f39a6620bb97565ac723ee6d72fa18e
@@ -72,8 +72,8 @@ selfhost/fmt.prom (lenient: false)	dc3a74c9012575091a34ef812a63ccb5
 selfhost/fmt.prom (lenient: true)	dc3a74c9012575091a34ef812a63ccb5
 selfhost/lexer.prom (lenient: false)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/lexer.prom (lenient: true)	8a0b3d380efd46950f44f08c7c630ac6
-selfhost/lower.prom (lenient: false)	2b62f027a5a53ce632b45434e00fb32e
-selfhost/lower.prom (lenient: true)	2b62f027a5a53ce632b45434e00fb32e
+selfhost/lower.prom (lenient: false)	cb3145e5a5c24219dd86fcc8cdc3d49c
+selfhost/lower.prom (lenient: true)	cb3145e5a5c24219dd86fcc8cdc3d49c
 selfhost/lsp.prom (lenient: false)	513d026485a53cf2c39496bb27201df2
 selfhost/lsp.prom (lenient: true)	513d026485a53cf2c39496bb27201df2
 selfhost/offline.prom (lenient: false)	f8efe09cb75296a370b2422007e55525

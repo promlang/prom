@@ -495,14 +495,3 @@ impl Expr {
         }
     }
 }
-
-/// An answer of a choice as prom source writes it: the bare name when it is
-/// a valid name (`spam`), in quotes otherwise (`"needs reply"`). Used in
-/// messages, so a quoted label is shown quoted.
-pub fn label_text(label: &str) -> String {
-    if crate::token::is_plain_name(label) {
-        label.to_string()
-    } else {
-        crate::trace::quote(label)
-    }
-}

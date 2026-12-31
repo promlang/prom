@@ -11,12 +11,12 @@ examples/support/billing.prom	1e77fc0c9d97eff3daceaf52797af379
 examples/support/bugs.prom	2a484ec79b1978d951fd6c74a4941f1f
 examples/support/support.prom	43ba060c2d562865ae5dd4406da3574c
 selfhost/calls.prom	5d06f9478de7261e337c78c267e5a635
-selfhost/checker.prom	46fe7a342c67306037ff3be88b97d497
+selfhost/checker.prom	adf74f1861ccc9edc249fe6bb29d683e
 selfhost/dump.prom	a420955a444164decca799b89d78b124
 selfhost/estimate.prom	2731ffad5da103c7e6ef11a177d136a8
 selfhost/fmt.prom	027d2f8e53c4211fccf3b326044a20bc
 selfhost/lexer.prom	d83d1d0b38332cb5228cccbb53eef988
-selfhost/lower.prom	fdd7cbd0e68d771e6e0f1df866cefb43
+selfhost/lower.prom	d2e71972e4d962bd1972167c90cb03b9
 selfhost/lsp.prom	e0454d996b35664d20be8e3471982760
 selfhost/offline.prom	329e39254868e09a91d11ee0d4fdcbb3
 selfhost/output.prom	3b33ae7dc1a8e8cb221f4859a3543b9a

@@ -240,7 +240,7 @@ pub fn unicode_escape(rest: &str) -> Option<(char, usize)> {
 /// Whether `s` is read as one name and nothing else: a letter or `_`, then
 /// letters, digits, `_` and combining marks, already in NFC (names are
 /// compared in NFC), and not a keyword. What the lexer reads as a name
-/// token whose text is all of `s` (`ast::label_text`).
+/// token whose text is all of `s`.
 pub fn is_plain_name(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {

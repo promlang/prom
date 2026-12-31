@@ -13,8 +13,9 @@
 # may have no value where they are changed. This file works them out, from
 # the parser's trees and what the checker wrote down of each flow
 # (`checker.typing`, spec/typed.md §6.56), as src/prom_types.rs and
-# src/types.rs (`Types::finish_flow`) work them out in Rust, call for call:
-# the table is the same, type for type, in the same order.
+# src/types.rs (`Types::finish_flow`) worked them out in Rust, call for
+# call, until §6.96: the table is the same, type for type, in the same
+# order.
 #
 # What it gives is bytes (spec/tir-codec.md, "Flow types"): src/prom_types.rs
 # reads them into the Rust tables lowering takes. A value, an `ask` and a
@@ -37,14 +38,12 @@
 # choices are told apart by a number, in a table keyed by integers.
 # Spec/typed.md §6.84 and §6.85 have the measurements.
 #
-# By default (`PROM_LOWER` unset or `prom`, §6.91) lowering takes these
-# types and this TIR; `PROM_LOWER=compare` works them out in Rust too and
-# stops on the first difference; `PROM_LOWER=rust` does not run this file.
-# `check_sources` runs the check and works the types out from the trees it
-# has just read, in the same run. Flows that run tasks, channels, shared
-# cells and sockets are lowered here too, and so are the flows lowered with
-# every value `dyn` (`dynamic_tirs`, §6.93); the browser playground still
-# lowers in Rust (§6.93 says why). It is a tool
+# Lowering takes these types and this TIR, everywhere: there is no other
+# lowering since §6.96. `check_sources` runs the check and works the types
+# out from the trees it has just read, in the same run. Flows that run
+# tasks, channels, shared cells and sockets are lowered here too, and so
+# are the flows lowered with every value `dyn` (`dynamic_tirs`, §6.93).
+# It is a tool
 # (spec/typed.md §6.70): its flows are linked in a part of their own, read
 # the first time one of them runs.
 #
@@ -2743,11 +2742,10 @@ flow asks_bytes out as list of integer and asks as list of ask_type, gives list 
 # ===== The TIR of a flow (PROM-156 step 7b, spec/typed.md §6.87) =====
 #
 # With every flow's types worked out, each flow is lowered to its TIR as
-# src/runtime/tir/lower.rs lowers it, instruction for instruction, and
-# written as spec/tir-codec.md §7 writes a flow's TIR: Rust only reads it.
-# A flow that holds what this part does not lower yet (a record written
-# out, `with`, `when`, `together`, `ask`, a field read that needs the
-# layout of a choice with fields) is left to the Rust lowering, with why.
+# src/runtime/tir/lower.rs lowered it, instruction for instruction, until
+# it was deleted (§6.96), and written as spec/tir-codec.md §7 writes a
+# flow's TIR: Rust only reads it. A flow this part cannot lower is not
+# lowered, with why, and a run that needs it stops.
 #
 # What lowering builds is kept in lists of integers changed in place: the
 # registers, the instructions of every block one after another (each
@@ -2817,7 +2815,7 @@ lo has:
     records: list of record_made
     togethers: list of list of integer  "for each `together`, a register and a block for each branch"
     asks: list of ask_made
-    why: text                  "why the flow is left to the Rust lowering; empty while it is not"
+    why: text                  "why the flow is not lowered; empty while it is"
     group: integer             "the tasks the flow starts on lines of their own, waited for before it finishes; -1 when it starts none"
     changes: list of integer   "pairs: the cell held by each `change` block around, innermost last, and the register of its name"
     si: integer                "the number of the next line"
@@ -3143,7 +3141,7 @@ flow lookup l as lo and cx as lcx and name as text, gives integer:
 flow is_item l as lo and name as text, gives yes/no:
     finish with name is one of loop_names of l
 
-# The flow is left to the Rust lowering, for `why`: the first reason kept.
+# The flow is not lowered, for `why`: the first reason kept.
 flow unsupported l as lo and why as text, gives lo:
     if why of l is not "":
         finish with l
@@ -7596,7 +7594,7 @@ flow inst_reg_places tag as integer, gives list of integer:
     finish with 1, 2 and 3
 
 # What the flow's TIR is, written (spec/tir-codec.md §7), or why it is
-# left to the Rust lowering.
+# not lowered.
 lowered_flow has:
     ok: yes/no
     why: text
@@ -8209,7 +8207,7 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
     otherwise:
         finish with run lowered_none with why: "not a flow"
 
-# The TIR of each flow of `kept`, or why it is left to the Rust lowering,
+# The TIR of each flow of `kept`, or why it is not lowered,
 # as bytes (spec/tir-codec.md §9, version 2): how many flows, then for
 # each its module, its place, and 1 with its TIR (how many bytes, then
 # them) or 0 with why. A large project's flows are lowered in eight parts

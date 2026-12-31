@@ -168,12 +168,12 @@ tests/fixtures/typed/lowering.prom	e839245dc582b59f2c0f89f1b80ff1e8
 tests/fixtures/typed/own.prom	2a73ccae71bac5730dd757955ef98eb5
 tests/fixtures/typed/tir.prom	c06099f831bf38893aece70b80605563
 selfhost/calls.prom	46e59b41281711a96cab931e2fe05c8f
-selfhost/checker.prom	746e390cb9803334e1f072ccd86aa690
+selfhost/checker.prom	a9938c99fadbb0938770cab6ca8398bd
 selfhost/dump.prom	a2b44b34f8e4af9bfbaad10ed8ea80b1
 selfhost/estimate.prom	013961aef6a0c99cb9e83116d1bbb73d
 selfhost/fmt.prom	67158b71d1b91ba1c5ccd44d30aef35f
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
-selfhost/lower.prom	b55269c62274c1c43d5050685c6685f3
+selfhost/lower.prom	a562b37486d6a028000bb1ac43509780
 selfhost/lsp.prom	dd33795e497c0200d95217666d6e63ed
 selfhost/offline.prom	3ce2f09df7561e016878ac80a81b03c0
 selfhost/output.prom	4655819251ce2db9bd394fe2d36daf67

@@ -217,6 +217,15 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   slower than the Rust code for now (94 ms against 7 ms on the selfhost
   project), which is why it is not the default. The browser playground
   leaves it out.
+- The lowering in Rust is deleted (PROM-187, PROM-156 step 9; spec/typed.md
+  §6.96): `selfhost/lower.prom` lowers every flow of every program, prom's
+  own included, typed and with every value `dyn`. `src/runtime/tir/lower.rs`
+  and the replay of the checker's types in Rust are gone (about 6,200
+  lines). `PROM_LOWER=rust` and `PROM_LOWER=compare` are refused (exit code
+  2), as `--rust-frontend` was; `PROM_LOWER` empty or `prom` changes
+  nothing. `PROM_EVERY_FLOW_DYN=1` no longer runs prom's own programs that
+  way, linked into it or not. Every program gives the same output as
+  before.
 - The browser playground lowers with `selfhost/lower.prom`, as `prom`
   does (PROM-188, PROM-156 step 9; spec/typed.md §6.96). Its module grew
   2.0% (brotli; 803 kB to 819 kB) rather than the 20% of linking
