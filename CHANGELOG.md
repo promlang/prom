@@ -8,6 +8,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- `unsafe`: raw memory and calls to C, for the runtime written in prom
+  (PROM-191, M12 S10; spec/core.md §5.23, spec/system.md §14,
+  spec/typed.md §6.95). Only in the modules `[permissions] unsafe` lists
+  (E0430), and only inside an `unsafe:` block (E0431): machine types
+  (`signed 32 bit`, `unsigned 8 bit`, `float 64 bit`, `address`, ...,
+  E0432 elsewhere), memory records (`head has, in memory:`), `allocate n
+  bytes aligned to a`, `free a`, `<kind> at address a` and `set ... at
+  address a to v`, `copy n bytes from address a to address b`, `bytes at
+  address a, n of them`, `address of v`, `memory size of head`, atomics
+  (`atomically add`, `swap`, `exchange`) and `fence`; `foreign flow f ...,
+  named "strlen"` (`, from "library"`) calls a C function, and `flow f ...,
+  exported as "k":` is a flow C can call. An unsafe module has no `ask` or
+  `pretend` (E0433); the playground refuses all of it (E0421). Both
+  engines run it. The first user: the kernel's text comparison is
+  `selfhost/kernel.prom`, compiled as a C function and linked into prom in
+  place of the Rust one (`PROM_KERNEL=rust` puts it back).
 - Sockets (PROM-185, M12 S9; spec/core.md §5.22, spec/system.md §13,
   spec/typed.md §6.94). `listen on a` gives a `listener` (a shared
   handle: several tasks may accept from it); `accept from l` and `for each

@@ -1,0 +1,138 @@
+# Raw memory, a memory record, atomics and a call to C (spec/system.md
+# §14), behind safe flows with ordinary types.
+
+head has, in memory:
+    count: signed 64 bit
+    size: unsigned 32 bit
+    kind: unsigned 8 bit
+
+foreign flow c_strlen s as address, gives unsigned 64 bit, named "strlen"
+
+foreign flow c_abs n as signed 32 bit, gives signed 32 bit, named "abs"
+
+# The sum of the bytes of `t`, read where they are.
+flow byte_sum t as text, gives integer:
+    set total to 0
+    set b to t as bytes
+    unsafe:
+        set at to address of b
+        for each i from 0 to count of b - 1:
+            set total to total + unsigned 8 bit at address at + i
+    finish with total
+
+# Each kind stored and read back, at its own place.
+flow round_trip n as integer, gives list of integer:
+    set out to an empty list
+    unsafe:
+        set a to allocate 64 bytes aligned to 8
+        set signed 8 bit at address a to n
+        set unsigned 16 bit at address a + 2 to n bit and 65535
+        set signed 32 bit at address a + 4 to n
+        set signed 64 bit at address a + 8 to n
+        set address at address a + 16 to a
+        add signed 8 bit at address a to out
+        add unsigned 8 bit at address a to out
+        add unsigned 16 bit at address a + 2 to out
+        add signed 32 bit at address a + 4 to out
+        add signed 64 bit at address a + 8 to out
+        set back to address at address a + 16
+        if back is a:
+            add 1 to out
+        free a
+    finish with out
+
+# A float stored as 32 bits loses what 32 bits cannot hold.
+flow as_float32 x as number, gives number:
+    set got to 0.0
+    unsafe:
+        set a to allocate 8 bytes aligned to 8
+        set float 32 bit at address a to x
+        set got to float 32 bit at address a
+        free a
+    finish with got
+
+# A memory record stored, copied and read back; its size, as C lays it out.
+flow record_copy count as integer and size as integer, gives text:
+    set shown to ""
+    unsafe:
+        set n to memory size of head
+        set a to allocate n * 2 bytes aligned to 8
+        set head at address a to { count: count, size: size, kind: 7 }
+        copy n bytes from address a to address a + n
+        set h to head at address a + n
+        set shown to (n as text) + " " + (h.count as text) + " " + (size of h as text) + " " + (kind of h as text)
+        free a
+    finish with shown
+
+# The atomics: add and swap give the old value, exchange whether it held
+# what was expected.
+flow atomics, gives list of integer:
+    set out to an empty list
+    unsafe:
+        set a to allocate 8 bytes aligned to 8
+        set signed 64 bit at address a to 40
+        add atomically add 2 to signed 64 bit at address a to out
+        add atomically swap 7 into signed 64 bit at address a to out
+        set ok to atomically exchange signed 64 bit at address a from 7 to 9
+        if ok:
+            add 1 to out
+        set ok to atomically exchange signed 64 bit at address a from 7 to 11
+        if not ok:
+            add 0 to out
+        fence
+        add signed 64 bit at address a to out
+        free a
+    finish with out
+
+# The bytes of a text, copied out of where they are.
+flow bytes_of_text t as text, gives text:
+    set out to empty bytes
+    unsafe:
+        set out to bytes at address (address of t), count of (t as bytes) of them
+    finish with out as text otherwise "?"
+
+# Calls to the C library.
+flow c_length t as text, gives integer:
+    set n to 0
+    unsafe:
+        set z to (t as bytes) + ([0] as bytes)
+        set n to run c_strlen with s: address of z
+    finish with n
+
+flow absolute n as integer, gives integer:
+    set got to 0
+    unsafe:
+        set got to run c_abs with n: n
+    finish with got
+
+test "the bytes read where they are" for byte_sum:
+    t: "abc"
+    expect result: 294
+
+test "each kind round trip" for round_trip:
+    n: -2
+    expect result: -2, 254, 65534, -2, -2 and 1
+
+test "a float of 32 bits" for as_float32:
+    x: 0.1
+    expect result: 0.10000000149011612
+
+test "a memory record" for record_copy:
+    count: -5
+    size: 300
+    expect result: "16 -5 300 7"
+
+test "atomics" for atomics:
+    expect result: 40, 42, 1, 0 and 9
+
+test "bytes at an address" for bytes_of_text:
+    t: "héllo, a text longer than the bytes kept in place"
+    expect result: "héllo, a text longer than the bytes kept in place"
+
+test "a call to C" for c_length:
+    t: "hello"
+    expect result: 5
+
+test "another call to C" for absolute:
+    n: -12
+    expect result: 12

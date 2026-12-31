@@ -1,0 +1,264 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 15,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 59,
+      "name": "c_getpid",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 30,
+        "end_line": 4,
+        "end_col": 43,
+        "name": "signed 32 bit"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 4,
+          "col": 45,
+          "end_line": 4,
+          "end_col": 59,
+          "value": {
+            "kind": "call",
+            "line": 4,
+            "col": 45,
+            "end_line": 4,
+            "end_col": 59,
+            "function": {
+              "kind": "name",
+              "line": 4,
+              "col": 45,
+              "end_line": 4,
+              "end_col": 50,
+              "name": "foreign"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 4,
+                "col": 51,
+                "end_line": 4,
+                "end_col": 59,
+                "value": "getpid\u0001\u0001\u0001signed 32 bit"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 29,
+      "name": "pid",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 6,
+        "col": 17,
+        "end_line": 6,
+        "end_col": 24,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 29,
+          "value": {
+            "kind": "run",
+            "line": 7,
+            "col": 17,
+            "end_line": 7,
+            "end_col": 29,
+            "target": "c_getpid",
+            "arguments": []
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 9,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 55,
+      "name": "first_byte",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 9,
+          "col": 17,
+          "end_line": 9,
+          "end_col": 26,
+          "name": "t",
+          "type": {
+            "kind": "named_type",
+            "line": 9,
+            "col": 22,
+            "end_line": 9,
+            "end_col": 26,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 9,
+        "col": 34,
+        "end_line": 9,
+        "end_col": 41,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 55,
+          "value": {
+            "kind": "call",
+            "line": 10,
+            "col": 17,
+            "end_line": 10,
+            "end_col": 55,
+            "function": {
+              "kind": "name",
+              "line": 10,
+              "col": 17,
+              "end_line": 10,
+              "end_col": 25,
+              "name": "unsigned 8 bit at address"
+            },
+            "arguments": [
+              {
+                "kind": "field",
+                "line": 10,
+                "col": 43,
+                "end_line": 10,
+                "end_col": 55,
+                "value": {
+                  "kind": "name",
+                  "line": 10,
+                  "col": 54,
+                  "end_line": 10,
+                  "end_col": 55,
+                  "name": "t"
+                },
+                "name": "address"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 12,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 11,
+      "name": "scratch",
+      "inputs": [],
+      "gives": null,
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 44,
+          "name": "a",
+          "value": {
+            "kind": "call",
+            "line": 13,
+            "col": 14,
+            "end_line": 13,
+            "end_col": 44,
+            "function": {
+              "kind": "name",
+              "line": 13,
+              "col": 14,
+              "end_line": 13,
+              "end_col": 22,
+              "name": "allocate bytes aligned to"
+            },
+            "arguments": [
+              {
+                "kind": "integer",
+                "line": 13,
+                "col": 23,
+                "end_line": 13,
+                "end_col": 25,
+                "value": 16
+              },
+              {
+                "kind": "integer",
+                "line": 13,
+                "col": 43,
+                "end_line": 13,
+                "end_col": 44,
+                "value": 8
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 11,
+          "value": {
+            "kind": "call",
+            "line": 14,
+            "col": 5,
+            "end_line": 14,
+            "end_col": 11,
+            "function": {
+              "kind": "name",
+              "line": 14,
+              "col": 5,
+              "end_line": 14,
+              "end_col": 9,
+              "name": "free"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 14,
+                "col": 10,
+                "end_line": 14,
+                "end_col": 11,
+                "name": "a"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

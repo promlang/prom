@@ -298,6 +298,18 @@ flow lock_of value as expr, gives text:
     otherwise:
         finish with ""
 
+# Whether `value` is the call of `unsafe`: the condition the parser gives
+# the `if` an `unsafe:` block is read as (spec/system.md §14).
+flow is_unsafe_block value as expr, gives yes/no:
+    when value is "call":
+        set callee to function of value
+        when callee is "name":
+            finish with name of callee is "unsafe" and count of arguments of value is 0
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
 # The path of a lock (`lock_of`) when it is written out as one text, with
 # no `.` and each `..` taken away with the part before it; "" otherwise.
 flow lock_path value as expr, gives text:
@@ -1117,6 +1129,15 @@ flow type_of_field scene as checker.scene and w as statements.walk and value as 
         else if run is_variant with symbols: syms, ty: bt:
             set now to run variant_field with scene: scene, w: now, field: value, base: value of value, choice: bt, name: name of value
             set ft to ty of now
+        else if name of value is "address" and bt is one of "text", "bytes":
+            # `address of v` (spec/system.md §14.3): where the bytes of a
+            # text or bytes held by a name start, inside `unsafe:` only.
+            set ft to "integer"
+            set field_span_2 to run span_of with scene: scene, value: value
+            if not in_unsafe of held of now:
+                set now to run err with scene: scene, w: now, code: "E0431", at: field_span_2, message: "`address of` is allowed only inside an `unsafe:` block", notes: ["raw operations are written in an `unsafe:` block of a module `[permissions] unsafe` lists (spec/system.md §14.2)"]
+            else if base_path is not root:
+                set now to run err with scene: scene, w: now, code: "E0250", at: field_span_2, message: "`address of` takes a name", notes: ["the value at the address is kept until the end of the `unsafe:` block: set a name to it first"]
         else if bt is not "unknown":
             set field_span to run field_span with scene: scene, value: value
             set shown to run shown with ty: bt
@@ -2081,6 +2102,20 @@ flow check_run scene as checker.scene and w as statements.walk and line as integ
             set now to run type_of with scene: scene, w: now, value: value of a
         finish with now with ty: "unknown"
     set info to found_info otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0, takes: an empty list }
+    # Raw memory (spec/system.md §14.2): a foreign flow is run inside
+    # `unsafe:` only (E0431); a flow with machine types in its inputs or
+    # result, only from a module `[permissions] unsafe` lists (E0432).
+    set raw_key to ""
+    if count of foreign of syms is not 0 or count of machine of syms is not 0:
+        set raw_key to home + " " + name
+    if raw_key is not "" and foreign of syms has raw_key and not in_unsafe of held of now:
+        set target_span_2 to run target_span with book: book, line: line, col: col, hand_over: hand_over
+        set now to run err with scene: scene, w: now, code: "E0431", at: target_span_2, message: "foreign flow `" + target + "` is run only inside an `unsafe:` block", notes: ["a foreign flow calls C: write the `run` in an `unsafe:` block (spec/system.md §14.3)"]
+    if raw_key is not "" and machine of syms has raw_key and home is not module of scene:
+        set listed to run checker.unsafe_module with symbols: syms, module: module of scene
+        if not listed:
+            set target_span_3 to run target_span with book: book, line: line, col: col, hand_over: hand_over
+            set now to run err with scene: scene, w: now, code: "E0432", at: target_span_3, message: "`" + target + "` takes or gives machine types, and this module is not one `[permissions] unsafe` lists", notes: ["an unsafe module offers the others flows with ordinary types (spec/system.md §14.2)"]
     set input_at to input_at of info
     set passed to an empty list
     for each a in arguments:

@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_c_types"
+
+[permissions]
+unsafe = ["/main"]

@@ -47,7 +47,8 @@ shown has:
 # text of a token or of the tree is made of characters of the file (a
 # prompt adds the ends of its lines), but for those its escapes make:
 # `\"`, `\\`, `\n`, `\t`, `\r`, and with `\u{...}` any character. A text
-# that has none of them is written as it is, in quotes.
+# that has none of them is written as it is, in quotes. The signature of a
+# foreign flow adds characters 1 and 2.
 escapes has:
     looked_for: list of text
 
@@ -125,9 +126,12 @@ flow escapes_of source as text, gives escapes:
     if escaped:
         add "\\" to looked_for
     set any to source contains "\\u"
+    # A foreign flow's signature is joined with characters 1 and 2
+    # (spec/ast.md §4.2).
+    set signed to source contains "foreign"
     for each k from 0 to 31:
         set c to character of k
-        if any or source contains c:
+        if any or source contains c or (signed and k is one of 1, 2):
             add c to looked_for
         else if escaped and k is one of 9, 10, 13:
             add c to looked_for

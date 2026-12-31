@@ -1,0 +1,15 @@
+# expect: E0433
+# An unsafe module is runtime code: no `ask`, and no test with `pretend`
+# (spec/system.md §14.2).
+flow label t as text, gives text:
+    ask kind about t, answer is one of short, long:
+        Is this text short or long?
+    when kind is short:
+        finish with "short"
+    otherwise:
+        finish with "long"
+
+test "short" for label:
+    t: "hi"
+    pretend kind is short
+    expect result: "short"

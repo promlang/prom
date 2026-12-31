@@ -1983,3 +1983,146 @@ flow sized conn as stream:
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Raw memory and calls to C (spec/system.md §14): the tests of tests/
+/// fixtures/offline/unsafe pass and print the same on every engine, every
+/// value `dyn`, natively with every value `dyn`; a program whose safe
+/// flows read memory and call C prints the same with `prom run` and as an
+/// executable. Texts compared on native code, through `k_text_eq` written
+/// in prom (`selfhost/kernel.prom`) and through the Rust one
+/// (`PROM_KERNEL=rust`), give the same.
+#[test]
+fn unsafe_on_every_engine() {
+    let dir = scratch("unsafe");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let from = root().join("tests/fixtures/offline/unsafe");
+    for f in ["main.prom", "kernel.prom", "prom.toml"] {
+        std::fs::copy(from.join(f), project.join(f)).unwrap();
+    }
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let prom = |engine: &str, at: &Path, args: &[&str]| {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(at)
+            .args(args)
+            .env("NO_COLOR", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            "native, every value dyn" => cmd
+                .env("PROM_ENGINE", "native")
+                .env("PROM_EVERY_FLOW_DYN", "1"),
+            "native, Rust kernel" => cmd.env("PROM_ENGINE", "native").env("PROM_KERNEL", "rust"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        ran(cmd.output().unwrap())
+    };
+    let mut engines = vec!["vm", "every value dyn"];
+    if Engine::native_available() {
+        engines.push("native");
+        engines.push("native, every value dyn");
+        engines.push("native, Rust kernel");
+    }
+    // Calls to C need a dynamic linker: not on Windows yet, nor in a
+    // statically linked prom (musl), where they fail when run.
+    let c_calls = cfg!(all(unix, not(target_env = "musl")));
+    let test = ["test", "--offline", "--no-cache"];
+    let want = prom("vm", &project, &test);
+    if c_calls {
+        assert_eq!(want.code, Some(0), "{want:?}");
+        assert!(
+            want.stdout.contains("9 passed, 0 failed, 0 skipped"),
+            "{want:?}"
+        );
+    } else {
+        assert_eq!(want.code, Some(1), "{want:?}");
+        assert!(
+            want.stdout.contains("7 passed, 2 failed, 0 skipped")
+                && want
+                    .stdout
+                    .contains("calls to C are not available on this system yet"),
+            "{want:?}"
+        );
+    }
+    for engine in &engines[1..] {
+        let got = prom(engine, &project, &test);
+        assert_eq!(
+            (got.code, &got.stdout),
+            (want.code, &want.stdout),
+            "{engine}: {got:?}"
+        );
+    }
+
+    // A program: safe flows of an unsafe module, and texts compared.
+    let program = dir.join("program");
+    std::fs::create_dir_all(&program).unwrap();
+    std::fs::copy(from.join("kernel.prom"), program.join("kernel.prom")).unwrap();
+    std::fs::write(
+        program.join("prom.toml"),
+        "[project]\nname = \"raw\"\n\n[program]\nmain = \"/main.main\"\n\n[permissions]\nunsafe = [\"/kernel\"]\n",
+    )
+    .unwrap();
+    let source = r#"use /kernel
+
+flow main, gives integer:
+    set long to "a text longer than what is kept in place"
+    set same to 0
+    for each n from 1 to 40:
+        set t to characters 1 to n of long
+        set u to characters 1 to n of (long + "!")
+        if t is u:
+            set same to same + 1
+        if t is long:
+            set same to same + 100
+    write (same as text) + "\n" to standard output
+    set sum to run kernel.byte_sum with t: "xyz"
+    write (sum as text) + "\n" to standard output
+C_LENGTH    set copied to run kernel.record_copy with count: 3, size: 4
+    write copied + "\n" to standard output
+    finish with 0
+"#;
+    let c_length = if c_calls {
+        "    set length to run kernel.c_length with t: long\n    write (length as text) + \"\\n\" to standard output\n"
+    } else {
+        ""
+    };
+    let source = source.replace("C_LENGTH", c_length);
+    std::fs::write(program.join("main.prom"), source).unwrap();
+    let main = ["run", "main.prom", "--program", "--"];
+    let printed = if c_calls {
+        "140\n363\n40\n16 3 4 7\n"
+    } else {
+        "140\n363\n16 3 4 7\n"
+    };
+    for engine in &engines {
+        let r = prom(engine, &program, &main);
+        assert_eq!(
+            (r.code, r.stdout.as_str(), r.stderr.as_str()),
+            (Some(0), printed, ""),
+            "{engine}"
+        );
+    }
+
+    #[cfg(unix)]
+    if let Some(runtime) = can_build() {
+        let exe = dir.join("raw");
+        let r = std::process::Command::new(prom_exe())
+            .current_dir(&program)
+            .arg("build")
+            .arg(".")
+            .arg("-o")
+            .arg(&exe)
+            .env("NO_COLOR", "1")
+            .env("PROM_RT_LIB", &runtime.path)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let r = ran(std::process::Command::new(&exe)
+            .current_dir(&program)
+            .output()
+            .unwrap());
+        assert_eq!((r.code, r.stdout.as_str()), (Some(0), printed), "{r:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

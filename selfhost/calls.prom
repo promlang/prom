@@ -190,6 +190,10 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         set task_ops to run task_names
         set known to name is one of all or name is one of system_ops or name is one of task_ops
         if not known and fixed is "":
+            # Raw memory (spec/system.md §14): none of the names above.
+            set raw to run raw_op with name: name
+            if raw is not "":
+                finish with run type_of_raw_call with scene: scene, w: w, name: name, op: raw, args: args, value: value
             set note to "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
             set span to run values.span_of with scene: scene, value: function of value
             set expr_text to run values.expr_text with value: function of value
@@ -1431,3 +1435,162 @@ flow outside_tasks scene as checker.scene and w as statements.walk and value as 
         set grant to "run it with `prom run --allow tasks`, or make it a project: a prom.toml with `tasks = true` under `[permissions]`"
     set span to run values.span_of with scene: scene, value: value
     finish with run values.err with scene: scene, w: w, code: "E0420", at: span, message: "this runs tasks, and the project does not grant it", notes: ["a program starts tasks, makes channels and shared cells only when it is granted: " + grant]
+
+
+# ----- raw memory (spec/system.md §14) -----
+
+# The operation of raw memory a built-in's name holds, by the words the
+# parser names it with: `unsafe`, `free`, `fence`, `exported as`,
+# `foreign`, `allocate bytes aligned to`, `bytes at address`, `copy bytes
+# from address to address`, `memory size of` (`memory size of <record>`),
+# `at address` (`<kind> at address`, `<record> at address`), `set at
+# address` (`set <kind> at address`, ...), `atomically add`, `atomically
+# swap`, `atomically exchange`; "" for any other name.
+flow raw_op name as text, gives text:
+    if name is one of "unsafe", "free", "fence", "exported as", "foreign", "allocate bytes aligned to", "bytes at address", "copy bytes from address to address":
+        finish with name
+    if name starts with "memory size of ":
+        finish with "memory size of"
+    if not name ends with " at address":
+        finish with ""
+    if name starts with "atomically add to ":
+        finish with "atomically add"
+    if name starts with "atomically swap into ":
+        finish with "atomically swap"
+    if name starts with "atomically exchange ":
+        finish with "atomically exchange"
+    if name starts with "set ":
+        finish with "set at address"
+    finish with "at address"
+
+# The kind or record a raw operation's name holds (`signed 32 bit` in
+# `atomically add to signed 32 bit at address`, `head` in `memory size of
+# head`); "" when it holds none.
+flow raw_subject name as text and op as text, gives text:
+    set prefix to ""
+    if op is "memory size of":
+        finish with characters 16 to (length of name) of name
+    if op is "set at address":
+        set prefix to "set "
+    else if op is "atomically add":
+        set prefix to "atomically add to "
+    else if op is "atomically swap":
+        set prefix to "atomically swap into "
+    else if op is "atomically exchange":
+        set prefix to "atomically exchange "
+    else if op is not "at address":
+        finish with ""
+    finish with characters (length of prefix + 1) to (length of name - 11) of name
+
+# How a message shows a raw operation.
+flow raw_shown op as text and subject as text, gives text:
+    when op is "unsafe":
+        finish with "unsafe:"
+    when op is "foreign":
+        finish with "foreign flow"
+    when op is "exported as":
+        finish with "exported flow"
+    when op is "allocate bytes aligned to":
+        finish with "allocate n bytes aligned to a"
+    when op is "bytes at address":
+        finish with "bytes at address a, n of them"
+    when op is "copy bytes from address to address":
+        finish with "copy n bytes from address a to address b"
+    when op is "free":
+        finish with "free a"
+    when op is "memory size of":
+        finish with "memory size of " + subject
+    when op is "at address":
+        finish with subject + " at address a"
+    when op is "set at address":
+        finish with "set " + subject + " at address a to v"
+    when op is "atomically add":
+        finish with "atomically add n to " + subject + " at address a"
+    when op is "atomically swap":
+        finish with "atomically swap n into " + subject + " at address a"
+    when op is "atomically exchange":
+        finish with "atomically exchange " + subject + " at address a from x to y"
+    otherwise:
+        finish with op
+
+# The type of a memory record named `subject` written at `value`: its
+# symbol, or "" (and E0250, or E0211 when no type has that name) when it
+# is not one.
+flow memory_record scene as checker.scene and w as statements.walk and subject as text and value as values.expr, gives statements.walk:
+    set syms to symbols of scene
+    set r to run checker.resolve_name with symbols: syms, module: module of scene, name: subject
+    set span to run values.span_of with scene: scene, value: value
+    if kind of r is not "found":
+        set now to run values.err with scene: scene, w: w, code: "E0211", at: span, message: "unknown type `" + subject + "`", notes: ["a memory record is declared `" + subject + " has, in memory:` (spec/system.md §14.3)"]
+        finish with now with ty: ""
+    if not (memory of syms has value of r):
+        set now_2 to run values.err with scene: scene, w: w, code: "E0250", at: span, message: "`" + subject + "` is not a memory record", notes: ["only a record declared `" + subject + " has, in memory:` is laid out as C lays it out (spec/system.md §14.3)"]
+        finish with now_2 with ty: ""
+    finish with w with ty: value of r
+
+# The operations of raw memory (spec/system.md §14.3): E0421 in the
+# browser playground, E0430 for `unsafe:`, a foreign and an exported flow
+# in a module `[permissions] unsafe` does not list, E0431 for the others
+# outside an `unsafe:` block, and the type each gives.
+flow type_of_raw_call scene as checker.scene and w as statements.walk and name as text and op as text and args as list of values.expr and value as values.expr, gives statements.walk:
+    set now to w
+    set subject to run raw_subject with name: name, op: op
+    set shown to run raw_shown with op: op, subject: subject
+    set span to run values.span_of with scene: scene, value: value
+    set place_note to "raw memory is for the runtime: only modules the root project lists under `[permissions] unsafe` hold it (spec/system.md §14.2)"
+    if op is one of "unsafe", "foreign", "exported as":
+        set listed to run checker.unsafe_module with symbols: symbols of scene, module: module of scene
+        if browser of symbols of scene:
+            set now to run values.err with scene: scene, w: now, code: "E0421", at: span, message: "`" + shown + "` cannot run in the browser playground", notes: ["the playground runs no raw memory and calls no C: run the program with `prom run` (spec/system.md §16.3)"]
+        else if not listed:
+            set now to run values.err with scene: scene, w: now, code: "E0430", at: span, message: "`" + shown + "` is allowed only in a module `[permissions] unsafe` lists", notes: [place_note, "add `unsafe = [\"" + module of scene + "\"]` under `[permissions]` in the root project's prom.toml"]
+    else if not in_unsafe of held of now:
+        set now to run values.err with scene: scene, w: now, code: "E0431", at: span, message: "`" + shown + "` is allowed only inside an `unsafe:` block", notes: [place_note]
+    set ty to "nothing"
+    set machine to run checker.machine_type with name: subject
+    if op is "unsafe":
+        set ty to "yes/no"
+    else if op is "exported as":
+        set ty to "nothing"
+    else if op is "foreign":
+        for each a in args:
+            set now to run values.type_of with scene: scene, w: now, value: a
+        set ty to gives of now
+        if ty is "":
+            set ty to "nothing"
+    else if op is "memory size of":
+        set now to run memory_record with scene: scene, w: now, subject: subject, value: value
+        set ty to "integer"
+    else if op is "fence":
+        set ty to "nothing"
+    else if op is "allocate bytes aligned to" or op is "free" or op is "copy bytes from address to address" or op is "bytes at address":
+        for each a_2 in args:
+            set now to run builtin_arg with scene: scene, w: now, name: shown, arg: a_2, want: "integer"
+        if op is "allocate bytes aligned to":
+            set ty to "integer"
+        if op is "bytes at address":
+            set ty to "bytes"
+    else if op is "at address" or op is "set at address":
+        set now to run builtin_arg with scene: scene, w: now, name: shown, arg: first of args, want: "integer"
+        set held_as to machine
+        if machine is "":
+            set now to run memory_record with scene: scene, w: now, subject: subject, value: value
+            set held_as to ty of now
+        if op is "at address":
+            set ty to held_as
+            if held_as is "":
+                set ty to "unknown"
+        else if held_as is "":
+            set now to run values.type_of with scene: scene, w: now, value: item 2 of args
+        else:
+            set now to run values.check_expr with scene: scene, w: now, value: item 2 of args, expected: held_as
+    else:
+        # The atomics: on an integer kind or an address.
+        if machine is not "integer":
+            set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "`" + shown + "` works on an integer kind or an address", notes: an empty list
+        for each a_3 in args:
+            set now to run builtin_arg with scene: scene, w: now, name: shown, arg: a_3, want: "integer"
+        set ty to "integer"
+        if op is "atomically exchange":
+            set ty to "yes/no"
+    finish with now with ty: ty

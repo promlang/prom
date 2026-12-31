@@ -180,6 +180,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `set n to shared 0`, `change n as x:`, `snapshot of n` | one value tasks change one at a time; nothing in `change` may wait (E0415) |
 | `set l to listen on "127.0.0.1:0"`, `for each conn in l:`, `close l` | a server: each connection accepted, until the listener is closed; `local address of l` says where (core.md §5.22) |
 | `set c to connect to "host:443", waiting at most 5000`, `close writing of c` | a connection, read and written as a stream; `, waiting at most n` after its reads and writes too |
+| `unsafe:`, `signed 32 bit at address a`, `allocate n bytes aligned to 8`, `foreign flow f ..., named "strlen"` | raw memory and calls to C, only in the modules `[permissions] unsafe` lists (core.md §5.23) |
 | `hold lock on file p:` (`, if free`) | the block runs holding a lock other processes wait for (or skip it); let go when the block ends |
 | `set r to try write v to file p` | an `outcome`: `done`, or `failed` with its `problem` |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |

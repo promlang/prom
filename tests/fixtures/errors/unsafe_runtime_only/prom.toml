@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_runtime_only"
+
+[permissions]
+unsafe = ["/main"]

@@ -1,0 +1,62 @@
+# The kernel functions native code calls (spec/system.md §14.4), written
+# in prom: compiled ahead of time, linked into prom, and called through
+# the kernel's table in place of the Rust ones they replace.
+
+# Whether the texts at `a` and `b` are the same (`k_text_eq`; src/value/
+# text.rs, `Text::same`). A text is 24 bytes. Kept in the value itself
+# (the word at 16 zero), its first byte is its length in bytes and its
+# bytes start at its third; two such texts are the same when their first
+# two words are. Else it is a view of a shared string, whose address is
+# the word at 16 and whose bytes start at the address at 8 of it: the view
+# is bytes `start` (the `unsigned 32 bit` at 0) to `end` (at 4) of them.
+flow k_text_eq a as address and b as address, gives signed 64 bit, exported as "k_text_eq":
+    unsafe:
+        set da to address at address a + 16
+        set db to address at address b + 16
+        if da bit or db is 0:
+            set x to (signed 64 bit at address a) bit xor (signed 64 bit at address b)
+            set y to (signed 64 bit at address a + 8) bit xor (signed 64 bit at address b + 8)
+            if x bit or y is 0:
+                finish with 1
+            finish with 0
+        set pa to a wrapping plus 2
+        set na to unsigned 8 bit at address a
+        if da is not 0:
+            set start to unsigned 32 bit at address a
+            set na to (unsigned 32 bit at address a wrapping plus 4) wrapping minus start
+            set pa to (address at address da wrapping plus 8) wrapping plus start
+        set pb to b wrapping plus 2
+        set nb to unsigned 8 bit at address b
+        if db is not 0:
+            set start_b to unsigned 32 bit at address b
+            set nb to (unsigned 32 bit at address b wrapping plus 4) wrapping minus start_b
+            set pb to (address at address db wrapping plus 8) wrapping plus start_b
+        if na bit xor nb is not 0:
+            finish with 0
+        # Sixteen bytes at a time, then the next eight if more than eight
+        # are left, then the last eight (read again where they overlap),
+        # or, for fewer than eight, byte by byte.
+        set blocks to na shifted right by 4
+        for each i from 1 to blocks:
+            set at to (i shifted left by 4) wrapping minus 16
+            set p to pa wrapping plus at
+            set q to pb wrapping plus at
+            set first to (signed 64 bit at address p) bit xor (signed 64 bit at address q)
+            set second to (signed 64 bit at address (p wrapping plus 8)) bit xor (signed 64 bit at address (q wrapping plus 8))
+            if first bit or second is not 0:
+                finish with 0
+        if na is at least 8:
+            # Between 9 and 15 bytes left: the first 8 of them too.
+            set done to blocks shifted left by 4
+            if na wrapping minus done is more than 8:
+                if (signed 64 bit at address (pa wrapping plus done)) bit xor (signed 64 bit at address (pb wrapping plus done)) is not 0:
+                    finish with 0
+            set last to na wrapping minus 8
+            if (signed 64 bit at address (pa wrapping plus last)) bit xor (signed 64 bit at address (pb wrapping plus last)) is not 0:
+                finish with 0
+            finish with 1
+        for each j from 1 to na:
+            set at_byte to j wrapping minus 1
+            if (unsigned 8 bit at address (pa wrapping plus at_byte)) bit xor (unsigned 8 bit at address (pb wrapping plus at_byte)) is not 0:
+                finish with 0
+        finish with 1

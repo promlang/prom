@@ -279,6 +279,25 @@ Notes:
   more than one `expect result` line (error E0110), the last one is printed.
 - A `test_input` written as `name:` + an indented block has a `record` value
   with `type` `null`.
+- `unsafe` (spec/system.md §14) makes no node of its own. A memory record
+  (`head has, in memory:`) is a `record_type`; the checker reads `, in
+  memory` from the tokens. A machine type (`signed 32 bit`, `float 64
+  bit`, `address`) is a `named_type` named by its words. A `foreign flow`
+  is a `flow` whose body is one line: `finish with` (or, without `gives`,
+  the expression) the call of the built-in `foreign` on a `text`, its
+  signature (the C function's name, its library, the kinds of its inputs
+  and the kind it gives, as spec/tir-codec.md §7.4 says), then the inputs
+  by name, each placed where the C function's name is so that it lies
+  inside the call. The flow starts at `foreign`; the call, `finish` and
+  the text span the C function's name in quotes. The signature's
+  characters 1 and 2 are written `\u0001` and `\u0002`. A flow with `, exported as "k"` starts with the expression line
+  `exported as` on the text `"k"`. `unsafe:` is an `if` without `else`
+  whose condition is the call `unsafe` on nothing; the raw operations are
+  built-ins named by their words (`allocate bytes aligned to`, `free`,
+  `fence`, `copy bytes from address to address`, `bytes at address`,
+  `<kind> at address`, `set <kind> at address`, `<record> at address`,
+  `atomically add to <kind> at address`, `memory size of <record>`, ...),
+  and `address of v` is the field `address` of `v`.
 
 Example: `use /support/billing as b`
 

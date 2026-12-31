@@ -1,0 +1,14 @@
+# expect: E0430 E0432
+# `unsafe:`, `foreign` and `exported` flows, and machine types, belong to
+# the modules the root project lists under `[permissions] unsafe` (spec/
+# system.md §14.2): this one is not listed.
+foreign flow c_getpid, gives signed 32 bit, named "getpid"
+
+flow k_one, gives signed 64 bit, exported as "k_one":
+    finish with 1
+
+flow first_byte t as text, gives integer:
+    set n to 0
+    unsafe:
+        set n to unsigned 8 bit at address address of t
+    finish with n

@@ -18,3 +18,7 @@ write = ["~/.cache/prom/store"]
 # address `prom serve` gives it (`--host`, `--port`), nothing else.
 network = ["listen *"]
 tasks = true
+#
+# kernel.prom is the kernel functions native code calls, written in prom
+# (spec/system.md §14.4): raw memory, compiled apart and linked into prom.
+unsafe = ["/kernel"]

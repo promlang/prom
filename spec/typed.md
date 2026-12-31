@@ -16824,6 +16824,198 @@ larger front end, which executables carry, and the sockets. The seed
 bytes (+1.4%; brotli 796 786 → 806 049, +9 kB): the checker's phrases;
 serve.prom is not in it.
 
+### 6.95. `unsafe`, and the first kernel function written in prom, as built (M12 S10, PROM-191)
+
+The tenth step of the system layer (spec/system.md §17): `unsafe` (§14
+there) on both engines, and `k_text_eq`, the kernel's text comparison,
+written in prom with it and used in place of the Rust one. The language
+side is in core.md §5.23; where the design left a choice, system.md's
+*As built (S10)* says what was chosen.
+
+**Reading it** (`parser.prom`, `statements.prom`). Each operation of
+§14.3 is a call of the built-in its words name, as in S4 to S9; no node
+is new (ast.md §4.2 says how `unsafe:`, a foreign flow and `exported as`
+are written down). A machine type is a `named_type` of its words
+(`signed`/`unsigned`/`float`, a width and `bit`, or `address`), which
+`checker.machine_type` reads; `, in memory` after `has` marks a memory record. The words
+stay names where the rest of a phrase does not follow.
+
+**The checker** (`checker.prom`, `values.prom`, `calls.prom`). The root
+project's `[permissions] unsafe` is read with the rest of the manifest;
+a module is listed when its path, or a folder above it (`/x/*`), is.
+`checker.symbols` keeps, for each module, its memory records with their
+layout (C's rules: each field at a multiple of its width, the size a
+multiple of the largest) and its foreign flows and flows with machine
+types. A walk knows whether it is inside `unsafe:` (`in_unsafe`), so
+E0431 is one test where each operation is typed; E0430, E0432 and E0433
+are tested where `unsafe:`, a machine type, a memory record, `ask` and
+`pretend` are met. The playground's checker says E0421 instead, at the
+first of them.
+
+**Lowering** (`lower.prom`, the only lowering since §6.96; while both
+lowerings were there, the Rust one gave the same TIR,
+`PROM_LOWER=compare`). Each operation is one kernel function,
+`KFn::Raw` (55, tir-codec.md §7.4), whose argument says the operation
+and the kind or record; a memory record's layout is a constant text
+given with the call. `memory size of` is a constant. `address of v`
+lowers to the operation on `v`'s register and notes the register; the
+end of the `unsafe:` block uses each noted register once more
+(`Raw::Keep`), so ownership (§6.6) drops none of them before the block
+ends. A foreign flow's body is the call `foreign` with its signature.
+`exported as` makes no code in the flow.
+
+**Running** (`runtime/raw.rs`, 830 lines). One function for each
+operation, called by the typed VM (`t_raw_kernel`), by native code
+through the kernel (`K::Kernel`), and by name on `dyn` values (a flow run
+with every value `dyn`, where `address of` takes the value in its
+register, not a copy: a text or bytes of 22 bytes or fewer keeps them in
+the value). A store checks that the value fits its kind (the message of
+`bytes`, §6.77); an atomic checks its address is aligned. `allocate`
+and `free` are `std::alloc` with the size and alignment kept before the
+block. A foreign call finds the function once (`dlsym`, or `dlopen` of
+the library named) and calls it through a function pointer of up to six
+`i64`; on Windows, in a statically linked prom (musl: `dlsym` finds
+nothing there) or with a float in its signature, it fails when run.
+The kinds are `bytes::IntKind`, the kinds of fixed width of §6.77.
+
+**Exported flows** (`tnative/bare.rs`, 420 lines). The usual code of a
+flow takes the run's context and gives its result through it; a C
+function cannot. So when prom is built, each exported flow of the
+selfhost programs is compiled a second time from its TIR into a plain
+function of `i64` inputs and an `i64` result, with Cranelift's `speed`
+setting: constants, copies, integer arithmetic with the same overflow
+checks (a trap instead of a failure), shifts, comparisons (exact where
+one side is a small constant written once, as `is` is on integers
+below 2^53), `not`, and the raw loads and stores, inline, with the same
+checks. A flow with anything else is not exported, and what it replaces
+stays Rust. Which flows are exported, and as what, is read from each
+flow's line in its source (`linked::exported`): since §6.97 the
+declarations run time keeps have no bodies, and the symbol is not worth
+a new field in their format (tir-codec.md §5) while only prom's own
+programs export. `build.rs` writes each exported symbol and its offset
+in the linked code (`EXPORTS`); `selfhost::exported` gives its address.
+
+**`k_text_eq`** (`selfhost/kernel.prom`, 56 lines; `[permissions] unsafe
+= ["/kernel"]` in selfhost/prom.toml). A text is 24 bytes, kept in the
+value or a view of shared bytes (§6.40); the flow reads its words as
+`Text::same` does: two texts kept in the value compare their first 16
+bytes; otherwise each one's bytes are found, the lengths compared, then
+16 bytes a step, then the next 8 when more than 8 are left, then the
+last 8 (read again where they overlap), or byte by byte below 8. The kernel's table (`tnative::kernel_table`) holds
+its address in place of the Rust function's whenever it is linked
+(`PROM_KERNEL=rust` puts the Rust one back), so every `is` on texts in
+native code, the selfhost programs' own included, runs it. The VM and
+`libprom_rt` (executables) keep the Rust one: the first has no table,
+and the second has no selfhost code. kernel.prom is in `TOOLS` (built
+on first use, like lower.prom) and left out of the playground.
+
+Two steps: kernel.prom needs a parser that reads `unsafe`, so the seed
+was refreshed with that parser first, without the file, and again once
+the file was added; each seed passes the fixed point. A seed made
+before this change cannot build prom from these sources
+(`scripts/refresh-seed.sh` says so).
+
+**The same answers.** `k_text_eq_in_prom_is_the_rust_one`
+(tnative.rs): every pair of 310 texts (96 100 pairs: texts kept in the
+value of each length 0 to 16 and the same with their last byte changed;
+views of 11 lengths from 0 to 100 characters at five offsets of a
+shared string with accents, each beside the same characters made a text
+of their own; a constant and the same text made at run time; a text
+that differs in one character; texts of each length 1 to 40 beside the
+same with their first, middle or last byte changed) gives what
+`Text::same` gives. The last group came after the equivalence sweep
+found a wrong answer: a first version compared only the last 8 of 9 to
+15 bytes, so `shifted left by` was `rotated left by`, and lower.prom,
+which compares the two, lowered a shift as a rotation (`bits.prom`
+gave another answer than main's).
+
+**Tests.** `tests/fixtures/offline/unsafe/` (each kind stored and read
+back, a float of 32 bits, a memory record stored and read, atomics,
+bytes at an address, the bytes of a text read where they are, two calls
+to C, and a safe flow of an unsafe module run from another module) on
+every engine (`the_engines_agree`), and `unsafe_on_every_engine`
+(tests/engines.rs): the fixture with the `prom` binary on the VM, with
+every value `dyn`, natively, natively with every value `dyn`, and
+natively with `PROM_KERNEL=rust`, and a program as an executable
+(where calls to C are not available, Windows and musl, the fixture's two
+tests of them fail with that message on every engine alike, and the
+program leaves its call out). Error fixtures
+`unsafe_unlisted` (E0430, E0432), `unsafe_outside_block` (E0431),
+`unsafe_machine_outside` (E0432), `unsafe_runtime_only` (E0433),
+`unsafe_c_types` (E0250); the playground's `unsafe_in_the_playground`
+(E0421 for each form). raw.rs has unit tests of layouts, kinds and
+signatures.
+
+**The same answers as main** (release builds of 59d06f5 and this
+change, the sweep of §6.93: check, test offline, with a fake provider
+and `--estimate`, and each test's run with its trace, `prom trace` and
+`prom replay` of it, on the repository and v0.9.0, v0.12.0 and v0.15.0,
+natively and on the VM, each with every value `dyn` too): 29,380
+commands (3,469 traces), 214 differ, all in `tests/fixtures/offline`,
+all the same outputs with a trace file written or not: the known race
+on that folder's `.prom-traces` when its commands run four at a time.
+Run one at a time, that folder (5,684 commands, 2,208 traces) differs
+in nothing.
+
+**Speed.** Release builds, macOS arm64, medians of 30 runs in random
+order, load average 13 to 23 on 10 cores; main's own binary run again in
+the same series moves by up to 4% ("main again").
+
+| ms, native | main | this change | CPU main | CPU this change |
+|---|---|---|---|---|
+| `--version` | 5.02 | 5.17 | 2.99 | 3.03 |
+| `check examples/shop` | 6.15 | 5.95 | 4.80 | 4.80 |
+| `check selfhost` | 62.71 | 63.56 | 73.15 | 74.19 |
+| `test examples/shop --offline` | 6.41 | 6.42 | 5.70 | 5.89 |
+| `run examples/reply --offline` | 6.41 | 6.38 | 5.29 | 5.23 |
+| `ast selfhost/parser.prom` | 32.19 | 32.51 | 28.93 | 29.11 |
+| `test examples --offline` | 7.55 | 7.67 | 7.25 | 7.30 |
+
+| ms, VM | main | this change | CPU main | CPU this change |
+|---|---|---|---|---|
+| `check selfhost` | 63.56 | 63.25 | 74.41 | 74.45 |
+| `test examples/shop --offline` | 6.07 | 6.11 | 5.52 | 5.64 |
+| `run examples/reply --offline` | 6.04 | 6.23 | 5.23 | 5.49 |
+| `test examples --offline` | 7.27 | 7.39 | 7.31 | 7.41 |
+
+With main's binary run again in the same series: `check selfhost` 63.12
+/ 63.29 / 62.74 (main, this change, main again), `ast
+selfhost/parser.prom` 32.17 / 32.27 / 32.46, `check examples/shop` 5.95
+/ 6.09 / 6.18. What the checker does more for `unsafe` costs about 1%
+of `check selfhost` in CPU at most (the project has no unsafe but
+kernel.prom, and no memory record): each test is behind one cheap one (a
+machine type is told by its name's last word, a type looked up only
+when the project has a memory record, a raw operation looked for only
+among names nothing else knows), and `in_unsafe` is kept in the part of
+the walk that seldom changes.
+
+**`k_text_eq` in prom against the Rust one.** A flow that compares
+texts 3 million times (views of 1 to 61 characters of a text with
+accents, against each other and against 8 constants, short and long),
+native, medians of 20 runs: 126.6 ms with the prom `k_text_eq`, 159.4
+ms with the Rust one (`PROM_KERNEL=rust`, same binary), 161.4 ms with
+main. Both answer two texts kept in the value with two words; past
+that, the Rust one (`Text::same`, `value::same_bytes`) makes a slice of
+each side and compares up to 24 bytes one byte at a time, more with
+`memcmp`, where the prom one compares words of 16 and 8 bytes, the last
+8 read again where they overlap.
+
+**Sizes** (against 59d06f5).
+
+| | main | this change | change |
+|---|---|---|---|
+| `prom` | 14,143,312 B | 14,484,928 B | +341,616 (+2.4%) |
+| `prom`, stripped | 12,919,992 B | 13,250,360 B | +330,368 (+2.6%) |
+| seed | 2,980,456 B | 3,120,572 B | +140,116 (+4.7%) |
+| seed, brotli | 680,886 B | 711,671 B | +30,785 (+4.5%) |
+| playground (`wasm-opt -Oz`) | 2,326,832 B | 2,405,548 B | +78,716 (+3.4%) |
+| playground, brotli | 801,794 B | 829,097 B | +27,303 (+3.4%) |
+
+The code grows by raw.rs, bare.rs and the checker's and lower.prom's
+new lines (the seed carries their TIR, §6.96); the playground by the
+parser's and the checker's (it refuses every form but must read them to
+say E0421), not by kernel.prom or raw memory, which it leaves out.
+
 ### 6.96. The lowering in Rust deleted (PROM-187, PROM-188)
 
 Step 9 of PROM-156: after §6.93 `selfhost/lower.prom` lowered every flow

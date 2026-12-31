@@ -20,6 +20,7 @@ pub(crate) mod bytes;
 mod engine;
 mod native;
 pub mod process;
+pub(crate) mod raw;
 pub(crate) mod says;
 pub mod sockets;
 pub mod system;
@@ -978,6 +979,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     // The built-in `bytes`, unless the project declares
                     // a type of that name (spec/system.md §5).
                     _ if matches!(q.as_slice(), [n] if n == "bytes") => Schema::Bytes,
+                    // A machine type (spec/system.md §14.3), unless the
+                    // project declares a type of that name: held as an
+                    // integer, or a number for a float.
+                    _ if machine_kind(q).is_some() => {
+                        if machine_kind(q).is_some_and(|k| k.float) {
+                            Schema::Number
+                        } else {
+                            Schema::Integer
+                        }
+                    }
                     // The plain `outcome` of an operation that gives
                     // nothing (spec/system.md §6.2), likewise.
                     _ if matches!(q.as_slice(), [n] if n == "outcome") => {
@@ -1700,4 +1711,12 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
             x / y
         }
     }))
+}
+
+/// The machine type a one-word type name names (spec/system.md §14.3).
+fn machine_kind(q: &[String]) -> Option<crate::runtime::bytes::IntKind> {
+    match q {
+        [n] => raw::raw_kind(n),
+        _ => None,
+    }
 }

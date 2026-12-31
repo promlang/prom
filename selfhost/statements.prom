@@ -31,6 +31,7 @@ held has:
     outer_vars: table of variable          "inside a loop, the names of the flow made before the innermost one: a handle among them cannot be given away in it (E0412)"
     outer_loops: list of table of variable "inside a loop, the items of the loops around the innermost one, as `outer_vars`"
     body: list of statement                "the body of the flow, to tell a name that only ever holds a standard stream (shared) from one that may hold another"
+    in_unsafe: yes/no                      "whether the walk is inside an `unsafe:` block (spec/system.md §14.2): kept here, as it is seldom changed"
 
 # What the walk through a flow knows.
 walk has:
@@ -54,6 +55,43 @@ walk has:
     type_at: table of integer         "with `typing`: each type in `type_texts`, to its place there"
     type_texts: list of text          "with `typing`: the types named in `log`, each once"
     held: held                        "what the walk knows of handles (spec/system.md §11.2), apart, as it is seldom changed"
+
+# E0250 for each input of a `foreign` or `exported` flow (spec/system.md
+# §14.3) without a machine type, and for what it gives: C passes machine
+# types only.
+flow c_signature scene as checker.scene and f as checker.declaration and raw_kind as text, gives list of checker.diagnostic:
+    set found to an empty list
+    set book to book of scene
+    set what to "a foreign flow"
+    if raw_kind is "exported":
+        set what to "an exported flow"
+    set note to "`signed 8 bit` to `signed 64 bit`, `unsigned 8 bit` to `unsigned 64 bit`, `float 32 bit`, `float 64 bit` or `address` (spec/system.md §14.3)"
+    when f is "flow":
+        for each i in inputs of f:
+            set ok to no
+            if type of i is not missing:
+                set ok to run c_type with scene: scene, type: type of i
+            if not ok:
+                set at to run places.word_span with book: book, line: line of i, col: col of i, steps: 0
+                add run checker.problem with book: book, code: "E0250", at: at, message: "the inputs of " + what + " have machine types", notes: [note] to found
+        if gives of f is not missing:
+            set ok_2 to run c_type with scene: scene, type: gives of f
+            if not ok_2:
+                set at_2 to run places.type_span with book: book, type: gives of f
+                add run checker.problem with book: book, code: "E0250", at: at_2, message: what + " gives a machine type", notes: [note] to found
+        finish with found
+    otherwise:
+        finish with found
+
+# Whether a written type is a machine type (not a memory record, not a
+# type of the project of that name).
+flow c_type scene as checker.scene and type as checker.type_node, gives yes/no:
+    when type is named_type:
+        set r to run checker.resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
+        set machine to run checker.machine_type with name: name of type
+        finish with machine is not "" and kind of r is not "found"
+    otherwise:
+        finish with no
 
 # What the walk knows about values at one point: kept where the walk is
 # kept only for it (before a loop or a group, at the end of a branch), so
@@ -233,7 +271,7 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         log: an empty list
         type_at: table of integer
         type_texts: an empty list
-        held: held { moved: an empty list, outer_vars: table of variable, outer_loops: an empty list, body: an empty list }
+        held: held { moved: an empty list, outer_vars: table of variable, outer_loops: an empty list, body: an empty list, in_unsafe: no }
 
 # Whether every `set` of `name` in `statements` (and the blocks inside
 # them) sets it to a standard stream written out (`set out to standard
@@ -333,6 +371,20 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
                 set input_kind to "taken"
             set vars[name of i] to { kind: input_kind, ty: ty }
             add ty to input_types
+        # Machine types (spec/system.md §14): only where the root project
+        # lists the module (E0432); C's types only for a foreign or an
+        # exported flow (E0250).
+        set raw_kind to run checker.raw_flow_kind with body: body of f
+        for each i_2 in inputs of f:
+            if type of i_2 is not missing:
+                set outside to run checker.machine_outside with scene: scene, type: type of i_2
+                set found to found + outside
+        if gives of f is not missing:
+            set outside_2 to run checker.machine_outside with scene: scene, type: gives of f
+            set found to found + outside_2
+        if raw_kind is not "":
+            set c_types to run c_signature with scene: scene, f: f, raw_kind: raw_kind
+            set found to found + c_types
         set blank_walk to run blank_walk with scene: scene, gives: gives
         set w to blank_walk with vars: vars, diagnostics: found, held: (blank_walk.held with body: body of f)
         if typing of w:
@@ -814,7 +866,18 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         set inside_branch to run inside_branch with parent: parent, group: group, i: 0
         set now to run at_branch with w: now, branch: inside_branch
         set moved_before to moved of held of now
+        # `unsafe:` (spec/system.md §14), read as an `if` whose condition
+        # is the call of `unsafe`: its block always runs, raw operations
+        # allowed in it.
+        set unsafe_block to run values.is_unsafe_block with value: cond
+        set was_unsafe to in_unsafe of held of now
+        if unsafe_block:
+            set unsafe_held to held of now
+            set now to now with held: (unsafe_held with in_unsafe: yes)
         set now to run check_block with scene: scene, w: now, statements: body of s
+        if unsafe_block:
+            set unsafe_held to held of now
+            set now to now with held: (unsafe_held with in_unsafe: was_unsafe)
         set then_ends to now.ends
         set moved_then to moved of held of now
         if count of moved_then is more than 0 or count of moved_before is more than 0:
@@ -830,7 +893,7 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set lock to run values.lock_of with value: cond
         otherwise:
             set lock to ""
-        if lock is "hold lock on file":
+        if lock is "hold lock on file" or unsafe_block:
             set else_ends to yes
         if lock is not "":
             set lock_path to run values.lock_path with value: cond
@@ -1246,6 +1309,10 @@ flow check_ask scene as checker.scene and w as walk and s as statement, gives wa
     when s is "ask":
         set book to book of scene
         set now to w
+        set unsafe_here to run checker.unsafe_module with symbols: symbols of scene, module: module of scene
+        if unsafe_here:
+            set ask_at to run places.word_span with book: book, line: line of s, col: col of s, steps: 0
+            set now to run values.err with scene: scene, w: now, code: "E0433", at: ask_at, message: "a module `[permissions] unsafe` lists has no `ask`", notes: ["an unsafe module is runtime code: it asks nothing (spec/system.md §14.2)"]
         set about_names to an empty list
         for each e in s.about otherwise an empty list:
             set now to run values.type_of with scene: scene, w: now, value: e

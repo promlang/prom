@@ -1,0 +1,14 @@
+# expect: E0432
+# Machine types and memory records stay in the modules `[permissions]
+# unsafe` lists (spec/system.md §14.2): this module is not one, and runs a
+# flow of one that takes an address.
+use /kernel
+
+head has, in memory:
+    count: signed 64 bit
+
+flow width n as unsigned 32 bit, gives integer:
+    finish with n
+
+flow peek, gives integer:
+    finish with run kernel.load with at: 0

@@ -22,7 +22,8 @@ fn main() {
     std::fs::write(out.join("selfhost.seed"), []).expect("cannot write selfhost.seed");
     std::fs::write(
         out.join("selfhost_code.rs"),
-        "fn linked_code() -> Option<&'static u8> {\n    None\n}\n",
+        "fn linked_code() -> Option<&'static u8> {\n    None\n}\n\
+         #[cfg_attr(not(prom_native), allow(dead_code))]\n         const EXPORTS: &[(&str, usize)] = &[];\n",
     )
     .expect("cannot write selfhost_code.rs");
     for k in [

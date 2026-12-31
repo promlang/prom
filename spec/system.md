@@ -1812,6 +1812,79 @@ Grammar:
            | memory size of <name>
 ```
 
+*As built (S10)*, where the design left a choice, was silent, or said two
+things (typed.md §6.95 has the rest):
+
+- **Phrases.** Each form of §14.3 is a built-in named by its words, as
+  those of S4 to S9 are (spec/ast.md says how each is written down): no
+  new node. `unsafe:` is an `if` on the call `unsafe`; a `foreign flow`
+  is a flow whose body is the call `foreign` on its signature and inputs;
+  `, exported as "k"` is a first line `exported as "k"`; `, in memory` is
+  read from the tokens. Each word stays a name wherever the rest of its
+  phrase does not follow (`free`, `fence`, `address`, `memory`).
+- **Names.** A record's name is one word, as everywhere else in prom: the
+  example's `block head` is written `head` (`head has, in memory:`,
+  `memory size of head`, `head at address a`). `memory size of` names a
+  memory record of the same module; `<record> at address` may name one of
+  another module (`k.head`) where its type is the call's.
+- **Machine types** are `integer` (a float `number`) to the checker, as
+  §14.3 says, so a value of one is used as any integer is; the kind
+  matters only where a value is stored, loaded or passed to C. `address`
+  is a signed 64-bit integer. No order (`little endian`) is written: raw
+  memory is in the machine's order. An integer stored as a kind it does
+  not fit fails, as with `bytes` (§5); an `unsigned 64 bit` above the
+  largest integer read back fails too.
+- **The checks.** E0430 at `unsafe:`, `foreign` and `exported as` in a
+  module the root project does not list (`/x/*` lists a folder). E0431 at
+  every raw operation, `address of` and the run of a foreign flow outside
+  an `unsafe:` block (a flow run from inside one is not inside it). E0432
+  at a machine type or a memory record written in a module the list does
+  not have, and at the run of a flow with one in its inputs or result
+  from such a module. E0433 at `ask` and at a test with `pretend` in a
+  listed module. E0250 for a field of a memory record, an input or the
+  result of a foreign or exported flow that is not a machine type, for
+  `<record> at address` of a record not in memory, and for `address of`
+  anything but a name (of a text or bytes). The playground says E0421 for
+  all of it, machine types included, and nothing else.
+- **`address of v`** is where the bytes of a text or bytes start, and `v`
+  is held to the end of the `unsafe:` block (lowering puts a use of it
+  there, `Raw::Keep`, so the ownership pass keeps it alive). That it is
+  not changed in the block is the author's to keep, as in Rust.
+- **Memory.** `allocate` gives zeroed memory, aligned to a power of two
+  from 1 to 4096 (another alignment fails, as do fewer than 0 bytes and
+  more than there is); `free` takes only what `allocate` gave. The
+  atomics take an address aligned to their width (else they fail) and are
+  sequentially consistent, as `fence` is. `copy` is `memmove`.
+- **Foreign flows** call the C function named, found once per process in
+  the C library and the program (`dlsym`), or in the library `, from`
+  names (`dlopen`). Up to six inputs, all integers and addresses: a float
+  in or out, or more inputs, fails when run ("not available yet"), and so
+  does any foreign call on Windows and in a statically linked prom (the
+  musl builds for Linux, which have no dynamic linker to find a function
+  by name); the checker accepts them. An
+  executable made by `prom build` finds them the same way.
+- **Both engines run it all** through one Rust function each
+  (`runtime::raw`): the typed VM calls it, native code calls it through
+  the kernel (one call an operation), and a flow run with every value
+  `dyn` calls it by name. lower.prom lowers each form to one kernel
+  function (`KFn::Raw`, spec/tir-codec.md §7.4).
+- **Exported flows** are compiled a second time, apart, as C functions
+  (`tnative::bare`): only the selfhost programs' (linked into prom), only
+  flows of integers and yes/no whose lines are arithmetic, comparisons,
+  branches, loops over a range and the loads and stores of integer kinds;
+  what would fail in a run traps there. One that cannot be is left out,
+  and what it replaces stays Rust. In any other project an exported flow
+  is an ordinary flow: `prom build` exports no symbol yet.
+- **`k_text_eq`** is the first: `selfhost/kernel.prom` (a module of the
+  selfhost project, which lists it under `unsafe`) compares two texts as
+  `Text::same` does, reading their 24 bytes, and the kernel's table holds
+  its code in place of the Rust function's whenever it is linked
+  (`PROM_KERNEL=rust` puts the Rust one back). The two give the same for
+  every pair of texts a test makes (in place, views, long, constants);
+  the prom one compares 16 bytes a step, then 8, then the last 8, and is faster
+  (typed.md §6.95). It was added in two steps: the seed was refreshed
+  with the parser that reads `unsafe`, then the file was added.
+
 ---
 
 ## 15. The build cache

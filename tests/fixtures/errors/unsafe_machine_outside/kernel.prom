@@ -1,0 +1,5 @@
+flow load at as address, gives integer:
+    set n to 0
+    unsafe:
+        set n to signed 64 bit at address at
+    finish with n

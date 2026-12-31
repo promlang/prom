@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_unlisted"
+
+[permissions]
+unsafe = ["/kernel"]

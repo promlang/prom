@@ -918,13 +918,18 @@ flow declaration cur as cursor and after as spot, gives parsed:
     set k to run peek with at: at of after
     when k is "use": finish with run use_declaration
     when k is "knowledge": finish with run knowledge_declaration
-    when k is "flow": finish with run flow_declaration
+    when k is "flow": finish with run flow_declaration with foreign: no
     when k is "test": finish with run test_declaration
     otherwise:
         if run is_name with code: k:
             set k2 to run peek with at: at of after + 1
             if k2 is "has":
                 finish with run record_declaration
+            if k2 is "flow":
+                # `foreign flow ...` (spec/system.md §14.3).
+                set foreign to run word_is with at: at of after, word: "foreign"
+                if foreign:
+                    finish with run flow_declaration with after: { at: at of after + 1, errors: errors of after }, foreign: yes
             if k2 is "is":
                 set peek to run peek with at: at of after + 2
                 if peek is "one":
@@ -1025,6 +1030,14 @@ flow record_declaration cur as cursor and after as spot, gives parsed:
     set word to run expect_token with after: next of name, code: "has"
     if not ok of word:
         finish with run failed with after: next of word
+    # `head has, in memory:` (spec/system.md §14.3): a memory record. The
+    # tree keeps it as a record type; the checker reads the words again.
+    set comma to run peek with at: at of next of word
+    if comma is ",":
+        set in_word to run peek with at: at of next of word + 1
+        set memory_word to run word_is with at: at of next of word + 2, word: "memory"
+        if in_word is "in" and memory_word:
+            set word to word with next: { at: at of next of word + 3, errors: errors of next of word }
     set colon to run expect_token with after: next of word, code: ":"
     if not ok of colon:
         finish with run failed with after: next of colon
@@ -1232,6 +1245,13 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
             set e_2 to run end_of with at: at of after + 1
             set second to run text_at with at: at of after + 1
             finish with run read_type with n: { kind: "named_type", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, name: w + " " + second }, after: { at: at of after + 2, errors: errors of after }
+        if w is one of "signed", "unsigned", "float" and k2 is "integer":
+            # The machine types (spec/system.md §14.3): `signed 32 bit`,
+            # `float 64 bit`, ..., one name of three words.
+            set machine to run int_kind_at with at: at of after
+            if size of machine is 3:
+                set e_3 to run end_of with at: at of after + 2
+                finish with run read_type with n: { kind: "named_type", line: line of start, col: col of start, end_line: line of e_3, end_col: col of e_3, name: words of machine }, after: { at: at of after + 3, errors: errors of after }
     set name to run qual_name
     if not ok of name:
         finish with run failed with after: next of name
@@ -1249,8 +1269,17 @@ flow is_option code as text, gives yes/no:
     finish with ok
 
 # `flow handle ticket and order as b.order, gives reply:` and its body.
-flow flow_declaration cur as cursor and after as spot, gives parsed:
+# With `, exported as "k_text_eq"` before the `:` (spec/system.md §14.3),
+# the body starts with the call of `exported as` on that name, on a line
+# of its own. With `foreign` (`after` at the `flow` after it), `foreign
+# flow c_write fd as signed 32 bit ..., gives signed 64 bit, named
+# "write"` and `, from "library"`: a flow whose body is `finish with` the
+# call of `foreign` on the C function's name, its library ("" for the C
+# library) and the inputs, in order. The node starts at `flow`.
+flow flow_declaration cur as cursor and after as spot and foreign as yes/no, gives parsed:
     set start to run place_of with at: at of after
+    if foreign:
+        set start to run place_of with at: at of after - 1
     set name to run ident with after: { at: at of after + 1, errors: errors of after }
     if not ok of name:
         finish with run failed with after: next of name
@@ -1272,7 +1301,8 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
     set gives to missing
     set gives_optional to no
     set peek to run peek with at: at of s
-    if peek is ",":
+    set tail to run flow_tail_follows with at: at of s
+    if peek is "," and not tail:
         set word to run expect_token with after: { at: at of s + 1, errors: errors of s }, code: "gives"
         if not ok of word:
             finish with run failed with after: next of word
@@ -1290,6 +1320,36 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
         if ok:
             set gives_optional to yes
             set s to { at: at of s + 2, errors: errors of s }
+    if foreign:
+        set gives_kind to ""
+        if gives is not missing:
+            set gives_kind to run c_kind_words with type: gives
+        set call_c to run foreign_tail with inputs: inputs, gives_kind: gives_kind, s: s
+        if not ok of call_c:
+            finish with run failed with after: next of call_c
+        set c to value of call_c
+        set finished to run statement_of with n: { kind: "finish", line: line of c, col: col of c, end_line: end_line of c, end_col: end_col of c, value: c }, after: s
+        if gives is missing:
+            # A C function that gives nothing is called on a line of its
+            # own.
+            set finished to run statement_of with n: { kind: "expression", line: line of c, col: col of c, end_line: end_line of c, end_col: end_col of c, value: c }, after: s
+        finish with run read_declaration with n: { kind: "flow", line: line of start, col: col of start, end_line: end_line of c, end_col: end_col of c, name: text of name, inputs: inputs, gives: gives, gives_optional: no, has_syntax_errors: no, body: [statement of finished] }, after: next of call_c
+    set exported to an empty list
+    set exported_word to run word_is with at: at of s + 1, word: "exported"
+    set peek to run peek with at: at of s
+    if peek is "," and exported_word:
+        set as_word to run expect_token with after: { at: at of s + 2, errors: errors of s }, code: "as"
+        if not ok of as_word:
+            finish with run failed with after: next of as_word
+        set symbol to run text_node with at: at of next of as_word, after: next of as_word, expected: "the name C calls it by, in quotes"
+        if not ok of symbol:
+            finish with run failed with after: next of symbol
+        set from_place to run place_of with at: at of s + 1
+        set call to run builtin_call with name: "exported as", word: at of s + 1, from: from_place, to: { line: end_line of value of symbol, col: end_col of value of symbol }, arguments: [value of symbol], after: next of symbol
+        set v to value of call
+        set line_of to run statement_of with n: { kind: "expression", line: line of v, col: col of v, end_line: end_line of v, end_col: end_col of v, value: v }, after: s
+        set exported to [statement of line_of]
+        set s to next of call
     set colon to run expect_token with after: s, code: ":"
     if not ok of colon:
         finish with run failed with after: next of colon
@@ -1297,7 +1357,85 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
     if not ok of body:
         finish with run failed with after: next of body
     set e to run last_end with at: at of next of body
-    finish with run read_declaration with n: { kind: "flow", line: line of start, col: col of start, end_line: line of e, end_col: col of e, name: text of name, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: count of errors of next of body is more than count of errors of next of colon, body: statements of body }, after: next of body
+    finish with run read_declaration with n: { kind: "flow", line: line of start, col: col of start, end_line: line of e, end_col: col of e, name: text of name, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: count of errors of next of body is more than count of errors of next of colon, body: exported + statements of body }, after: next of body
+
+# Whether `, exported as` (`, named` for a foreign flow) is at `at`,
+# rather than `, gives`.
+flow flow_tail_follows cur as cursor and at as integer, gives yes/no:
+    set k_2 to run peek with at: at + 1
+    if k_2 is not "name":
+        finish with no
+    set w to run text_at with at: at + 1
+    finish with w is one of "exported", "named"
+
+# The rest of `foreign flow ...` after its inputs and what it gives, at
+# `s`: `, named "write"`, then `, from "library"` or nothing, then the end
+# of the line (spec/system.md §14.3).
+flow foreign_tail cur as cursor and inputs as list of checker.input and gives_kind as text and s as spot, gives value_read:
+    set comma to run expect_token with after: s, code: ","
+    if not ok of comma:
+        finish with run value_failed with after: next of comma
+    set named_at to at of next of comma
+    set named_word to run word_is with at: named_at, word: "named"
+    if not named_word:
+        set error to run error with after: next of comma, expected: "`named` and the C function's name in quotes"
+        finish with run value_failed with after: next of error
+    set symbol to run text_node with at: named_at + 1, after: next of comma, expected: "the C function's name in quotes"
+    if not ok of symbol:
+        finish with symbol
+    set at_end to named_at + 2
+    set library to ""
+    set peek to run peek with at: at_end
+    set from_word to run peek with at: at_end + 1
+    if peek is "," and from_word is "from":
+        set named_library to run text_node with at: at_end + 2, after: next of comma, expected: "the library's name in quotes"
+        if not ok of named_library:
+            finish with named_library
+        set library to run text_at with at: at_end + 2
+        set at_end to at_end + 3
+    set ended to run end_of_line with after: { at: at_end, errors: errors of next of comma }
+    if not ok of ended:
+        finish with run value_failed with after: next of ended
+    set e to run end_of with at: at_end - 1
+    set named_place to run place_of with at: named_at
+    # The signature, one text: the C function's name, its library, the
+    # kind of each input and what it gives (spec/ast.md).
+    set kinds to an empty list
+    for each i_2 in inputs:
+        set kind to "?"
+        if type of i_2 is not missing:
+            set kind to run c_kind_words with type: type of i_2
+        add kind to kinds
+    set symbol_text to run text_at with at: named_at + 1
+    set signature to symbol_text + "\u{1}" + library + "\u{1}" + (kinds joined with "\u{2}") + "\u{1}" + gives_kind
+    set sv to value of symbol
+    set signature_node to run value_of with n: { kind: "text", line: line of sv, col: col of sv, end_line: end_line of sv, end_col: end_col of sv, value: signature }, after: s
+    set arguments to [value of signature_node]
+    # Each input by name, where the signature is: a node lies inside the
+    # call that holds it (spec/ast.md §2).
+    for each i in inputs:
+        add values.expr.name { line: line of sv, col: col of sv, end_line: end_line of sv, end_col: end_col of sv, name: name of i } to arguments
+    finish with run builtin_call with name: "foreign", word: named_at, from: named_place, to: e, arguments: arguments, after: next of ended
+
+# The words of a machine type written for C (`signed 32 bit`, `address`);
+# `?` for any other type, which the checker refuses (E0250).
+flow c_kind_words type as checker.type_node, gives text:
+    when type is named_type:
+        finish with name of type
+    otherwise:
+        finish with "?"
+
+# The text token at `at`, as a `text` value; an error (`expected`) when
+# there is none.
+flow text_node cur as cursor and at as integer and after as spot and expected as text, gives value_read:
+    set k to run peek with at: at
+    if k is not "text":
+        set error to run error with after: { at: at, errors: errors of after }, expected: expected
+        finish with run value_failed with after: next of error
+    set start to run place_of with at: at
+    set e to run end_of with at: at
+    set value to run text_at with at: at
+    finish with run value_of with n: { kind: "text", line: line of start, col: col of start, end_line: line of e, end_col: col of e, value: value }, after: { at: at + 1, errors: errors of after }
 
 # `order as b.order`, or just `ticket`.
 flow flow_input cur as cursor and after as spot, gives parsed:
@@ -1376,6 +1514,12 @@ flow statement cur as cursor and after as spot, gives statement_read:
                 finish with run hold_statement
             if verb is "change":
                 finish with run change_statement
+            if verb is one of "unsafe", "free", "fence":
+                # Raw memory (spec/system.md §14): `unsafe:` and its block,
+                # `free a`, `fence`.
+                set raw_form to run raw_statement_follows with verb: verb, at: at of after
+                if raw_form:
+                    finish with run raw_statement with verb: verb
             set is_action to run is_action with word: verb
             if is_action:
                 finish with run action_statement
@@ -1484,6 +1628,19 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
 # table.
 flow set_statement cur as cursor and after as spot, gives statement_read:
     set start to run place_of with at: at of after
+    # `set signed 64 bit at address a to n` and `set head at address a to
+    # r` (spec/system.md §14.3): raw memory.
+    set at_address to run word_is with at: at of after + 3, word: "address"
+    if at_address:
+        set at_word_2 to run word_is with at: at of after + 2, word: "at"
+        if at_word_2:
+            finish with run set_raw_statement with kind: { words: "", size: 1 }
+    set raw to run raw_kind_at with at: at of after + 1
+    if size of raw is 3:
+        set at_word_3 to run word_is with at: at of after + 4, word: "at"
+        set address_word to run word_is with at: at of after + 5, word: "address"
+        if at_word_3 and address_word:
+            finish with run set_raw_statement with kind: raw
     # `set unsigned 32 bit little endian at 5 of buf to n` (spec/system.md
     # §5.4).
     set kind to run int_kind_at with at: at of after + 1
@@ -1551,6 +1708,78 @@ flow set_fixed_statement cur as cursor and after as spot and kind as int_kind_re
     set call to run builtin_call with name: "set " + words of kind + " at", word: first, from: first_place, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of position, buffer, value of value], after: next of value
     finish with run statement_of with n: { kind: "set", line: line of start, col: col of start, end_line: end_line of value of value, end_col: end_col of value of value, name: text of name, value: value of call }, after: next of value
 
+# `set <kind> at address a to n` and `set <record> at address a to r`
+# (spec/system.md §14.3), the kind `size of kind` tokens after `set` (a
+# record's name, or `address`, when `words of kind` is empty): a line of
+# its own, the call of `set <kind> at address` (`set <record> at address`)
+# on the address and the value. With `of` after the address it is
+# `set <kind> at i of buf to n` (§5.4), its position named `address`.
+flow set_raw_statement cur as cursor and after as spot and kind as int_kind_read, gives statement_read:
+    set first to at of after + 1
+    set words to words of kind
+    if words is "":
+        set words to run text_at with at: first
+    set of_word to run peek with at: first + size of kind + 2
+    if of_word is "of" and size of kind is 3:
+        finish with run set_fixed_statement
+    set address to run additive with after: { at: first + size of kind + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+    if not ok of address:
+        finish with run statement_failed with after: next of address
+    set word to run expect_token with after: next of address, code: "to"
+    if not ok of word:
+        finish with run statement_failed with after: next of word
+    set value to run value_line with after: next of word
+    if not ok of value:
+        finish with run statement_failed with after: next of value
+    set start to run place_of with at: at of after
+    set call to run builtin_call with name: "set " + words + " at address", word: at of after, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of address, value of value], after: next of value
+    set v to value of call
+    finish with run statement_of with n: { kind: "expression", line: line of v, col: col of v, end_line: end_line of v, end_col: end_col of v, value: v }, after: next of value
+
+# `unsafe:` and its block, `free a` and `fence` (spec/system.md §14), at
+# `at`, the verb its first word: whether the rest of the form follows. Any
+# other line that starts with one of these words is read as before.
+flow raw_statement_follows cur as cursor and verb as text and at as integer, gives yes/no:
+    set k to run peek with at: at + 1
+    when verb is "unsafe":
+        finish with k is ":"
+    when verb is "fence":
+        finish with k is one of "newline", "dedent", "eof"
+    otherwise:
+        finish with run value_starts with at: at + 1
+
+# `unsafe:` and its block, read as an `if` whose condition is the call of
+# `unsafe`: the block runs once, its raw operations allowed. `free a` and
+# `fence`, each the call of the built-in its word names, on a line of its
+# own (spec/system.md §14.3).
+flow raw_statement cur as cursor and after as spot and verb as text, gives statement_read:
+    set at to at of after
+    set start to run place_of with at: at
+    set e to run end_of with at: at
+    when verb is "unsafe":
+        set condition to run builtin_call with name: "unsafe", word: at, from: start, to: e, arguments: an empty list, after: { at: at + 1, errors: errors of after }
+        set body to run block_after_colon with after: next of condition
+        if not ok of body:
+            finish with run statement_failed with after: next of body
+        set e_2 to run last_end with at: at of next of body
+        finish with run statement_of with n: { kind: "if", line: line of start, col: col of start, end_line: line of e_2, end_col: col of e_2, condition: value of condition, body: statements of body, else_body: missing }, after: next of body
+    otherwise:
+        set arguments to an empty list
+        set s to { at: at + 1, errors: errors of after }
+        if verb is "free":
+            set value to run expression with after: s, whole: "", in_list: no
+            if not ok of value:
+                finish with run statement_failed with after: next of value
+            add value of value to arguments
+            set s to next of value
+            set e to run end_of with at: at of s - 1
+        set call to run builtin_call with name: verb, word: at, from: start, to: e, arguments: arguments, after: s
+        set ended to run end_of_line with after: next of call
+        if not ok of ended:
+            finish with run statement_failed with after: next of ended
+        set v to value of call
+        finish with run statement_of with n: { kind: "expression", line: line of v, col: col of v, end_line: end_line of v, end_col: end_col of v, value: v }, after: next of ended
+
 # `set item i of xs to x` (spec/core.md §5.2): a `set` of `xs` to a call
 # of `set item` with the position, `xs` and the value, so that the list is
 # changed in place when `xs` is held once.
@@ -1613,6 +1842,18 @@ flow int_kind_at cur as cursor and at as integer, gives int_kind_read:
         if endian:
             finish with { words: words + " " + order + " endian", size: 5 }
     finish with { words: words, size: 3 }
+
+# A kind of raw memory (spec/system.md §14.3) at `at`: a kind of fixed
+# width without an order (`signed 32 bit`, `float 64 bit`) or `address`;
+# "" and 0 when there is none.
+flow raw_kind_at cur as cursor and at as integer, gives int_kind_read:
+    set address_word to run word_is with at: at, word: "address"
+    if address_word:
+        finish with { words: "address", size: 1 }
+    set kind to run int_kind_at with at: at
+    if size of kind is not 3:
+        finish with { words: "", size: 0 }
+    finish with kind
 
 # `add x to seen`, or a record written as a block: `add to found:` or
 # `add token to found:` and the fields under it.
@@ -2821,6 +3062,14 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         set socket_phrase to run socket_phrase
         if ok of socket_phrase:
             finish with socket_phrase
+    # Raw memory (spec/system.md §14.3): `<kind> at address a`, `<record>
+    # at address a`, `allocate n bytes aligned to a`, `bytes at address a,
+    # n of them`, `atomically ...`, `memory size of <record>`.
+    set raw_form to run raw_phrase_follows with at: at
+    if raw_form:
+        set raw_phrase to run raw_phrase
+        if ok of raw_phrase:
+            finish with raw_phrase
     # Only `of`, a number, a text, `(` or a name can come after the first
     # word of a phrase: anything else after a name is read at once.
     set k_2 to run peek with at: at + 1
@@ -2965,6 +3214,161 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
         finish with value
     set start to run place_of with at: at
     finish with run builtin_call with word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
+
+# Whether a phrase of raw memory (spec/system.md §14.3) starts at `at`:
+# `allocate`, `atomically`, `memory size of`, or a kind (or a record's
+# name) followed by `at address`.
+flow raw_phrase_follows cur as cursor and at as integer, gives yes/no:
+    set w to run text_at with at: at
+    when w is "allocate" or "atomically":
+        finish with yes
+    otherwise:
+        set k_2 to run peek with at: at + 1
+        if k_2 is "integer":
+            if w is not one of "signed", "unsigned", "float":
+                finish with no
+            set kind to run int_kind_at with at: at
+            if size of kind is not 3:
+                finish with no
+            set at_word to run word_is with at: at + 3, word: "at"
+            if not at_word:
+                finish with no
+            finish with run word_is with at: at + 4, word: "address"
+        if k_2 is not "name":
+            finish with no
+        set w_2 to run text_at with at: at + 1
+        if w_2 is "at":
+            finish with run word_is with at: at + 2, word: "address"
+        if w is "memory" and w_2 is "size":
+            set of_code to run peek with at: at + 2
+            finish with of_code is "of"
+        finish with no
+
+# A phrase of raw memory (spec/system.md §14.3) at `at of after`, each the
+# call of the built-in its words name, its values at the level of `+`:
+# `<kind> at address a` (`<kind> at address`, on `a`), `<record> at
+# address a` (`<record> at address`), `allocate n bytes aligned to a`
+# (`allocate bytes aligned to`), `bytes at address a, n of them` (`bytes
+# at address`), `atomically add n to <kind> at address a` (`atomically add
+# to <kind> at address`, on `n` and `a`), `atomically swap n into <kind>
+# at address a` (`atomically swap into <kind> at address`), `atomically
+# exchange <kind> at address a from x to y` (`atomically exchange <kind>
+# at address`, on `a`, `x` and `y`) and `memory size of <record>`
+# (`memory size of <record>`, on nothing). Not ok, and nothing said, when
+# the words do not follow; `<kind> at address i of b`, with `of` after the
+# address, is §5.4's `<kind> at i of b`.
+flow raw_phrase cur as cursor and after as spot and fields as yes/no, gives value_read:
+    set at to at of after
+    set w to run text_at with at: at
+    set start to run place_of with at: at
+    set none to run value_failed with after: after
+    when w is "allocate":
+        set n to run additive with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+        if not ok of n:
+            finish with none
+        set s to at of next of n
+        set bytes_word to run word_is with at: s, word: "bytes"
+        set aligned_word to run word_is with at: s + 1, word: "aligned"
+        set to_word to run peek with at: s + 2
+        if not bytes_word or not aligned_word or to_word is not "to":
+            finish with none
+        set align to run additive with after: { at: s + 3, errors: errors of next of n }, whole: "", in_list: no, fields: no
+        if not ok of align:
+            finish with align
+        finish with run builtin_call with name: "allocate bytes aligned to", word: at, from: start, to: { line: end_line of value of align, col: end_col of value of align }, arguments: [value of n, value of align], after: next of align
+    when w is "atomically":
+        set verb to run text_at with at: at + 1
+        set v_k to run peek with at: at + 1
+        set arguments to an empty list
+        set s_2 to at + 2
+        set errors_2 to errors of after
+        set name to ""
+        if v_k is "add" or (v_k is "name" and verb is "swap"):
+            set n_2 to run additive with after: { at: at + 2, errors: errors of after }, whole: "", in_list: no, fields: no
+            if not ok of n_2:
+                finish with none
+            add value of n_2 to arguments
+            set s_2 to at of next of n_2
+            set errors_2 to errors of next of n_2
+            set into_word to run peek with at: s_2
+            if verb is "swap":
+                set is_into to run word_is with at: s_2, word: "into"
+                set into_word to ""
+                if is_into:
+                    set into_word to "into"
+            if (verb is "add" and into_word is not "to") or (verb is "swap" and into_word is not "into"):
+                finish with none
+            set s_2 to s_2 + 1
+            set name to "atomically " + verb + " " + into_word + " "
+        else if v_k is "name" and verb is "exchange":
+            set name to "atomically exchange "
+        else:
+            finish with none
+        set kind to run raw_kind_at with at: s_2
+        if size of kind is 0:
+            finish with none
+        set at_word to run word_is with at: s_2 + size of kind, word: "at"
+        set address_word to run word_is with at: s_2 + size of kind + 1, word: "address"
+        if not at_word or not address_word:
+            finish with none
+        set address to run additive with after: { at: s_2 + size of kind + 2, errors: errors_2 }, whole: "", in_list: no, fields: yes
+        if not ok of address:
+            finish with address
+        add value of address to arguments
+        set final to address
+        if verb is "exchange":
+            set from_word to run peek with at: at of next of address
+            if from_word is not "from":
+                finish with none
+            set x to run additive with after: { at: at of next of address + 1, errors: errors of next of address }, whole: "", in_list: no, fields: no
+            if not ok of x:
+                finish with x
+            set to_word_2 to run peek with at: at of next of x
+            if to_word_2 is not "to":
+                finish with none
+            set y to run additive with after: { at: at of next of x + 1, errors: errors of next of x }, whole: "", in_list: no, fields: no
+            if not ok of y:
+                finish with y
+            add value of x to arguments
+            add value of y to arguments
+            set final to y
+        finish with run builtin_call with name: name + words of kind + " at address", word: at, from: start, to: { line: end_line of value of final, col: end_col of value of final }, arguments: arguments, after: next of final
+    when w is "memory":
+        set record to run text_at with at: at + 3
+        set k_4 to run peek with at: at + 3
+        if k_4 is not "name":
+            finish with none
+        set e to run end_of with at: at + 3
+        finish with run builtin_call with name: "memory size of " + record, word: at, from: start, to: e, arguments: an empty list, after: { at: at + 4, errors: errors of after }
+    otherwise:
+        set kind_2 to run raw_kind_at with at: at
+        if size of kind_2 is 0:
+            # A memory record, by its name; `bytes at address a, n of them`.
+            set kind_2 to { words: w, size: 1 }
+        set of_word to run peek with at: at + size of kind_2 + 2
+        if of_word is "of":
+            # `<kind> at address of b`: a position named `address`.
+            if size of kind_2 is 3:
+                finish with run fixed_phrase with kind: kind_2
+            finish with none
+        set address_2 to run additive with after: { at: at + size of kind_2 + 2, errors: errors of after }, whole: "", in_list: no, fields: yes
+        if not ok of address_2:
+            finish with address_2
+        set after_2 to run peek with at: at of next of address_2
+        if w is "bytes":
+            # `bytes at address a, n of them`.
+            if after_2 is not ",":
+                finish with none
+            set count to run additive with after: { at: at of next of address_2 + 1, errors: errors of next of address_2 }, whole: "", in_list: no, fields: no
+            if not ok of count:
+                finish with count
+            set of_word to run peek with at: at of next of count
+            set them_word to run word_is with at: at of next of count + 1, word: "them"
+            if of_word is not "of" or not them_word:
+                finish with none
+            set e_2 to run end_of with at: at of next of count + 1
+            finish with run builtin_call with name: "bytes at address", word: at, from: start, to: e_2, arguments: [value of address_2, value of count], after: { at: at of next of count + 2, errors: errors of next of count }
+        finish with run builtin_call with name: words of kind_2 + " at address", word: at, from: start, to: { line: end_line of value of address_2, col: end_col of value of address_2 }, arguments: [value of address_2], after: next of address_2
 
 # `read text of file p` and `read bytes of file p` (spec/system.md §8.2),
 # at `at of after`: the built-in named by the words, on the path, a value
@@ -3140,6 +3544,10 @@ flow action_value cur as cursor and after as spot, gives value_read:
         set e_3 to run end_of with at: at of next of stream_2 - 1
         finish with run builtin_call with name: w, word: at, from: start, to: e_3, arguments: [value of stream_2], after: next of stream_2
     otherwise:
+        if w is "copy":
+            set file_word_9 to run word_is with at: at + 1, word: "file"
+            if not file_word_9:
+                finish with run copy_bytes_value
         # `<verb> file|folder p`, `delete all of folder p`, and `move` and
         # `copy` with `to` and a second path.
         set what to run text_at with at: at + 1
@@ -3194,6 +3602,36 @@ flow action_value cur as cursor and after as spot, gives value_read:
                 set s_2 to { at: at of s_2 + 2, errors: errors of s_2 }
         set e_4 to run end_of with at: at of s_2 - 1
         finish with run builtin_call with name: name, word: at, from: start, to: e_4, arguments: arguments, after: s_2
+
+# `copy n bytes from address a to address b` (spec/system.md §14.3), at
+# `at of after`: the call of `copy bytes from address to address` on `n`,
+# `a` and `b`, values at the level of `+`. Not ok, and nothing said, when
+# the words do not follow.
+flow copy_bytes_value cur as cursor and after as spot, gives value_read:
+    set at to at of after
+    set none to run value_failed with after: after
+    set n to run additive with after: { at: at + 1, errors: errors of after }, whole: "", in_list: no, fields: no
+    if not ok of n:
+        finish with none
+    set s to at of next of n
+    set bytes_word to run word_is with at: s, word: "bytes"
+    set from_word to run peek with at: s + 1
+    set address_word to run word_is with at: s + 2, word: "address"
+    if not bytes_word or from_word is not "from" or not address_word:
+        finish with none
+    set source to run additive with after: { at: s + 3, errors: errors of next of n }, whole: "", in_list: no, fields: yes
+    if not ok of source:
+        finish with source
+    set s_2 to at of next of source
+    set to_word to run peek with at: s_2
+    set address_word_2 to run word_is with at: s_2 + 1, word: "address"
+    if to_word is not "to" or not address_word_2:
+        finish with none
+    set target to run additive with after: { at: s_2 + 2, errors: errors of next of source }, whole: "", in_list: no, fields: yes
+    if not ok of target:
+        finish with target
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "copy bytes from address to address", word: at, from: start, to: { line: end_line of value of target, col: end_col of value of target }, arguments: [value of n, value of source, value of target], after: next of target
 
 # `hold lock on file p:` and its block (spec/system.md §8.4), with `, if
 # free` before the `:`, read as an `if` whose condition is the call of

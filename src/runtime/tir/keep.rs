@@ -1529,6 +1529,7 @@ pub(crate) fn kfn_code(f: KFn) -> (u8, u32) {
         KFn::System(k) => (52, k),
         KFn::OrStop => (53, 0),
         KFn::SetItem => (54, 0),
+        KFn::Raw(k) => (55, k),
     }
 }
 
@@ -1599,6 +1600,10 @@ pub(crate) fn kfn_of(k: u8, n: u32) -> Option<KFn> {
         }
         53 => KFn::OrStop,
         54 => KFn::SetItem,
+        55 => {
+            crate::runtime::raw::Raw::of_code(n)?;
+            KFn::Raw(n)
+        }
         _ => return None,
     })
 }

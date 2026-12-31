@@ -110,6 +110,12 @@ tests/fixtures/errors/unknown_type.prom	a437df95e4d64e7cc63ed99e2964d45f
 tests/fixtures/errors/unreachable.prom	e62dbc75a61016e8a6d2c1a52154f80e
 tests/fixtures/errors/unreached_copies.prom	08209c40b1c77354371c6228a9ebeb8f
 tests/fixtures/errors/unreached_lines.prom	0744bda2d6671372493222258c5cdcf9
+tests/fixtures/errors/unsafe_c_types/main.prom	d813b113ca1cd872d1f942016a7fbeed
+tests/fixtures/errors/unsafe_machine_outside/kernel.prom	b1a590e3f9652e77525d5a909df626f2
+tests/fixtures/errors/unsafe_machine_outside/main.prom	3e4fb591bcdcd73a34131f8eb0d298f6
+tests/fixtures/errors/unsafe_outside_block/main.prom	4951859847a0bd0b0eebbd6eb63ca5c3
+tests/fixtures/errors/unsafe_runtime_only/main.prom	12c89e03baf0463269fb3458408689c0
+tests/fixtures/errors/unsafe_unlisted/main.prom	9f53b9b7a95f6d4e91bc05de20b4fea6
 tests/fixtures/errors/update_needs_parentheses.prom	f5495d0adfd3ce399387aa131d48eae6
 tests/fixtures/errors/use_missing.prom	5fa9675d6e5d3a321920c4e8deefe4c6
 tests/fixtures/errors/use_twice/main.prom	6eadc188c98128ca50ea1e5ada804a52
@@ -163,21 +169,24 @@ tests/fixtures/offline/taken.prom	e023d5efe96f9a708fd6ade57d892043
 tests/fixtures/offline/tasks/main.prom	da0e71fc3eb23e9a23910a40d34998e4
 tests/fixtures/offline/triage.prom	50e06ac4057af08559d7faaf3dfc14cf
 tests/fixtures/offline/turns.prom	c8cc849f3d1a0df914b488b4594edd31
+tests/fixtures/offline/unsafe/kernel.prom	24a139754831b02cab21ebeb2448e99d
+tests/fixtures/offline/unsafe/main.prom	f5172bfcf694dcf89e32130b51675cfc
 tests/fixtures/offline/values.prom	3acdba478d66f435dff14f6361a4a313
 tests/fixtures/typed/lowering.prom	e1b9b59a426bde69ea7b0ec5a4fe4eb2
 tests/fixtures/typed/own.prom	819972eb64539ed72bc1ccb93bb9876f
 tests/fixtures/typed/tir.prom	8c38af487ccd599fc31cdc51deee76da
-selfhost/calls.prom	bb7ecc5a1403f0707db63186b26f0240
-selfhost/checker.prom	ed570350789e08a1afad6514cdfb4480
+selfhost/calls.prom	22f4bd7c0f6e10bc624a26cc88b25513
+selfhost/checker.prom	1ad0e616626abb28fece736f8bd83a51
 selfhost/dump.prom	a784f113ee5f9ac8575930aae120904d
 selfhost/estimate.prom	3cfe316768f69f2c9699e10a8676a901
 selfhost/fmt.prom	205c56f57925d846191ec5dc7590992d
+selfhost/kernel.prom	2ae5b140600b069fc296785fbdc726c8
 selfhost/lexer.prom	a0ad62c627a7cbb55525400cd20fe17c
-selfhost/lower.prom	0305bc88b204eda2f6e11abcc5de5928
+selfhost/lower.prom	29b1a9292887bc4c6e52ba3b8e7231dd
 selfhost/lsp.prom	fb581ad894a948d9c7652b0cfe1b1a3f
 selfhost/offline.prom	8ae27341303f204a765baca4cfc53211
 selfhost/output.prom	f3267e4a7451eb5dae38c733ce8e7eeb
-selfhost/parser.prom	3108a93b74ca7db8816d001c1f815211
+selfhost/parser.prom	9dc4dc6f83aefea90ce961a7387cd486
 selfhost/places.prom	ed8beb16da932ae8e7ff87fadff433a8
 selfhost/samples/layout.prom	5eed57f35fa80ec8a5f3044363c3510c
 selfhost/samples/names.prom	c91799f8feb077b1e2058158c9996ef7
@@ -186,9 +195,9 @@ selfhost/samples/prompts.prom	63afb6bd18a9d86b0f756b5357c17360
 selfhost/samples/symbols.prom	c91799f8feb077b1e2058158c9996ef7
 selfhost/samples/texts.prom	c91799f8feb077b1e2058158c9996ef7
 selfhost/serve.prom	404c724593bba0ff5616da1204dee590
-selfhost/statements.prom	55674c85a7284faf10ea975d82b18254
+selfhost/statements.prom	589f5ed954c68b4d161d9bdb2a2f0757
 selfhost/store.prom	a22f567672d706e449396c57e2acc52d
-selfhost/values.prom	c6ad1acd8bd158d179c3110556c82c16
+selfhost/values.prom	d233350371f06233119c23c21ab4ef92
 record blocks, nested, at the end of a file with no final newline	bb4f235af1e5e06c7f3cea1973a0305e
 add blocks with and without a type	1e80add534f7c13b610ff3784f161413
 tests with blocks	ee3399af77b9adec58a240b37c6bf5f0

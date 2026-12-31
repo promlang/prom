@@ -148,6 +148,112 @@ impl<'p> Runtime<'p, '_> {
         Ok(())
     }
 
+    /// Raw memory and calls to C (spec/system.md §14), each by its
+    /// function of `runtime::raw`, on the integers (addresses) and values
+    /// of the registers.
+    pub(super) fn t_raw_kernel(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        code: u32,
+        dst: Reg,
+        a: &[Reg],
+    ) -> Result<(), Halt> {
+        use crate::runtime::raw::{self, Raw};
+        let l = &prog.layouts;
+        let out = fl.at(fr, dst);
+        let fail = |e: String| Err(Halt::Error(e));
+        let set_number = |x: f64| {
+            // SAFETY: a number register.
+            unsafe {
+                *out = crate::typed::layout::NUMBER_FRACTION;
+                (out.add(8) as *mut f64).write(x);
+            }
+        };
+        let op = Raw::of_code(code).expect("an operation the TIR names");
+        // SAFETY (all below): raw memory, as the program says (spec/system.md
+        // §14.5); the TIR is verified, so each register is of the type
+        // `kernel_result` takes.
+        unsafe {
+            match op {
+                Raw::Load(k) => match raw::load(k, fl.int(fr, a[0])) {
+                    Ok(Value::Int(n)) => fl.set_int(fr, dst, n),
+                    Ok(Value::Num(x)) => set_number(x),
+                    Ok(other) => unreachable!("a number: {other:?}"),
+                    Err(e) => return fail(e),
+                },
+                Raw::Store(k) => {
+                    let n = match k.float {
+                        true => fl.number_value(fr, a[1]),
+                        false => Value::Int(fl.int(fr, a[1])),
+                    };
+                    match raw::encode(k, &n) {
+                        Ok(bytes) => raw::store(k, fl.int(fr, a[0]), &bytes),
+                        Err(e) => return fail(e),
+                    }
+                }
+                Raw::AtomicAdd(k) | Raw::AtomicSwap(k) => {
+                    match raw::atomic(op, k, fl.int(fr, a[1]), fl.int(fr, a[0]), 0) {
+                        Ok(n) => fl.set_int(fr, dst, n),
+                        Err(e) => return fail(e),
+                    }
+                }
+                Raw::AtomicExchange(k) => {
+                    let (at, x, y) = (fl.int(fr, a[0]), fl.int(fr, a[1]), fl.int(fr, a[2]));
+                    match raw::atomic(op, k, at, x, y) {
+                        Ok(n) => fl.set_bool(fr, dst, n == 1),
+                        Err(e) => return fail(e),
+                    }
+                }
+                Raw::Fence => raw::fence(),
+                Raw::Allocate => match raw::allocate(fl.int(fr, a[0]), fl.int(fr, a[1])) {
+                    Ok(n) => fl.set_int(fr, dst, n),
+                    Err(e) => return fail(e),
+                },
+                Raw::Free => raw::free(fl.int(fr, a[0])),
+                Raw::Copy => {
+                    let (n, x, y) = (fl.int(fr, a[0]), fl.int(fr, a[1]), fl.int(fr, a[2]));
+                    if let Err(e) = raw::copy(n, x, y) {
+                        return fail(e);
+                    }
+                }
+                Raw::AddressOf => {
+                    let at = match l.get(fl.ty(a[0])).kind {
+                        Kind::Text => fl.text(fr, a[0]).as_str().as_ptr(),
+                        _ => fl.bytes(fr, a[0]).as_slice().as_ptr(),
+                    };
+                    fl.set_int(fr, dst, at as usize as i64);
+                }
+                Raw::BytesAt => match raw::bytes_at(fl.int(fr, a[0]), fl.int(fr, a[1])) {
+                    Ok(b) => std::ptr::write(out as *mut crate::value::Bytes, b),
+                    Err(e) => return fail(e),
+                },
+                Raw::Keep => {}
+                Raw::RecordLoad(_) | Raw::RecordStore | Raw::Foreign(_) => {
+                    let args: Vec<Value> = a
+                        .iter()
+                        .map(|r| l.to_dyn_in(fl.ty(*r), fl.at(fr, *r), Some(&mut self.tvm.cx)))
+                        .collect();
+                    let v = match op {
+                        Raw::RecordLoad(_) => raw::dyn_record(false, &args),
+                        Raw::RecordStore => raw::dyn_record(true, &args),
+                        _ => match raw::Signature::read(fl.text(fr, a[0]).as_str()) {
+                            Some(sig) => raw::call_foreign(&sig, &args[1..]),
+                            None => Err("a foreign flow without its signature".into()),
+                        },
+                    };
+                    match v {
+                        Ok(Value::Missing) => {}
+                        Ok(v) => self.t_adopt_made(prog, fl, fr, dst, &v)?,
+                        Err(e) => return fail(e),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `dst = f(lists[args])`: the values are lent; what it gives is new.
     #[inline]
     pub(super) fn t_kernel(
@@ -195,6 +301,7 @@ impl<'p> Runtime<'p, '_> {
                 | KFn::IntBytes(_)
                 | KFn::Byte
                 | KFn::SetIntAt(_) => return self.t_bytes_kernel(prog, fl, fr, f, dst, a),
+                KFn::Raw(code) => return self.t_raw_kernel(prog, fl, fr, code, dst, a),
                 KFn::Concat => {
                     let mut t = fl.text(fr, a[0]).clone();
                     t.push_str(fl.text(fr, a[1]).as_str());

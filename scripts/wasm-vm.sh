@@ -40,9 +40,10 @@ while IFS= read -r f; do
     # A project granted a folder to write tests files, folders and locks,
     # one granted environment variables tests them and the standard
     # streams, one granted programs to run runs them, and one granted tasks
-    # runs tasks, which the playground does not have (spec/system.md
-    # §16.3): the checker refuses it there (E0421), and only there.
-    if grep -qs '^\(write\|environment\|run\|tasks\) *=' "$(dirname "$f")/prom.toml"; then continue; fi
+    # runs tasks, and one with unsafe modules uses raw memory, which the
+    # playground does not have (spec/system.md §16.3, §14): the checker
+    # refuses it there (E0421), and only there.
+    if grep -qs '^\(write\|environment\|run\|tasks\|unsafe\) *=' "$(dirname "$f")/prom.toml"; then continue; fi
     if grep -q '^test ' "$f"; then tested+=("$f"); fi
 done < <(git ls-files '*.prom' | grep -v '^editors/' | sort)
 runs=()

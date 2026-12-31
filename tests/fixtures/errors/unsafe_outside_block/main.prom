@@ -1,0 +1,14 @@
+# expect: E0431
+# Inside a listed module, raw operations and the runs of foreign flows are
+# written in an `unsafe:` block (spec/system.md §14.2).
+foreign flow c_getpid, gives signed 32 bit, named "getpid"
+
+flow pid, gives integer:
+    finish with run c_getpid
+
+flow first_byte t as text, gives integer:
+    finish with unsigned 8 bit at address address of t
+
+flow scratch:
+    set a to allocate 16 bytes aligned to 8
+    free a

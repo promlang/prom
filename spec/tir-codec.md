@@ -418,7 +418,9 @@ codes, 33 position, 34 unsigned text, 35 hex; on bytes (typed.md §6.77):
 45 ends with, 46 contains, 47 position, 48 an integer at (kind n), 49 an
 integer as bytes (kind n), 50 add a byte, 51 set an integer at (kind n);
 outside the program (typed.md §6.81): 52 an operation of the system (n
-below), 53 `or stop`; 54 set an item of a list (typed.md §6.85).
+below), 53 `or stop`; 54 set an item of a list (typed.md §6.85); 55 an
+operation of raw memory or a call to C (n below; spec/system.md §14,
+typed.md §6.95).
 The same numbers name the kernel functions to the machine code
 (`keep::kfn_code`).
 
@@ -526,6 +528,39 @@ with ...` is a built-in on `dyn` values (`dynop` 10), named `start run`
 (the flow, as an integer: its module × 2³² + its declaration, then the
 values of its inputs) or `start run in` (the same after the tasks of the
 flow that starts it, for a task on a line of its own).
+
+An operation of raw memory (`runtime::raw::Raw::code`) is n = the
+operation + 256 × m, m a kind of fixed width as above (never with its
+order written, never a float for 3 to 5), a type, or 0 where none is
+said:
+
+| Operation | Written | Takes | m |
+|---|---|---|---|
+| 1 | `<kind> at address a` | a | the kind |
+| 2 | `set <kind> at address a to v` | a, v | the kind |
+| 3 | `atomically add n to <kind> at address a` | n, a | the kind |
+| 4 | `atomically swap n into <kind> at address a` | n, a | the kind |
+| 5 | `atomically exchange <kind> at address a from x to y` | a, x, y | the kind |
+| 6 | `fence` | | |
+| 7 | `allocate n bytes aligned to a` | n, a | |
+| 8 | `free a` | a | |
+| 9 | `copy n bytes from address a to address b` | n, a, b | |
+| 10 | `address of v` | v (text or bytes) | |
+| 11 | `bytes at address a, n of them` | a, n | |
+| 12 | the end of an `unsafe:` block | the variables whose address it took | |
+| 13 | `<record> at address a` | a, the layout | the record type |
+| 14 | `set <record> at address a to r` | a, r, the layout | |
+| 15 | the run of a `foreign` flow | the signature, its inputs | 0 nothing, 1 an integer, 2 a number |
+
+`address` is the kind of a signed 64-bit integer. A layout is a text: each
+field's name, kind and offset, separated by `\u{1}`, the fields by
+`\u{2}`, then `\u{3}` and the size. A signature is a text: the C
+function's name, its library (empty for the C library), the kinds of its
+inputs (separated by `\u{2}`) and the kind it gives (empty for nothing),
+separated by `\u{1}`. A flow run with every value `dyn` runs each by the
+name the parser gives it (`dynop` 10, spec/ast.md): `address of`, `keep
+alive` (12), `foreign` (15), and the record operations as `<record> at
+address` and `set <record> at address`.
 
 `dynop` (an operation on `dyn` values): `u8` op, then for ops 4 and 6 a
 `binop` (`u8`: 0 or, 1 and, 2 `=`, 3 `≠`, 4 `<`, 5 `≤`, 6 `>`, 7 `≥`, 8 `+`,

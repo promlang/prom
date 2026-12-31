@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_machine_outside"
+
+[permissions]
+unsafe = ["/kernel"]

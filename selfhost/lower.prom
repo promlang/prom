@@ -2812,6 +2812,7 @@ lo has:
     loop_regs: list of integer
     known: list of integer     "pairs: a register holding a choice with fields, and the option known where the code runs"
     locks: list of integer     "the paths of the `hold lock` blocks around, innermost last"
+    addressed: list of integer "the variables whose address the `unsafe:` blocks around took, held to the end of the block"
     records: list of record_made
     togethers: list of list of integer  "for each `together`, a register and a block for each branch"
     asks: list of ask_made
@@ -3500,6 +3501,8 @@ flow l_stmt l as lo and cx as lcx and s as statements.statement, gives lo:
     when s is expression:
         set now to now with xi: item (v * 3 + 2) of vi of fl of cx
         set ev to value of s
+        if run is_exported with e: ev:
+            finish with now
         set started to run is_start_run with e: ev
         if group of now is not -1 and started:
             when ev is call:
@@ -3766,6 +3769,9 @@ flow l_if l as lo and cx as lcx and s as statements.statement, gives lo:
         set lock to run lock_of with e: condition of s
         if lock is not 0 and else_body of s is missing:
             finish with run hold_lock with l: now, cx: cx, cond: condition of s, at: cv, code: lock, body: body of s
+        set unsafe to run is_unsafe with e: condition of s
+        if else_body of s is missing and unsafe:
+            finish with run unsafe_block with l: now, cx: cx, body: body of s
         set now to run new_block with l: now
         set t to r of now
         set now to run new_block with l: now
@@ -3831,6 +3837,70 @@ flow hold_lock l as lo and cx as lcx and cond as values.expr and at as integer a
         finish with run place with l: now, b: e
     otherwise:
         finish with l
+
+# Whether `e` is the call `unsafe` an `unsafe:` block is read as (spec/
+# ast.md).
+flow is_unsafe e as values.expr, gives yes/no:
+    when e is call:
+        if count of arguments of e is not 0:
+            finish with no
+        set f to function of e
+        when f is name:
+            finish with name of f is "unsafe"
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# Whether `e` is the call `exported as` an exported flow starts with
+# (spec/ast.md): nothing to run.
+flow is_exported e as values.expr, gives yes/no:
+    when e is call:
+        set f to function of e
+        when f is name:
+            finish with name of f is "exported as"
+        otherwise:
+            finish with no
+    otherwise:
+        finish with no
+
+# `unsafe:` and its block (spec/system.md §14.2): the
+# block runs, and the variables whose address it took are held to its end
+# (`Raw::Keep`, 12).
+flow unsafe_block l as lo and cx as lcx and body as list of statements.statement, gives lo:
+    set mark to count of addressed of l
+    set now to run l_block with l: l, cx: cx, body: body
+    set all to addressed of now
+    set kept to an empty list
+    set before to an empty list
+    set i to 0
+    for each a in all:
+        set i to i + 1
+        if i is more than mark:
+            add a to kept
+        else:
+            add a to before
+    set now to now with addressed: before
+    set done to run ended with l: now
+    if count of kept is 0 or done:
+        finish with now
+    finish with run kernel_or_dyn with l: now, cx: cx, fname: "keep alive", f: 55, arg: 12, regs: kept
+
+# `address of v` (spec/system.md §14.3), on a text or
+# bytes: where its bytes start (`Raw::AddressOf`, 10).
+flow address_of l as lo and cx as lcx and base as values.expr and at as integer, gives lo:
+    set now to run expr with l: l, cx: cx, e: base, at: at
+    set b to r of now
+    when base is name:
+        set v to run lookup with l: now, cx: cx, name: name of base
+        if v is not -1:
+            set kept to addressed of now
+            set now to now with addressed: an empty list
+            add v to kept
+            set now to now with addressed: kept
+    otherwise:
+        set b to b
+    finish with run kernel_or_dyn with l: now, cx: cx, fname: "address of", f: 55, arg: 10, regs: [b]
 
 # The locks of the `hold lock` blocks around let go, innermost first.
 flow let_locks_go l as lo and cx as lcx, gives lo:
@@ -4722,6 +4792,11 @@ flow expr_raw l as lo and cx as lcx and e as values.expr and at as integer, give
             set rr to run lookup with l: l, cx: cx, name: root otherwise ""
             if rr is -1:
                 finish with run not_a_value with l: l, cx: cx, e: e, at: at
+        if name of e is "address":
+            set bt to item ((at + 1) * 3 + 1) of vi of fl of cx
+            if bt is at least 0:
+                if kind of item (bt + 1) of types of st of cx is one of "text", "bytes":
+                    finish with run address_of with l: l, cx: cx, base: value of e, at: at + 1
         set now to run expr with l: l, cx: cx, e: value of e, at: at + 1
         finish with run field with l: now, cx: cx, b: r of now, name: name of e
     when e is index:
@@ -5585,6 +5660,8 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
         if tried:
             finish with run find_k with cx: cx, k: "outcome", inner: value
         finish with value
+    if f is 55:
+        finish with run raw_result with cx: cx, code: arg, args: args
     set bytes to run find_k with cx: cx, k: "bytes", inner: 0
     if bytes is -1:
         finish with -1
@@ -5649,6 +5726,85 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
             set fits to fits and (count of args is more than 2 and item (2 + 1) of args is int)
     if fits:
         finish with bytes
+    finish with -1
+
+# What raw operation `code` gives on values of types `args` (`KFn::Raw`
+# in `kernel_result`); -1 when it does not take them.
+flow raw_result cx as lcx and code as integer and args as list of integer, gives integer:
+    set op to code mod 256
+    set more to code div 256
+    set int to int of cx
+    set n to count of args
+    set ints to yes
+    for each a in args:
+        if a is not int:
+            set ints to no
+    set first_int to n is at least 1 and item 1 of args is int
+    if op is at least 1 and op is at most 5:
+        set fl to run int_kind_float with c: more
+        if fl is -1 or more is at least 128:
+            finish with -1
+        if op is at least 3 and fl is 1:
+            finish with -1
+        if op is 1 and n is 1 and ints:
+            if fl is 1:
+                finish with num of cx
+            finish with int
+        if op is 2 and n is 2 and first_int:
+            set held to int
+            if fl is 1:
+                set held to num of cx
+            if item 2 of args is held:
+                finish with nothing of cx
+            finish with -1
+        if (op is 3 or op is 4) and n is 2 and ints:
+            finish with int
+        if op is 5 and n is 3 and ints:
+            finish with bool of cx
+        finish with -1
+    if op is 13:
+        if more is at least count of types of st of cx:
+            finish with -1
+        if kind of item (more + 1) of types of st of cx is not "record":
+            finish with -1
+        if n is 2 and first_int and item 2 of args is text of cx:
+            finish with more
+        finish with -1
+    if op is 15:
+        if more is more than 2 or n is 0 or item 1 of args is not text of cx:
+            finish with -1
+        set i to 0
+        for each a in args:
+            set i to i + 1
+            if i is more than 1 and a is not int:
+                finish with -1
+        if more is 0:
+            finish with nothing of cx
+        if more is 1:
+            finish with int
+        finish with num of cx
+    if more is not 0:
+        finish with -1
+    if op is 6 and n is 0:
+        finish with nothing of cx
+    if op is 7 and n is 2 and ints:
+        finish with int
+    if op is 8 and n is 1 and ints:
+        finish with nothing of cx
+    if op is 9 and n is 3 and ints:
+        finish with nothing of cx
+    if op is 10 and n is 1:
+        set bytes to run find_k with cx: cx, k: "bytes", inner: 0
+        if item 1 of args is text of cx or (bytes is not -1 and item 1 of args is bytes):
+            finish with int
+        finish with -1
+    if op is 11 and n is 2 and ints:
+        finish with run find_k with cx: cx, k: "bytes", inner: 0
+    if op is 12:
+        finish with nothing of cx
+    if op is 14 and n is 3 and first_int and item 3 of args is text of cx:
+        if kind of item (item 2 of args + 1) of types of st of cx is "record":
+            finish with nothing of cx
     finish with -1
 
 # Kernel function `f` (with `arg`) on `regs` when it takes their types,
@@ -5739,6 +5895,9 @@ flow call l as lo and cx as lcx and e as values.expr and at as integer, gives lo
         set byt to run bytes_call with l: l, cx: cx, fname: fname, args: args, first: a0
         if byt is not missing:
             finish with byt otherwise l
+        set raw to run raw_call with l: l, cx: cx, fname: fname, args: args, at: at, first: a0
+        if raw is not missing:
+            finish with raw otherwise l
         set a1 to a0
         if n is at least 1:
             set a1 to item (a0 * 3 + 2) of vi of fl of cx
@@ -5976,6 +6135,208 @@ flow system_call l as lo and cx as lcx and fname as text and args as list of val
 
 # A value written as a fixed-width integer of kind `k`: a number for a
 # float (an integer made one), an integer otherwise.
+# The number of the kind a machine type names (`raw::raw_kind`): `address`
+# a signed 64-bit integer, no order written; -1 for none.
+flow raw_kind_of words as text, gives integer:
+    if words is "address":
+        finish with run int_kind_of with words: "signed 64 bit"
+    set k to run int_kind_of with words: words
+    if k is at least 128:
+        finish with -1
+    finish with k
+
+# The words of kind `k` (`IntKind::words`), a machine type's.
+flow raw_kind_words words as text, gives text:
+    if words is "address":
+        finish with "signed 64 bit"
+    finish with words
+
+# The layout of a memory record (`raw::Layout`), as the TIR keeps it, a
+# text: each field's name, kind and offset, as C lays out a struct; ""
+# when a field is not of a machine type.
+flow memory_layout fields as list of checker.field_decl, gives text:
+    set at to 0
+    set widest to 1
+    set parts to an empty list
+    for each f in fields:
+        set t to type of f
+        set words to ""
+        when t is named_type:
+            set words to name of t
+        otherwise:
+            finish with ""
+        set k to run raw_kind_of with words: words
+        if k is -1:
+            finish with ""
+        set w to k bit and 15
+        set at to (at + w - 1) div w * w
+        set kw to run raw_kind_words with words: words
+        add name of f + "\u{1}" + kw + "\u{1}" + (at as text) to parts
+        set at to at + w
+        if w is more than widest:
+            set widest to w
+    set size to (at + widest - 1) div widest * widest
+    finish with (parts joined with "\u{2}") + "\u{3}" + (size as text)
+
+# The layout of memory record type `t`; "" for another type.
+flow memory_layout_of cx as lcx and t as integer, gives text:
+    if t is less than 0:
+        finish with ""
+    set ty to item (t + 1) of types of st of cx
+    if kind of ty is not "record":
+        finish with ""
+    set decl to item (decl of ty + 1) of declarations of item (module of ty + 1) of modules of st of cx
+    when decl is record_type:
+        finish with run memory_layout with fields: fields of decl
+    otherwise:
+        finish with ""
+
+# The size of the memory record of this module named `name`; 0 for none.
+flow memory_size_named cx as lcx and name as text, gives integer:
+    for each decl in declarations of item (m of cx + 1) of modules of st of cx:
+        when decl is record_type:
+            if name of decl is name:
+                set layout to run memory_layout with fields: fields of decl
+                if layout is "":
+                    finish with 0
+                set parts to layout split by "\u{3}"
+                finish with last of parts as integer otherwise 0
+        otherwise:
+            set skipped to yes
+    finish with 0
+
+# Raw memory and calls to C (spec/system.md §14): each
+# operation one `KFn::Raw` (55) on its values, its number the operation
+# (`Raw::code`) and its kind; the size of a memory record, a constant;
+# missing for any other name.
+flow raw_call l as lo and cx as lcx and fname as text and args as list of values.expr and at as integer and first as integer, gives lo, optional:
+    set n to count of args
+    if fname starts with "memory size of ":
+        set size to run memory_size_named with cx: cx, name: characters 16 to (length of fname) of fname
+        finish with run konst with l: l, ty: int of cx, kind: 0, n: size, s: ""
+    set op to 0
+    set more to 0
+    set takes to n
+    if fname is "fence":
+        set op to 6
+        set takes to 0
+    else if fname is "allocate bytes aligned to":
+        set op to 7
+        set takes to 2
+    else if fname is "free":
+        set op to 8
+        set takes to 1
+    else if fname is "copy bytes from address to address":
+        set op to 9
+        set takes to 3
+    else if fname is "bytes at address":
+        set op to 11
+        set takes to 2
+    else if fname is "keep alive":
+        set op to 12
+    else if fname is "foreign":
+        set op to 15
+    else if fname ends with " at address":
+        set w to characters 1 to (length of fname - 11) of fname
+        set atomic to 0
+        if w starts with "atomically add to ":
+            set atomic to 3
+            set w to characters 19 to (length of w) of w
+        else if w starts with "atomically swap into ":
+            set atomic to 4
+            set w to characters 22 to (length of w) of w
+        else if w starts with "atomically exchange ":
+            set atomic to 5
+            set w to characters 21 to (length of w) of w
+        set setting to atomic is 0 and w starts with "set "
+        if setting:
+            set w to characters 5 to (length of w) of w
+        set k to run raw_kind_of with words: w
+        if atomic is not 0 and k is not -1 and (k bit and 32) is not 0:
+            set k to -1
+        if k is not -1:
+            set more to k
+            if atomic is not 0:
+                set op to atomic
+                set takes to 2
+                if atomic is 5:
+                    set takes to 3
+            else if setting:
+                set op to 2
+                set takes to 2
+            else:
+                set op to 1
+                set takes to 1
+        else if atomic is not 0:
+            finish with missing
+        else if setting and n is 2:
+            set op to 14
+        else if not setting and n is 1:
+            set op to 13
+        else:
+            finish with missing
+    else:
+        finish with missing
+    if takes is not n:
+        finish with missing
+    set now to run text_id with l: l, s: fname
+    set what to r of now
+    set regs to an empty list
+    set v to first
+    if op is 15:
+        if n is 0:
+            finish with missing
+        set sig to item 1 of args
+        set gives to 1
+        when sig is "text":
+            set parts to value of sig split by "\u{1}"
+            set g to item (count of parts) of parts
+            if g is "":
+                set gives to 0
+            else if g starts with "float":
+                set gives to 2
+        otherwise:
+            finish with missing
+        set more to gives
+        for each a in args:
+            set now to run expr with l: now, cx: cx, e: a, at: v
+            set ra to r of now
+            if count of regs is not 0:
+                set now to run need_int with l: now, cx: cx, r: ra, what: what
+                set ra to r of now
+            add ra to regs
+            set v to item (v * 3 + 2) of vi of fl of cx
+    else if op is 2:
+        set now to run expr with l: now, cx: cx, e: item 1 of args, at: v
+        set now to run need_int with l: now, cx: cx, r: r of now, what: what
+        add r of now to regs
+        set v to item (v * 3 + 2) of vi of fl of cx
+        set now to run fixed_width_value with l: now, cx: cx, k: more, e: item 2 of args, at: v
+        add r of now to regs
+    else if op is 13 or op is 14:
+        set t to item (at * 3 + 1) of vi of fl of cx
+        if op is 14:
+            set t to item (item (v * 3 + 2) of vi of fl of cx * 3 + 1) of vi of fl of cx
+        set layout to run memory_layout_of with cx: cx, t: t
+        if op is 13 and layout is not "":
+            set more to t
+        set now to run expr with l: now, cx: cx, e: item 1 of args, at: v
+        set now to run need_int with l: now, cx: cx, r: r of now, what: what
+        add r of now to regs
+        if n is 2:
+            set v to item (v * 3 + 2) of vi of fl of cx
+            set now to run expr with l: now, cx: cx, e: item 2 of args, at: v
+            add r of now to regs
+        set now to run konst with l: now, ty: text of cx, kind: 3, n: 0, s: layout
+        add r of now to regs
+    else:
+        for each a in args:
+            set now to run expr with l: now, cx: cx, e: a, at: v
+            set now to run need_int with l: now, cx: cx, r: r of now, what: what
+            add r of now to regs
+            set v to item (v * 3 + 2) of vi of fl of cx
+    finish with run kernel_or_dyn with l: now, cx: cx, fname: fname, f: 55, arg: op + more * 256, regs: regs
+
 flow fixed_width_value l as lo and cx as lcx and k as integer and e as values.expr and at as integer, gives lo:
     set now to run expr with l: l, cx: cx, e: e, at: at
     set r to r of now
@@ -8124,6 +8485,7 @@ flow lower_flow st as state and kept as list of kept_flow and at_flow as table o
             loop_regs: an empty list
             known: an empty list
             locks: an empty list
+            addressed: an empty list
             records: an empty list
             togethers: an empty list
             asks: an empty list

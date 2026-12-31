@@ -1538,6 +1538,55 @@ flow answer conn as stream:
   check` shows `uses the network` after `system`. The playground has no
   network (E0421).
 
+### 5.23. `unsafe`: raw memory and calls to C (advanced)
+
+The runtime of prom is written in prom too, and it needs what no other
+program does: memory by address, and the functions of C (spec/system.md
+§14). A project may hold such code only in the modules its `prom.toml`
+lists under `[permissions] unsafe`, and only inside an `unsafe:` block;
+the flows of such a module offer it to the others with ordinary types.
+
+```prom
+# kernel.prom, listed: `unsafe = ["/kernel"]`
+foreign flow c_strlen s as address, gives unsigned 64 bit, named "strlen"
+
+flow length_in_c t as text, gives integer:
+    set n to 0
+    unsafe:
+        set z to (t as bytes) + ([0] as bytes)
+        set n to run c_strlen with s: address of z
+    finish with n
+
+flow sum_of_bytes b as bytes, gives integer:
+    set total to 0
+    unsafe:
+        set at to address of b
+        for each i from 0 to count of b - 1:
+            set total to total + unsigned 8 bit at address at + i
+    finish with total
+```
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `signed 8 bit` ... `signed 64 bit`, `unsigned 8 bit` ... `unsigned 64 bit`, `float 32 bit`, `float 64 bit`, `address` | | machine types: held as `integer` (`number` for a float), stored or passed to C at their width |
+| `head has, in memory:` | | a memory record: its fields machine types, laid out as C lays out a struct |
+| `allocate n bytes aligned to a`, `free a` | address | memory, zeroed, given back with `free` |
+| `<kind> at address a`, `set <kind> at address a to n` | | a value read or stored at an address; a record too (`head at address a`) |
+| `copy n bytes from address a to address b`, `bytes at address a, n of them` | | bytes moved, or copied into a new `bytes` |
+| `address of v` | address | where the bytes of a text or bytes start; `v` is kept until the block ends |
+| `atomically add n to <kind> at address a`, `atomically swap n into ...`, `atomically exchange ... from x to y`, `fence` | | atomics, for memory several threads share |
+| `memory size of head` | integer | the size of a memory record in bytes |
+| `foreign flow f ..., named "c_name"` (`, from "library"`) | | a C function, run with `run` |
+| `flow f ..., exported as "name":` | | a flow C calls by name, with machine types only |
+
+- Nothing checks the memory these read and write: their author answers
+  for it, as in Rust. What prom checks of any value it still checks: a
+  value that does not fit the kind it is stored as fails, as with `bytes`.
+- Raw memory outside an `unsafe:` block is E0431; `unsafe:`, `foreign`
+  and `exported` outside the listed modules are E0430; machine types
+  there are E0432; an unsafe module has no `ask` and no `pretend` (E0433).
+  The playground refuses all of it (E0421).
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.

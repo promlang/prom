@@ -1,0 +1,398 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 23,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 16,
+      "name": "pair",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 24,
+          "name": "left",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 11,
+            "end_line": 6,
+            "end_col": 24,
+            "name": "signed 32 bit"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 16,
+          "name": "right",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 12,
+            "end_line": 7,
+            "end_col": 16,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 9,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 15,
+      "name": "plain",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 15,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 10,
+            "col": 8,
+            "end_line": 10,
+            "end_col": 15,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 12,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 68,
+      "name": "c_puts",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 12,
+          "col": 21,
+          "end_line": 12,
+          "end_col": 33,
+          "name": "line",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 29,
+            "end_line": 12,
+            "end_col": 33,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 12,
+        "col": 41,
+        "end_line": 12,
+        "end_col": 54,
+        "name": "signed 32 bit"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 12,
+          "col": 56,
+          "end_line": 12,
+          "end_col": 68,
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 56,
+            "end_line": 12,
+            "end_col": 68,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 56,
+              "end_line": 12,
+              "end_col": 61,
+              "name": "foreign"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 12,
+                "col": 62,
+                "end_line": 12,
+                "end_col": 68,
+                "value": "puts\u0001\u0001text\u0001signed 32 bit"
+              },
+              {
+                "kind": "name",
+                "line": 12,
+                "col": 62,
+                "end_line": 12,
+                "end_col": 68,
+                "name": "line"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 14,
+      "col": 1,
+      "end_line": 15,
+      "end_col": 18,
+      "name": "k_two",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 14,
+          "col": 12,
+          "end_line": 14,
+          "end_col": 24,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 14,
+            "col": 17,
+            "end_line": 14,
+            "end_col": 24,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 14,
+        "col": 32,
+        "end_line": 14,
+        "end_col": 45,
+        "name": "signed 64 bit"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "expression",
+          "line": 14,
+          "col": 47,
+          "end_line": 14,
+          "end_col": 66,
+          "value": {
+            "kind": "call",
+            "line": 14,
+            "col": 47,
+            "end_line": 14,
+            "end_col": 66,
+            "function": {
+              "kind": "name",
+              "line": 14,
+              "col": 47,
+              "end_line": 14,
+              "end_col": 55,
+              "name": "exported as"
+            },
+            "arguments": [
+              {
+                "kind": "text",
+                "line": 14,
+                "col": 59,
+                "end_line": 14,
+                "end_col": 66,
+                "value": "k_two"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 15,
+            "col": 17,
+            "end_line": 15,
+            "end_col": 18,
+            "name": "n"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 17,
+      "col": 1,
+      "end_line": 22,
+      "end_col": 18,
+      "name": "read_plain",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 17,
+          "col": 17,
+          "end_line": 17,
+          "end_col": 30,
+          "name": "at",
+          "type": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 23,
+            "end_line": 17,
+            "end_col": 30,
+            "name": "address"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 17,
+        "col": 38,
+        "end_line": 17,
+        "end_col": 45,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 15,
+          "name": "n",
+          "value": {
+            "kind": "integer",
+            "line": 18,
+            "col": 14,
+            "end_line": 18,
+            "end_col": 15,
+            "value": 0
+          }
+        },
+        {
+          "kind": "if",
+          "line": 19,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 24,
+          "condition": {
+            "kind": "call",
+            "line": 19,
+            "col": 5,
+            "end_line": 19,
+            "end_col": 11,
+            "function": {
+              "kind": "name",
+              "line": 19,
+              "col": 5,
+              "end_line": 19,
+              "end_col": 11,
+              "name": "unsafe"
+            },
+            "arguments": []
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 20,
+              "col": 9,
+              "end_line": 20,
+              "end_col": 37,
+              "name": "p",
+              "value": {
+                "kind": "call",
+                "line": 20,
+                "col": 18,
+                "end_line": 20,
+                "end_col": 37,
+                "function": {
+                  "kind": "name",
+                  "line": 20,
+                  "col": 18,
+                  "end_line": 20,
+                  "end_col": 23,
+                  "name": "plain at address"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 20,
+                    "col": 35,
+                    "end_line": 20,
+                    "end_col": 37,
+                    "name": "at"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "set",
+              "line": 21,
+              "col": 9,
+              "end_line": 21,
+              "end_col": 24,
+              "name": "n",
+              "value": {
+                "kind": "field",
+                "line": 21,
+                "col": 18,
+                "end_line": 21,
+                "end_col": 24,
+                "value": {
+                  "kind": "name",
+                  "line": 21,
+                  "col": 23,
+                  "end_line": 21,
+                  "end_col": 24,
+                  "name": "p"
+                },
+                "name": "n"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 22,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 22,
+            "col": 17,
+            "end_line": 22,
+            "end_col": 18,
+            "name": "n"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1135,6 +1135,9 @@ pub(crate) struct Built {
     pub flows: (usize, usize),
     /// How many flows each part of it has ([`write`]).
     pub parts: Vec<usize>,
+    /// The exported flows compiled (spec/system.md §14.3): each one's
+    /// symbol and the offset of its code in the code.
+    pub exports: Vec<(String, u64)>,
 }
 
 /// Which flows of a project's program [`build`] links, and how.
@@ -1207,7 +1210,7 @@ pub(crate) fn build(
             )
             .and_then(|base| {
                 let speed = super::tnative::linked::isa_for(triple, features, "speed")?;
-                super::tnative::linked::compile(prog, &*base, &*speed, &sizes)
+                super::tnative::linked::compile(prog, &*base, &*speed, &sizes, &exported(p, prog))
             });
             match made {
                 Ok(n) => (Some(n), None),
@@ -1217,9 +1220,11 @@ pub(crate) fn build(
         #[cfg(not(prom_native))]
         Some(_) => (None, Some("no code generator in this build".to_string())),
     };
-    let (native, kernel) = match native {
-        Some((tables, code, align, kernel)) => (Some((tables, code, align)), kernel),
-        None => (None, vec![]),
+    let (native, kernel, exports) = match native {
+        Some((tables, code, align, kernel, exports)) => {
+            (Some((tables, code, align)), kernel, exports)
+        }
+        None => (None, vec![], vec![]),
     };
     // Packed when every flow has machine code (spec/typed.md §6.67): the
     // TIR is then needed only off the usual paths. The typed VM needs it
@@ -1232,6 +1237,49 @@ pub(crate) fn build(
         no_code,
         flows: (prog.flows.len(), whole.flows.len()),
         parts: sizes,
+        exports,
+    })
+}
+
+/// The exported flows of `prog` (spec/system.md §14.3): the symbol each
+/// one's `, exported as "..."` names, and its number. The declarations
+/// run time keeps (`decls`) have no bodies, so the symbol is read from the
+/// flow's line in its source: `flow <name> ..., exported as "<symbol>":`,
+/// which the checker has already checked.
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+fn exported(p: &Project, prog: &Program) -> Vec<(String, usize)> {
+    use crate::decls::Decl;
+    let mut out = vec![];
+    for (k, fl) in prog.flows.iter().enumerate() {
+        let tir = &fl.tir;
+        let Some(m) = p.modules.get(tir.module) else {
+            continue;
+        };
+        let Some(Decl::Flow(f)) = m.decls().decls.get(tir.decl) else {
+            continue;
+        };
+        if let Some(sym) = exported_symbol(p.sources.get(m.file).text(), &f.name) {
+            out.push((sym, k));
+        }
+    }
+    out
+}
+
+/// The symbol flow `name`'s line in `source` exports it as, if it does.
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+fn exported_symbol(source: &str, name: &str) -> Option<String> {
+    const MARK: &str = ", exported as \"";
+    source.lines().find_map(|line| {
+        let rest = line
+            .trim_start()
+            .strip_prefix("flow ")?
+            .strip_prefix(name)?;
+        if !rest.starts_with([' ', ',', ':']) {
+            return None;
+        }
+        let at = rest.rfind(MARK)? + MARK.len();
+        let sym = &rest[at..];
+        Some(sym[..sym.find('"')?].to_string())
     })
 }
 

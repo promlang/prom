@@ -1,0 +1,137 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 6,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 1,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 18,
+      "name": "load",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 1,
+          "col": 11,
+          "end_line": 1,
+          "end_col": 24,
+          "name": "at",
+          "type": {
+            "kind": "named_type",
+            "line": 1,
+            "col": 17,
+            "end_line": 1,
+            "end_col": 24,
+            "name": "address"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 1,
+        "col": 32,
+        "end_line": 1,
+        "end_col": 39,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 2,
+          "col": 5,
+          "end_line": 2,
+          "end_col": 15,
+          "name": "n",
+          "value": {
+            "kind": "integer",
+            "line": 2,
+            "col": 14,
+            "end_line": 2,
+            "end_col": 15,
+            "value": 0
+          }
+        },
+        {
+          "kind": "if",
+          "line": 3,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 45,
+          "condition": {
+            "kind": "call",
+            "line": 3,
+            "col": 5,
+            "end_line": 3,
+            "end_col": 11,
+            "function": {
+              "kind": "name",
+              "line": 3,
+              "col": 5,
+              "end_line": 3,
+              "end_col": 11,
+              "name": "unsafe"
+            },
+            "arguments": []
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 4,
+              "col": 9,
+              "end_line": 4,
+              "end_col": 45,
+              "name": "n",
+              "value": {
+                "kind": "call",
+                "line": 4,
+                "col": 18,
+                "end_line": 4,
+                "end_col": 45,
+                "function": {
+                  "kind": "name",
+                  "line": 4,
+                  "col": 18,
+                  "end_line": 4,
+                  "end_col": 24,
+                  "name": "signed 64 bit at address"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 4,
+                    "col": 43,
+                    "end_line": 4,
+                    "end_col": 45,
+                    "name": "at"
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 18,
+            "name": "n"
+          }
+        }
+      ]
+    }
+  ]
+}

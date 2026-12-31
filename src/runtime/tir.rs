@@ -433,6 +433,9 @@ pub enum KFn {
     /// place when the list is handed over (`Inst::Kernel` followed by its
     /// drop) and held once.
     SetItem,
+    /// An operation of raw memory or a call to C (spec/system.md §14;
+    /// `raw::Raw::code`): inside `unsafe:` only.
+    Raw(u32),
 }
 
 /// The operations on `dyn` values: today's runtime operations, with their
@@ -1131,6 +1134,53 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 None
             }
         }
+        // Raw memory (spec/system.md §14.3), on integers (addresses,
+        // counts) and the values the kind holds.
+        KFn::Raw(code) => {
+            use crate::runtime::raw::Raw;
+            let num = || find(Type::Number);
+            let nothing = || find(Type::Nothing);
+            let ints = |from: usize| (from..n).all(|i| is(i, int));
+            let held = |k: crate::runtime::bytes::IntKind| if k.float { num() } else { Some(int) };
+            match Raw::of_code(code)? {
+                Raw::Load(k) => (n == 1 && ints(0)).then(|| held(k))?,
+                Raw::Store(k) => {
+                    (n == 2 && is(0, int) && held(k) == Some(args[1])).then(nothing)?
+                }
+                Raw::AtomicAdd(_) | Raw::AtomicSwap(_) => (n == 2 && ints(0)).then_some(int),
+                Raw::AtomicExchange(_) => (n == 3 && ints(0)).then(|| find(Type::YesNo))?,
+                Raw::Fence => (n == 0).then(nothing)?,
+                Raw::Allocate => (n == 2 && ints(0)).then_some(int),
+                Raw::Free => (n == 1 && ints(0)).then(nothing)?,
+                Raw::Copy => (n == 3 && ints(0)).then(nothing)?,
+                Raw::AddressOf => {
+                    (n == 1 && (is(0, text) || Some(args[0]) == find(Type::Bytes))).then_some(int)
+                }
+                Raw::BytesAt => (n == 2 && ints(0)).then(|| find(Type::Bytes))?,
+                Raw::Keep => nothing(),
+                Raw::RecordLoad(t) => {
+                    let t = TypeId(t);
+                    let record =
+                        (t.0 as usize) < types.len() && matches!(ty(t), Type::Record { .. });
+                    (n == 2 && is(0, int) && is(1, text) && record).then_some(t)
+                }
+                Raw::RecordStore => (n == 3
+                    && is(0, int)
+                    && matches!(ty(args[1]), Type::Record { .. })
+                    && is(2, text))
+                .then(nothing)?,
+                Raw::Foreign(gives) => {
+                    if n == 0 || !is(0, text) || !ints(1) {
+                        return None;
+                    }
+                    match gives {
+                        0 => nothing(),
+                        1 => Some(int),
+                        _ => num(),
+                    }
+                }
+            }
+        }
         KFn::OrStop => match args {
             [t] => match ty(*t) {
                 Type::Outcome(v) => Some(*v),
@@ -1294,7 +1344,7 @@ impl Counts {
 }
 
 /// The name of an instruction's kind, for counts.
-fn kind_of(i: &Inst) -> String {
+pub(crate) fn kind_of(i: &Inst) -> String {
     match i {
         Inst::Const { .. } => "Const".into(),
         Inst::Copy { .. } => "Copy".into(),

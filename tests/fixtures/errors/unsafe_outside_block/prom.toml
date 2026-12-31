@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_outside_block"
+
+[permissions]
+unsafe = ["/main"]

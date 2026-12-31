@@ -1,0 +1,22 @@
+# expect: E0250
+# C passes machine types only (spec/system.md §14.3): the inputs and the
+# result of a foreign or an exported flow, and the fields of a memory
+# record; a record at an address is a memory record.
+pair has, in memory:
+    left: signed 32 bit
+    right: text
+
+plain has:
+    n: integer
+
+foreign flow c_puts line as text, gives signed 32 bit, named "puts"
+
+flow k_two n as integer, gives signed 64 bit, exported as "k_two":
+    finish with n
+
+flow read_plain at as address, gives integer:
+    set n to 0
+    unsafe:
+        set p to plain at address at
+        set n to n of p
+    finish with n

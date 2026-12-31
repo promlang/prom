@@ -1,0 +1,7 @@
+[project]
+name = "unsafe"
+
+# Raw memory and calls to C (spec/system.md §14) are for the modules the
+# root project lists here; `/main` runs their safe flows.
+[permissions]
+unsafe = ["/kernel"]

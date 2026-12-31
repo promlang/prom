@@ -1124,4 +1124,31 @@ mod tests {
             );
         }
     }
+
+    /// Raw memory and calls to C in the playground (spec/system.md §14,
+    /// §16.3): every form is refused before running (E0421), whatever
+    /// `[permissions] unsafe` would say.
+    #[test]
+    fn unsafe_in_the_playground() {
+        let docs = documents(None);
+        for source in [
+            "flow f:\n    unsafe:\n        fence\n",
+            "foreign flow c_abs n as signed 32 bit, gives signed 32 bit, named \"abs\"\n",
+            "flow k a as address, gives signed 64 bit, exported as \"k\":\n    finish with a\n",
+            "head has, in memory:\n    count: signed 64 bit\n",
+        ] {
+            let checked = check_json("main.prom", source, &docs);
+            let codes: Vec<&str> = checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|d| d["code"].as_str())
+                .collect();
+            assert!(codes.contains(&"E0421"), "{source}: {checked}");
+            assert!(
+                !codes.contains(&"E0430") && !codes.contains(&"E0432"),
+                "{source}: {checked}"
+            );
+        }
+    }
 }

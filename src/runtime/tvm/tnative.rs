@@ -57,6 +57,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 mod align;
+pub(crate) mod bare;
 mod codegen;
 pub(crate) mod linked;
 
@@ -476,7 +477,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_frame as *const u8,
         k_release as *const u8,
         k_text_drop as *const u8,
-        k_text_eq as *const u8,
+        text_eq(),
         k_ptr as *const u8,
         k_part_text as *const u8,
         k_char_test as *const u8,
@@ -817,6 +818,20 @@ unsafe extern "C" fn k_release(ctx: *mut Ctx, t: u64, b: *mut u8) {
 unsafe extern "C" fn k_text_drop(p: *mut Text) {
     // SAFETY: a text given back.
     unsafe { std::ptr::drop_in_place(p) };
+}
+
+/// `k_text_eq` as the kernel's table has it: the one written in prom
+/// (`selfhost/kernel.prom`, spec/system.md §14.4) when its code is linked
+/// into prom, else the Rust one; the Rust one with `PROM_KERNEL=rust`.
+fn text_eq() -> *const u8 {
+    static AT: OnceLock<usize> = OnceLock::new();
+    *AT.get_or_init(|| {
+        let rust = std::env::var_os("PROM_KERNEL").is_some_and(|v| v == "rust");
+        match crate::selfhost::exported("k_text_eq") {
+            Some(f) if !rust => f as usize,
+            _ => k_text_eq as *const u8 as usize,
+        }
+    }) as *const u8
 }
 
 unsafe extern "C" fn k_text_eq(a: *const Text, b: *const Text) -> i64 {
@@ -2862,6 +2877,79 @@ pub(crate) fn ahead_of_time(rt: &Runtime, isa: &dyn TargetIsa) -> Ahead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Texts of every way a text is kept: in the value (0 to 14 bytes),
+    /// views of a long string (short and long, at any start), long texts
+    /// of their own and constants.
+    fn texts() -> Vec<Text> {
+        let long = "héllo, a text longer than what is kept in place, wörld!".repeat(3);
+        let whole = Text::new(long.clone());
+        let mut out = vec![];
+        for n in 0..=16 {
+            out.push(Text::from(&"abcdefghijklmnopq"[..n]));
+            out.push(Text::from(&"abcdefghijklmnopX"[..n]));
+        }
+        let chars = long.chars().count();
+        for from in [1, 2, 3, 8, 9] {
+            for len in [0, 1, 7, 8, 9, 14, 15, 16, 17, 40, 100] {
+                let to = (from + len).min(chars + 1) - 1;
+                out.push(whole.chars_range(from, to));
+                let own: String = long.chars().skip(from - 1).take(to + 1 - from).collect();
+                out.push(Text::new(own));
+            }
+        }
+        out.push(Text::constant(
+            "a constant text of more than fourteen bytes",
+        ));
+        out.push(Text::new(
+            "a constant text of more than fourteen bytes".to_string(),
+        ));
+        out.push(Text::new(long.replace('w', "W")));
+        // The same length, a byte apart at each place: one of any length
+        // from 1 to 40 bytes changed at its first, middle and last byte
+        // (`shifted left by` and `rotated left by`).
+        for n in 1..=40usize {
+            let base: String = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH"[..n].to_string();
+            out.push(Text::new(base.clone()));
+            for at in [0, n / 2, n - 1] {
+                let mut b = base.clone().into_bytes();
+                b[at] = b'#';
+                out.push(Text::new(String::from_utf8(b).unwrap()));
+            }
+        }
+        out.push(Text::new("shifted left by".to_string()));
+        out.push(Text::new("rotated left by".to_string()));
+        out.push(whole);
+        out
+    }
+
+    /// `k_text_eq` written in prom (`selfhost/kernel.prom`, spec/system.md
+    /// §14.4), compiled apart and linked into prom (`bare`): the same
+    /// answer as the Rust one for every pair of [`texts`].
+    #[test]
+    fn k_text_eq_in_prom_is_the_rust_one() {
+        let Some(f) = crate::selfhost::exported("k_text_eq") else {
+            assert!(
+                !crate::selfhost::has_linked_code(),
+                "the selfhost code is linked without `k_text_eq`"
+            );
+            return;
+        };
+        // SAFETY: the code of `k_text_eq`, a C function of two addresses.
+        let prom: unsafe extern "C" fn(*const Text, *const Text) -> i64 =
+            unsafe { std::mem::transmute(f) };
+        let all = texts();
+        let mut same = 0;
+        for a in &all {
+            for b in &all {
+                // SAFETY: two texts alive here.
+                let (want, got) = unsafe { (k_text_eq(a, b), prom(a, b)) };
+                assert_eq!(got, want, "{:?} and {:?}", a.as_str(), b.as_str());
+                same += want;
+            }
+        }
+        assert!(same > all.len() as i64, "pairs that are the same: {same}");
+    }
 
     /// The frames of compiled flows (spec/typed.md §6.20): pushed and let
     /// go in turn, none crossing a megabyte, each written whole, the stack

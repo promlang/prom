@@ -66,13 +66,14 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 17] = [
+pub(crate) const PATHS: [&str; 18] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
     "dump.prom",
     "estimate.prom",
     "fmt.prom",
+    "kernel.prom",
     "lexer.prom",
     "lower.prom",
     "lsp.prom",
@@ -100,6 +101,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("dump.prom", include_str!("../selfhost/dump.prom")),
     ("estimate.prom", include_str!("../selfhost/estimate.prom")),
     ("fmt.prom", include_str!("../selfhost/fmt.prom")),
+    ("kernel.prom", include_str!("../selfhost/kernel.prom")),
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
     ("lower.prom", include_str!("../selfhost/lower.prom")),
     ("lsp.prom", include_str!("../selfhost/lsp.prom")),
@@ -192,6 +194,17 @@ struct Aligned<T: ?Sized>(T);
 // when it was not (another target than the machine's, no `native`).
 #[cfg(not(target_arch = "wasm32"))]
 include!(concat!(env!("OUT_DIR"), "/selfhost_code.rs"));
+
+/// The machine code of an exported flow of the selfhost programs (spec/
+/// system.md §14.3), by its symbol: compiled when prom was built and linked
+/// into it with the rest of their code; `None` without.
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+pub(crate) fn exported(symbol: &str) -> Option<*const u8> {
+    let base = linked_code()? as *const u8;
+    let &(_, at) = EXPORTS.iter().find(|(s, _)| *s == symbol)?;
+    // SAFETY: an offset into the code linked into prom (`build.rs`).
+    Some(unsafe { base.add(at) })
+}
 
 /// How much stack the prom lexer, parser and checker get: they recurse
 /// deeply, and so does the interpreter running them.
@@ -2066,7 +2079,7 @@ fn permissions_record(p: &Project) -> Value {
     let home = crate::permissions::home()
         .map(|h| crate::permissions::slashed(&h))
         .unwrap_or_default();
-    record(vec![
+    let mut fields = vec![
         ("reads", Value::list(reads)),
         ("writes", Value::list(writes)),
         (
@@ -2098,7 +2111,17 @@ fn permissions_record(p: &Project) -> Value {
                     .collect(),
             ),
         ),
-    ])
+    ];
+    // Only when some are listed: the field is optional, so a checker
+    // that knows nothing of it reads the others as before.
+    if !grants.unsafe_modules.is_empty() {
+        let modules = grants.unsafe_modules.iter();
+        fields.push((
+            "unsafe_modules",
+            Value::list(modules.map(|n| Value::text(n.as_str())).collect()),
+        ));
+    }
+    record(fields)
 }
 
 /// Load the project of `target` as `prom check` does, and check it with the
@@ -3341,6 +3364,7 @@ pub mod linking {
         "dump.prom",
         "estimate.prom",
         "fmt.prom",
+        "kernel.prom",
         "lsp.prom",
         "serve.prom",
         "store.prom",
@@ -3359,6 +3383,7 @@ pub mod linking {
         "dump.prom",
         "estimate.prom",
         "fmt.prom",
+        "kernel.prom",
         "lower.prom",
         "lsp.prom",
         "output.prom",
@@ -3410,6 +3435,9 @@ pub mod linking {
         pub seed: Vec<u8>,
         pub files: Vec<u8>,
         pub notes: Vec<String>,
+        /// The exported flows in `code` (spec/system.md §14.3): each one's
+        /// symbol and the offset of its code.
+        pub exports: Vec<(String, u64)>,
     }
 
     /// What [`write_files`] starts with.
@@ -3705,6 +3733,7 @@ pub mod linking {
             seed,
             files: vec![],
             notes,
+            exports: vec![],
         };
         // The typed program says where values are in frames as the
         // machine that made it lays them out: in 8-byte words on every
@@ -3795,6 +3824,7 @@ pub mod linking {
             no_code,
             flows: (kept, of),
             parts,
+            exports,
         } = built;
         // Prom's own programs are never lowered with every value `dyn`
         // (spec/typed.md §6.96): each of their flows must run typed.
@@ -3844,6 +3874,7 @@ pub mod linking {
             w.buf.extend_from_slice(part);
         }
         w.bool(all_typed);
+        let exports = if code.is_some() { exports } else { vec![] };
         Ok(Built {
             decls: all,
             texts: write_texts(),
@@ -3856,6 +3887,7 @@ pub mod linking {
                 vec![]
             },
             notes,
+            exports,
         })
     }
 }

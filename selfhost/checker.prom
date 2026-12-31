@@ -93,6 +93,7 @@ permissions has:
     fold: yes/no          "whether paths are compared in lower case (Windows)"
     tasks: yes/no         "whether it may start tasks, make channels and shared cells (spec/system.md §12.3)"
     network: list of text "the lines of `network` it is granted, as written (`listen 127.0.0.1`, `connect api.example.com:443`)"
+    unsafe_modules: list of text, optional "the modules that may hold `unsafe:` blocks, `foreign` and `exported` flows, as written (`/kernel`, `/kernel/*` for a folder; spec/system.md §14.2)"
 
 # A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
 # is in no file (a file that cannot be read, E0200) has no `file` and no
@@ -178,6 +179,9 @@ symbols has:
     permissions: permissions, optional   "as `project.permissions`"
     has_config: yes/no                   "whether the project has a prom.toml"
     browser: yes/no                      "as `project.browser`"
+    memory: table of yes/no              "the record symbols declared `has, in memory` (spec/system.md §14.3)"
+    machine: table of yes/no             "the flows, as `<module> <flow>`, whose inputs or result have a machine type or a memory record"
+    foreign: table of yes/no             "the `foreign` flows, as `<module> <flow>`"
 
 # Where the checker is: the module being checked, its file, and the names
 # of the project. Made once per module, so the tokens in it are checked
@@ -863,6 +867,7 @@ flow collect project as project and books as list of places.book, gives collecti
     set records to table of list of field_decl
     set choices to table of list of option
     set choice_order to an empty list
+    set memory to table of yes/no
     set nth to 0
     for each m in modules of project:
         set nth to nth + 1
@@ -886,6 +891,9 @@ flow collect project as project and books as list of places.book, gives collecti
                 set type_name to name of d
                 set sym to "record " + name of m + " " + name of d + " " + line of d as text
                 set records[sym] to fields of d
+                set in_memory to run in_memory with book: book, line: line of d, col: col of d
+                if in_memory:
+                    set memory[sym] to yes
             else if d is choice_type:
                 set type_name to name of d
                 set sym to "choice " + name of m + " " + name of d + " " + line of d as text
@@ -947,6 +955,9 @@ flow collect project as project and books as list of places.book, gives collecti
         permissions: permissions of project
         has_config: has_config of project
         browser: browser of project otherwise no
+        memory: memory
+        machine: table of yes/no
+        foreign: table of yes/no
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
@@ -959,6 +970,8 @@ flow resolve_declared project as project and symbols as symbols, gives symbols:
     set fields to table of list of values.typed_field
     set variants to table of yes/no
     set flows to flows of symbols
+    set machine to table of yes/no
+    set foreign to table of yes/no
     for each m in modules of project:
         # No tokens: resolving quietly reports nothing, so needs no places.
         set light to scene:
@@ -998,6 +1011,13 @@ flow resolve_declared project as project and symbols as symbols, gives symbols:
                         if gives_optional of d:
                             set gives_type to "optional " + gives_type
                     set local_flows[name of d] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: line of d, takes: an empty list }
+                    # Raw memory (spec/system.md §14): who may run it.
+                    set raw_kind to run raw_flow_kind with body: body of d
+                    if raw_kind is "foreign":
+                        set foreign[name of m + " " + name of d] to yes
+                    set machine_flow to run machine_signature with scene: light, f: d
+                    if machine_flow:
+                        set machine[name of m + " " + name of d] to yes
         set flows[name of m] to local_flows
     # The records and choices that hold a handle (spec/system.md §11.1),
     # through each other.
@@ -1014,7 +1034,7 @@ flow resolve_declared project as project and symbols as symbols, gives symbols:
                         if holds:
                             set owned[sym] to yes
                             set changed to yes
-    set now to symbols with fields: fields, variants: variants, flows: flows, owned: owned
+    set now to symbols with fields: fields, variants: variants, flows: flows, owned: owned, machine: machine, foreign: foreign
     finish with run find_takes with project: project, symbols: now
 
 # Which inputs each flow takes (spec/system.md §11.2): the handles among
@@ -1207,6 +1227,10 @@ flow check_declarations scene as scene and tree as tree, gives list of diagnosti
         if d is record_type:
             set check_fields to run check_fields with scene: scene, fields: fields of d, choice: "", option: ""
             set found to found + check_fields
+            set sym to "record " + module of scene + " " + name of d + " " + line of d as text
+            if memory of symbols of scene has sym:
+                set memory_fields to run check_memory_fields with scene: scene, fields: fields of d
+                set found to found + memory_fields
         else if d is choice_type:
             for each o in options of d:
                 if fields of o is not missing:
@@ -1237,6 +1261,8 @@ flow check_fields scene as scene and fields as list of field_decl and choice as 
             add run problem with book: book, code: "E0214", at: at, message: "an option cannot have a field called `kind`: in JSON, `kind` says which option of `" + choice + "` a value is", notes: [note] to found
         set resolve_type to run resolve_type with scene: scene, type: type of f, quiet: no
         set found to found + diagnostics of resolve_type
+        set machine_here to run machine_outside with scene: scene, type: type of f
+        set found to found + machine_here
         add { name: name of f, line: line of f, col: col of f, steps: 0 } to named
     set slugs to run check_slugs with book: book, names: named
     finish with found + slugs
@@ -1424,6 +1450,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             finish with { ty: name of type, diagnostics: an empty list }
         if name of type is "outcome" and kind of r is not "ambiguous":
             finish with { ty: "outcome of nothing", diagnostics: an empty list }
+        # The machine types (spec/system.md §14.3), held as integers (as
+        # numbers for `float`); who may write them is checked apart
+        # (`machine_outside`).
+        set machine to run machine_type with name: name of type
+        if machine is not "" and kind of r is not "ambiguous":
+            finish with { ty: machine, diagnostics: an empty list }
         if quiet:
             finish with { ty: "unknown", diagnostics: an empty list }
         set at to run places.type_span with book: book, type: type
@@ -1619,6 +1651,11 @@ flow check_test scene as scene and steps as table of list of step and world as o
         # `when` branch.
         set pinned to an empty list
         set answers to table of values.expr
+        set unsafe_here to run unsafe_module with symbols: syms, module: module of scene
+        if unsafe_here and count of pretends of t is more than 0:
+            set first_pretend to first of pretends of t
+            set pretend_at to run places.word_span with book: book, line: line of first_pretend, col: col of first_pretend, steps: 0
+            add run problem with book: book, code: "E0433", at: pretend_at, message: "a module `[permissions] unsafe` lists has no tests with `pretend`", notes: ["an unsafe module is runtime code: it asks nothing (spec/system.md §14.2)"] to found
         for each p in pretends of t:
             set s to run find_step with symbols: syms, steps: steps, module: module of scene, flow_name: tested, target: target of p
             if found of s:
@@ -1783,3 +1820,157 @@ flow problem book as places.book and code as text and at as places.span and mess
         notes: notes
 
 
+
+
+# ----- raw memory (spec/system.md §14) -----
+
+# Whether `module` may hold `unsafe:` blocks, `foreign` and `exported`
+# flows and machine types: the root project's `[permissions] unsafe` lists
+# it, by its path or by a folder of it (`/kernel/*`).
+flow unsafe_module symbols as symbols and module as text, gives yes/no:
+    set grants to permissions of symbols
+    if grants is missing:
+        finish with no
+    for each listed in unsafe_modules of grants otherwise an empty list:
+        if listed is module:
+            finish with yes
+        if listed ends with "/*":
+            set folder to characters 1 to (length of listed - 1) of listed
+            if module starts with folder:
+                finish with yes
+    finish with no
+
+# What a machine type (spec/system.md §14.3) is held as: `integer`, or
+# `number` for `float 32 bit` and `float 64 bit`; "" for any other name.
+flow machine_type name as text, gives text:
+    if name is "address":
+        finish with "integer"
+    if not (name ends with " bit"):
+        finish with ""
+    if name is one of "float 32 bit", "float 64 bit":
+        finish with "number"
+    set words to name split by " "
+    if count of words is not 3:
+        finish with ""
+    if item 1 of words is one of "signed", "unsigned" and item 2 of words is one of "8", "16", "32", "64" and item 3 of words is "bit":
+        finish with "integer"
+    finish with ""
+
+# Whether the record at `line` and `col` is declared `has, in memory`: the
+# words after its name.
+flow in_memory book as places.book and line as integer and col as integer, gives yes/no:
+    # Most records are not: their line says so without finding a token.
+    if line is more than count of book.lines or not (item line of book.lines contains "memory"):
+        finish with no
+    set at to run places.token_at with book: book, line: line, col: col
+    if at + 4 is more than count of tokens of book:
+        finish with no
+    set comma to item (at + 2) of tokens of book
+    set in_word to item (at + 3) of tokens of book
+    set memory_word to item (at + 4) of tokens of book
+    finish with text of comma is "," and text of in_word is "in" and text of memory_word is "memory"
+
+# Whether a written type is a machine type or a memory record, or holds
+# one (`list of signed 8 bit`).
+flow machine_in scene as scene and type as type_node, gives yes/no:
+    when type is named_type:
+        # Most names are neither: no lookup unless the project has a
+        # memory record or the name is a machine type's.
+        set machine to run machine_type with name: name of type
+        if machine is "" and count of memory of symbols of scene is 0:
+            finish with no
+        set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
+        if kind of r is "found":
+            finish with memory of symbols of scene has value of r
+        finish with machine is not ""
+    when type is list_type:
+        finish with run machine_in with scene: scene, type: item of type
+    when type is table_type:
+        finish with run machine_in with scene: scene, type: item of type
+    when type is outcome_type:
+        finish with run machine_in with scene: scene, type: item of type
+    when type is handle_type:
+        finish with run machine_in with scene: scene, type: item of type
+    otherwise:
+        finish with no
+
+# Whether the inputs or the result of flow `f` have a machine type or a
+# memory record.
+flow machine_signature scene as scene and f as declaration, gives yes/no:
+    when f is "flow":
+        for each i in inputs of f:
+            if type of i is not missing:
+                set machine_input to run machine_in with scene: scene, type: type of i
+                if machine_input:
+                    finish with yes
+        if gives of f is not missing:
+            finish with run machine_in with scene: scene, type: gives of f
+        finish with no
+    otherwise:
+        finish with no
+
+# What a flow's body says it is: `foreign` (a C function, the call of
+# `foreign` its one statement), `exported` (its first statement the call of
+# `exported as`) or "".
+flow raw_flow_kind body as list of statements.statement, gives text:
+    if count of body is 0:
+        finish with ""
+    set first_line to first of body
+    when first_line is "finish":
+        if value of first_line is missing:
+            finish with ""
+        finish with run raw_call_kind with c: value of first_line
+    when first_line is expression:
+        finish with run raw_call_kind with c: value of first_line
+    otherwise:
+        finish with ""
+
+# `foreign` for the call of `foreign`, `exported` for that of `exported
+# as`, "" for any other value.
+flow raw_call_kind c as values.expr, gives text:
+    when c is "call":
+        set callee to function of c
+        when callee is "name":
+            if name of callee is "foreign":
+                finish with "foreign"
+            if name of callee is "exported as":
+                finish with "exported"
+            finish with ""
+        otherwise:
+            finish with ""
+    otherwise:
+        finish with ""
+
+# E0432 when `type`, written in a module `[permissions] unsafe` does not
+# list, is or holds a machine type or a memory record.
+flow machine_outside scene as scene and type as type_node, gives list of diagnostic:
+    set machine to run machine_in with scene: scene, type: type
+    if not machine:
+        finish with an empty list
+    set listed to run unsafe_module with symbols: symbols of scene, module: module of scene
+    if listed:
+        finish with an empty list
+    set at to run places.type_span with book: book of scene, type: type
+    if browser of symbols of scene:
+        set refused to run problem with book: book of scene, code: "E0421", at: at, message: "machine types and memory records cannot be used in the browser playground", notes: ["the playground runs no raw memory and calls no C: run the program with `prom run` (spec/system.md §16.3)"]
+        finish with [refused]
+    set problem to run problem with book: book of scene, code: "E0432", at: at, message: "machine types and memory records are for modules `[permissions] unsafe` lists", notes: ["a module outside the list holds integers and numbers; an unsafe module offers it flows with ordinary types (spec/system.md §14.2)"]
+    finish with [problem]
+
+# E0250 for each field of a memory record whose type is not a machine
+# type (spec/system.md §14.3).
+flow check_memory_fields scene as scene and fields as list of field_decl, gives list of diagnostic:
+    set found to an empty list
+    for each f in fields:
+        set ok to no
+        set t to type of f
+        when t is named_type:
+            set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of t
+            set machine to run machine_type with name: name of t
+            set ok to machine is not "" and kind of r is not "found"
+        otherwise:
+            set ok to no
+        if not ok:
+            set at to run places.type_span with book: book of scene, type: t
+            add run problem with book: book of scene, code: "E0250", at: at, message: "a field of a memory record has a machine type", notes: ["`signed 8 bit` to `signed 64 bit`, `unsigned 8 bit` to `unsigned 64 bit`, `float 32 bit`, `float 64 bit` or `address` (spec/system.md §14.3)"] to found
+    finish with found

@@ -1,0 +1,9 @@
+# Safe flows of an unsafe module, run from one that is not listed.
+use /kernel
+
+flow main, gives text:
+    set s to run kernel.byte_sum with t: "xyz"
+    finish with s as text
+
+test "a safe flow of an unsafe module" for main:
+    expect result: "363"

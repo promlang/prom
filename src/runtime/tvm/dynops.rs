@@ -261,6 +261,27 @@ impl<'p> Runtime<'p, '_> {
         if let Some(r) = crate::runtime::system::dyn_call(self.p, name, args) {
             return r;
         }
+        // Raw memory and calls to C (spec/system.md §14).
+        if name.ends_with(" at address")
+            || name == "address of"
+            || crate::runtime::raw::Raw::of_name(name).is_some()
+        {
+            // Where the value in the register keeps its bytes: a copy of a
+            // text or bytes kept in place would have them elsewhere.
+            if let ("address of", [v]) = (name, args) {
+                return crate::runtime::raw::dyn_call(name, std::slice::from_ref(*v))
+                    .unwrap_or_else(|| Ok(Value::Missing))
+                    .map_err(Halt::Error);
+            }
+            let owned: Vec<Value> = args.iter().map(|v| (*v).clone()).collect();
+            if let Some(r) = crate::runtime::raw::dyn_call(name, &owned) {
+                return r.map_err(Halt::Error);
+            }
+            if name.ends_with(" at address") && matches!(owned.last(), Some(Value::Text(_))) {
+                let store = name.starts_with("set ");
+                return crate::runtime::raw::dyn_record(store, &owned).map_err(Halt::Error);
+            }
+        }
         match (name, args) {
             ("count", [x]) => match x {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),

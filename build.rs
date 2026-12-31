@@ -242,21 +242,31 @@ fn link_selfhost(root: &Path) {
     let asm = format!(
         "{section}\n.balign {align}\n.globl {symbol}\n{hide}\n{symbol}:\n.incbin \"{path}\"\n.text\n"
     );
+    let exports: Vec<String> = built
+        .exports
+        .iter()
+        .map(|(s, at)| format!("({s:?}, {at})"))
+        .collect();
     let rust = format!(
         "// Written by build.rs: the selfhost programs' machine code.\n\
          std::arch::global_asm!({asm:?});\n\
+         /// The exported flows' symbols, and where their code is in it.\n\
+         #[cfg_attr(not(prom_native), allow(dead_code))]\n         const EXPORTS: &[(&str, usize)] = &[{}];\n\
          unsafe extern \"C\" {{\n    static prom_selfhost_code: u8;\n}}\n\
          /// The first byte of the selfhost programs' machine code.\n\
          fn linked_code() -> Option<&'static u8> {{\n    \
          // SAFETY: a symbol of prom's text, defined above, never written.\n    \
-         Some(unsafe {{ &*std::ptr::addr_of!(prom_selfhost_code) }})\n}}\n"
+         Some(unsafe {{ &*std::ptr::addr_of!(prom_selfhost_code) }})\n}}\n",
+        exports.join(", ")
     );
     write("selfhost_code.rs", rust.as_bytes());
 }
 
 /// `selfhost_code.rs` without code linked into prom.
 const NO_CODE: &str = "/// No machine code of the selfhost programs is linked into prom.\n\
-                       fn linked_code() -> Option<&'static u8> {\n    None\n}\n";
+                       fn linked_code() -> Option<&'static u8> {\n    None\n}\n\
+                       /// No exported flows.\n\
+                       #[cfg_attr(not(prom_native), allow(dead_code))]\n         const EXPORTS: &[(&str, usize)] = &[];\n";
 
 /// `PROM_SELFHOST_SOURCES_HASH`: what `selfhost::sources_hash` would work
 /// out at run time from the files it embeds (`SOURCES` in
