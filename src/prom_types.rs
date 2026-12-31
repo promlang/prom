@@ -588,27 +588,6 @@ impl<'p> Replay<'p, '_> {
     }
 }
 
-/// The types lowering takes for the project of an executable made by `prom
-/// build` (spec/typed.md §6.58): read from what the prom checker gave when
-/// it was built, which the executable carries ([`Shapes::give_typing`]).
-/// Also the types of the selfhost programs' project with every tree
-/// (`crate::selfhost::whole`), given when prom was built. There is no
-/// selfhost program to run again: when they cannot be read (never, but for
-/// a bug), the process stops and says why.
-///
-/// [`Shapes::give_typing`]: crate::runtime::Shapes::give_typing
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn carried(p: &Project) -> Types {
-    let read = match p.shapes.take_typing() {
-        Some(typing) => types(p, &typing),
-        None => Err("the executable carries no types".into()),
-    };
-    match read {
-        Ok(types) => types,
-        Err(e) => panic!("the types of the checker written in prom: {e}"),
-    }
-}
-
 /// Whether two tables of types are the same, id for id, with the same
 /// fields and options.
 #[cfg(test)]
@@ -742,6 +721,10 @@ pub(crate) fn lower_mode() -> LowerMode {
         None => LowerMode::Prom,
         Some(v) => match v.to_str() {
             Some("prom") | Some("") => LowerMode::Prom,
+            // While prom is built, the selfhost programs are lowered by
+            // the seed's lower.prom whatever it says (spec/typed.md
+            // §6.96): `compare` still compares.
+            Some("rust") if cfg!(prom_stage0) => LowerMode::Prom,
             Some("rust") => LowerMode::Rust,
             Some("compare") => LowerMode::Compare,
             _ => {
@@ -1064,7 +1047,6 @@ pub(crate) fn lowering_inputs(p: &Project) -> Vec<(&'static str, Value)> {
     ]
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// What a walk of a flow meets, in order (`walk_stmts`): its lines and
 /// its values, each numbered by its place here.
 struct Numbered<'a> {
@@ -1072,7 +1054,6 @@ struct Numbered<'a> {
     exprs: Vec<&'a Expr>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn numbered(f: &FlowDecl) -> Numbered<'_> {
     let mut at = Numbered {
         stmts: vec![],
@@ -1082,7 +1063,6 @@ fn numbered(f: &FlowDecl) -> Numbered<'_> {
     at
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<'a> Numbered<'a> {
     /// What a walk of `f` meets, in the room of the last flow walked.
     fn walk(&mut self, f: &'a FlowDecl) {
@@ -1093,12 +1073,10 @@ impl<'a> Numbered<'a> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The magic of the bytes `selfhost/lower.prom` gives
 /// (spec/tir-codec.md §9).
 const FLOW_TYPES: &str = "prom flow types";
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The [`Types`] of `p` read from the bytes `selfhost/lower.prom` gives
 /// (spec/tir-codec.md §9); why not, when they are not such.
 pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {

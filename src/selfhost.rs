@@ -277,23 +277,21 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
             Path::new(""),
         );
         // Lowered, when it is (a run that leaves the typed engines, no
-        // typed program linked into prom), with the types the prom checker
-        // gave of the selfhost programs when prom was built (spec/typed.md
-        // §6.60).
-        if let Some(typing) = prebuilt_typing(prebuilt()) {
-            p.shapes.give_typing(typing);
-        }
-        p.shapes.carry_types(crate::prom_types::carried);
+        // typed program linked into prom, tests), with the types and TIR
+        // `selfhost/lower.prom` gave of the selfhost programs when prom was
+        // built (spec/typed.md §6.60, §6.96).
+        p.shapes.carry_types(prebuilt_types);
         grant_store(&mut p);
         (p, problems)
     })
 }
 
-/// What the prom checker gave of the selfhost programs' types when prom
-/// was built (`checked.typing`), after their trees in `trees`
-/// ([`linking::build`] writes it).
+/// What `selfhost/lower.prom` gave of the selfhost programs when prom was
+/// built: the types lowering takes and the TIR of every flow (spec/tir-codec.md
+/// §9, spec/typed.md §6.96), after their trees in `trees`
+/// ([`linking::build`] writes them).
 #[cfg(not(target_arch = "wasm32"))]
-fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
+fn prebuilt_lowered(trees: &'static [u8]) -> Option<&'static [u8]> {
     let mut r = cache::bytes::Reader::new(trees);
     for _ in 0..r.len()? {
         let n = r.len()?;
@@ -304,7 +302,24 @@ fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
         }
     }
     let n = r.len()?;
-    cache::value_codec::decode(r.bytes(n)?)
+    let lowered = r.bytes(n)?;
+    r.at_end().then_some(lowered)
+}
+
+/// The types [`whole`] is lowered with: what `selfhost/lower.prom` gave of
+/// the selfhost programs when prom was built ([`prebuilt_lowered`]), each
+/// flow's TIR with them. They are linked into prom with the trees they
+/// were made from: bytes that cannot be read (never, but for a bug) stop
+/// the process.
+#[cfg(not(target_arch = "wasm32"))]
+fn prebuilt_types(p: &Project) -> crate::types::Types {
+    let read = prebuilt_lowered(prebuilt())
+        .ok_or_else(|| "prom carries none".to_string())
+        .and_then(|bytes| crate::prom_types::decode(p, bytes));
+    match read {
+        Ok(types) => types,
+        Err(e) => panic!("the types of the selfhost programs linked into prom: {e}"),
+    }
 }
 
 /// The parts of [`IMAGE`] ([`linking::build`] writes them): the selfhost
@@ -567,9 +582,9 @@ fn load_selfhost() -> Selfhost {
                 p.sources.set_later(id, text_of, at);
             }
             // Never lowered (every flow is in the program linked into
-            // prom; one that leaves it runs on [`whole`]): if it were, the
-            // types would be asked of what it carries, which is nothing.
-            p.shapes.carry_types(crate::prom_types::carried);
+            // prom; one that leaves it runs on [`whole`]): it has no trees
+            // to lower.
+            p.shapes.carry_types(never_lowered);
             grant_store(&mut p);
             (Box::leak(Box::new(p)), problems)
         }
@@ -730,11 +745,11 @@ fn load_selfhost() -> Selfhost {
     }
 }
 
-/// The types of the selfhost project linked into the playground, which is
-/// never lowered: every flow of it is in the program linked in.
-#[cfg(target_arch = "wasm32")]
+/// The types of the selfhost project made of the declarations linked into
+/// prom (or the playground), which is never lowered: every flow of it is
+/// in the program linked in.
 fn never_lowered(_: &Project) -> crate::types::Types {
-    panic!("the selfhost programs linked into the playground are never lowered")
+    panic!("the selfhost programs linked into prom are never lowered")
 }
 
 /// The selfhost project with every tree, for a flow that leaves the typed
@@ -3072,53 +3087,61 @@ pub mod linking {
     /// What a seed starts with.
     const SEED_MAGIC: &str = "prom selfhost seed";
 
-    /// The version of the seed's format ([`write_seed`]). A change to the
-    /// format, or to the encodings it holds (`ast_codec`, `value_codec`),
-    /// that makes the seed in the repository unreadable needs the seed
-    /// refreshed in two steps (spec/typed.md §6.57).
-    pub const SEED_FORMAT: u64 = 1;
+    /// The version of the seed's format ([`write_seed`]): 2 holds what
+    /// `selfhost/lower.prom` made of the selfhost programs (their types and
+    /// TIR, spec/typed.md §6.96) where 1 held what the checker gave of
+    /// their types. A change to the format, or to the encodings it holds
+    /// (`ast_codec`, the flow types and TIR of spec/tir-codec.md), that
+    /// makes the seed in the repository unreadable needs the seed refreshed
+    /// in two steps (§6.57).
+    pub const SEED_FORMAT: u64 = 2;
 
     /// A seed, read and checked ([`Seed::read`]): the files of the
     /// selfhost project it was made from, each with its text and the bytes
     /// of its tree (`ast_codec`, empty for a file that is not a `.prom`
-    /// one), and what the prom checker gave of the types lowering takes for
-    /// that project (`checked.typing`, spec/typed.md §6.56).
+    /// one), and what it is lowered with ([`Lowering`]).
     pub struct Seed {
         files: Vec<(String, String, Vec<u8>)>,
-        typing: Value,
+        lowering: Lowering,
     }
 
-    /// `typing` as the checker gives it: without the TIR that
-    /// `lower.check_sources` adds in `lowered` when lowering is done in
-    /// prom (spec/typed.md §6.91), which the seed and the trees linked into
-    /// prom do not keep, whatever `PROM_LOWER` says while prom is built.
+    /// What a seed's selfhost programs are lowered with.
+    enum Lowering {
+        /// Format 1: what the prom checker gave of the types lowering
+        /// takes (`checked.typing`, spec/typed.md §6.56), lowered in Rust.
+        Typing(Value),
+        /// Format 2: what `selfhost/lower.prom` made of the project, the
+        /// types lowering takes and the TIR of every flow (the flow types
+        /// of spec/tir-codec.md §9, §6.96).
+        Lowered(Vec<u8>),
+    }
+
+    /// What `lower.check_sources` worked out of the project it checked, in
+    /// `lowered` of the `typing` it gives (spec/typed.md §6.91): the types
+    /// lowering takes and the TIR of every flow. An error when it gave
+    /// none.
     #[cfg(not(target_arch = "wasm32"))]
-    fn checked_typing(typing: &Value) -> std::borrow::Cow<'_, Value> {
+    pub(crate) fn lowered_of(typing: &Value) -> Result<&[u8], String> {
         match typing {
-            Value::Record(r) if r.get("lowered").is_some() => {
-                std::borrow::Cow::Owned(Value::Record(crate::value::Record::from_sorted(
-                    r.as_slice()
-                        .iter()
-                        .filter(|(k, _)| k.as_str() != "lowered")
-                        .cloned()
-                        .collect(),
-                )))
-            }
-            v => std::borrow::Cow::Borrowed(v),
+            Value::Record(r) => match r.get("lowered") {
+                Some(Value::Bytes(b)) => Ok(b.as_slice()),
+                _ => Err("lower.prom did not lower the selfhost programs".into()),
+            },
+            _ => Err("the prom checker gave no types".into()),
         }
     }
 
     /// The seed of `p`, the selfhost project read by the front end written
-    /// in prom ([`read_sources`]), and `typing`, what its checker gave of
-    /// the types (spec/typed.md §6.57): the magic text and the format, the
-    /// files of [`sources`] in order, each as its path, its text and its
-    /// tree (`ast_codec`, its spans without their file), the typing
-    /// (`value_codec`), and a checksum of everything before it
-    /// ([`cache::bytes::sum`], eight bytes, least significant first).
-    /// Numbers are LEB128 and texts UTF-8, so the seed is the same bytes on
-    /// every machine.
+    /// in prom ([`read_sources`]), and `lowered`, what `selfhost/lower.prom`
+    /// made of it (spec/typed.md §6.57, §6.96): the magic text and the
+    /// format, the files of [`sources`] in order, each as its path, its
+    /// text and its tree (`ast_codec`, its spans without their file), the
+    /// flow types and TIR as lower.prom wrote them (spec/tir-codec.md §9),
+    /// and a checksum of everything before it ([`cache::bytes::sum`], eight
+    /// bytes, least significant first). Numbers are LEB128 and texts UTF-8,
+    /// so the seed is the same bytes on every machine.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn write_seed(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
+    pub fn write_seed(p: &Project, lowered: &[u8]) -> Result<Vec<u8>, String> {
         let mut w = cache::bytes::Writer::default();
         w.str(SEED_MAGIC);
         w.uint(SEED_FORMAT);
@@ -3137,10 +3160,8 @@ pub mod linking {
             w.len(tree.len());
             w.buf.extend_from_slice(&tree);
         }
-        let typing = cache::value_codec::encode(&checked_typing(typing))
-            .ok_or("the types cannot be encoded")?;
-        w.len(typing.len());
-        w.buf.extend_from_slice(&typing);
+        w.len(lowered.len());
+        w.buf.extend_from_slice(lowered);
         let sum = cache::bytes::sum(&w.buf);
         w.buf.extend_from_slice(&sum.to_le_bytes());
         Ok(w.buf)
@@ -3173,10 +3194,12 @@ pub mod linking {
             if r.str() != Some(SEED_MAGIC) {
                 return Err("not a seed of the selfhost programs".into());
             }
-            match r.uint().ok_or_else(bad)? {
-                SEED_FORMAT => {}
+            // Format 1 is still read, so that the seed in the repository
+            // could be refreshed into format 2 (spec/typed.md §6.96).
+            let format = match r.uint().ok_or_else(bad)? {
+                n @ (1 | SEED_FORMAT) => n,
                 n => return Err(format!("a seed of format {n}, not {SEED_FORMAT}")),
-            }
+            };
             let n = r.len().ok_or_else(bad)?;
             let mut files = Vec::with_capacity(n.min(64));
             for _ in 0..n {
@@ -3187,19 +3210,26 @@ pub mod linking {
                 files.push((path, text, tree));
             }
             let len = r.len().ok_or_else(bad)?;
-            let typing = r.bytes(len).ok_or_else(bad)?;
+            let lowering = r.bytes(len).ok_or_else(bad)?;
             if !r.at_end() || u64::from_le_bytes(*sum) != cache::bytes::sum(body) {
                 return Err("the seed is damaged (its checksum is not its bytes')".into());
             }
-            let typing =
-                cache::value_codec::decode(typing).ok_or("the seed's types are damaged")?;
-            Ok(Seed { files, typing })
+            let lowering = match format {
+                1 => Lowering::Typing(
+                    cache::value_codec::decode(lowering).ok_or("the seed's types are damaged")?,
+                ),
+                _ => Lowering::Lowered(lowering.to_vec()),
+            };
+            Ok(Seed { files, lowering })
         }
 
         /// The selfhost project the seed was made from, with every tree and
-        /// the types lowering takes, the prom checker's (spec/typed.md
-        /// §6.56), kept for the rest of the process: what the selfhost
-        /// programs run on while prom is built.
+        /// what it is lowered with ([`Lowering`]): the types and TIR
+        /// `selfhost/lower.prom` made of it (spec/typed.md §6.96), so that
+        /// no flow is lowered in Rust; or, in a seed of format 1, the prom
+        /// checker's types (§6.56), lowered in Rust. Kept for the rest of
+        /// the process: what the selfhost programs run on while prom is
+        /// built.
         fn project(&self) -> Result<&'static Project, String> {
             let files: Vec<(&'static str, &'static str)> = self
                 .files
@@ -3232,8 +3262,15 @@ pub mod linking {
             if !problems.is_empty() {
                 return Err(format!("the seed's project has problems: {problems:?}"));
             }
-            let types = crate::prom_types::types(&p, &self.typing)
-                .map_err(|e| format!("the seed's types: {e}"))?;
+            let types = match &self.lowering {
+                Lowering::Typing(typing) => crate::prom_types::types(&p, typing),
+                Lowering::Lowered(bytes) => crate::prom_types::decode(&p, bytes),
+            }
+            .map_err(|e| format!("the seed's types: {e}"))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Lowering::Lowered(_) = self.lowering {
+                left_to_rust(&p, &types)?;
+            }
             p.shapes.set_checked(types);
             Ok(Box::leak(Box::new(p)))
         }
@@ -3595,10 +3632,10 @@ pub mod linking {
     /// the prom parser), in the format of [`ParseCache::prebuilt`]: for
     /// each file, a hash of its text (`cache::hash128`) and the bytes of its
     /// tree in parts of about 16 KB (`ast_codec::encode_parts`), decoded on
-    /// threads; then the typing the prom checker gave for the project
-    /// ([`prebuilt_typing`]).
+    /// threads; then what `selfhost/lower.prom` made of the project, its
+    /// types and TIR ([`prebuilt_lowered`]).
     #[cfg(not(target_arch = "wasm32"))]
-    fn trees(p: &Project, typing: &Value) -> Vec<u8> {
+    fn trees(p: &Project, lowered: &[u8]) -> Vec<u8> {
         let mut entries = vec![];
         for (at, (path, text)) in sources().iter().enumerate() {
             if !path.ends_with(".prom") {
@@ -3625,12 +3662,41 @@ pub mod linking {
                 w.buf.extend_from_slice(part);
             }
         }
-        // Then what the prom checker gave of their types (`checked.typing`,
-        // spec/typed.md §6.56): what [`whole`] is lowered with.
-        let typing = cache::value_codec::encode(&checked_typing(typing)).unwrap_or_default();
-        w.len(typing.len());
-        w.buf.extend_from_slice(&typing);
+        // Then what `selfhost/lower.prom` made of them (spec/typed.md
+        // §6.96): what [`whole`] is lowered with.
+        w.len(lowered.len());
+        w.buf.extend_from_slice(lowered);
         w.buf
+    }
+
+    /// An error naming the first flow of `p` that `selfhost/lower.prom` left
+    /// to the lowering in Rust, or did not lower, in `types`: prom's own
+    /// programs are lowered by lower.prom alone (spec/typed.md §6.96).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn left_to_rust(p: &Project, types: &crate::types::Types) -> Result<(), String> {
+        for m in &p.modules {
+            for d in &m.ast.decls {
+                let crate::ast::Decl::Flow(f) = d else {
+                    continue;
+                };
+                match types.prom_tir(f) {
+                    Some(Ok(_)) => {}
+                    Some(Err(why)) => {
+                        return Err(format!(
+                            "lower.prom did not lower flow `{}` of {}: {why}",
+                            f.name.name, m.rel
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "lower.prom did not lower flow `{}` of {}",
+                            f.name.name, m.rel
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Where two seeds first differ, for a fixed point not reached.
@@ -3651,7 +3717,8 @@ pub mod linking {
     /// Everything linked into prom for `target`, the selfhost programs
     /// compiled by the selfhost programs of `seed` (spec/typed.md §6.57):
     /// the seed's are run on the typed VM to read the selfhost sources
-    /// ([`read_sources`]), and what they read is lowered. With
+    /// ([`read_sources`]) and lower them (`lower.check_sources`, §6.96),
+    /// and what they made is linked. With
     /// `fixed_point`, what is read is made a seed and run again on the same
     /// sources, and must read them the same, byte for byte (stage 1 and 2
     /// the same). An error (the build stops) when the seed cannot be read
@@ -3669,7 +3736,9 @@ pub mod linking {
         run_seed(&seed)?;
         drop(seed);
         let (whole, typing) = read_sources()?;
-        let next = write_seed(&whole, &typing)?;
+        let lowered = lowered_of(&typing)?.to_vec();
+        drop(typing);
+        let next = write_seed(&whole, &lowered)?;
         if std::env::var_os("PROM_SEED_STATS").is_some() {
             notes.push(format!(
                 "stage 1 read the selfhost sources in {} ms",
@@ -3680,7 +3749,7 @@ pub mod linking {
             let started = std::time::Instant::now();
             run_seed(&Seed::read(&next)?)?;
             let (again, typing) = read_sources()?;
-            let stage2 = write_seed(&again, &typing)?;
+            let stage2 = write_seed(&again, lowered_of(&typing)?)?;
             if stage2 != next {
                 return Err(format!(
                     "no fixed point: the selfhost programs compiled from the seed read their \
@@ -3695,10 +3764,20 @@ pub mod linking {
                 started.elapsed().as_millis()
             ));
         }
-        let all_trees = trees(&whole, &typing);
-        let types = crate::prom_types::types(&whole, &typing)
+        if std::env::var_os("PROM_SEED_STATS").is_some() {
+            notes.push(format!(
+                "the seed has {} bytes, {} of them lower.prom's types and TIR",
+                next.len(),
+                lowered.len()
+            ));
+        }
+        let all_trees = trees(&whole, &lowered);
+        // Lowered by `selfhost/lower.prom` (the seed's), not in Rust
+        // (spec/typed.md §6.96).
+        let types = crate::prom_types::decode(&whole, &lowered)
             .map_err(|e| format!("the selfhost programs' types: {e}"))?;
-        drop(typing);
+        left_to_rust(&whole, &types)?;
+        drop(lowered);
         whole.shapes.set_checked(types);
         let none = |trees: Vec<u8>, seed: Vec<u8>, notes: Vec<String>| Built {
             trees,
@@ -3757,8 +3836,9 @@ pub mod linking {
         let whole = match target.roots {
             Some(_) => {
                 let (p, typing) = read_sources_of(&files)?;
-                let types = crate::prom_types::types(&p, &typing)
+                let types = crate::prom_types::decode(&p, lowered_of(&typing)?)
                     .map_err(|e| format!("the playground's selfhost programs' types: {e}"))?;
+                left_to_rust(&p, &types)?;
                 p.shapes.set_checked(types);
                 p
             }
@@ -3956,7 +4036,8 @@ mod tests {
             return;
         }
         let (p, typing) = linking::read_sources().expect("the selfhost sources read");
-        let again = linking::write_seed(&p, &typing).expect("a seed");
+        let lowered = linking::lowered_of(&typing).expect("lowered by lower.prom");
+        let again = linking::write_seed(&p, lowered).expect("a seed");
         assert!(
             again == built,
             "stage 2 read the selfhost sources otherwise"
@@ -3989,18 +4070,25 @@ mod tests {
         let _ = cache.parse(Path::new(""), FileId(3), "flow main\n  finish 1\n");
     }
 
-    /// The selfhost project with every tree is lowered with the types built
-    /// into prom with its trees: the prom checker's, the same as it gives
-    /// for the project now (spec/typed.md §6.60).
+    /// The selfhost project with every tree is lowered with the types and
+    /// TIR built into prom with its trees: what `lower.prom` gives for the
+    /// project now, byte for byte, whose types are the prom checker's
+    /// (spec/typed.md §6.60, §6.96).
     #[test]
-    fn the_prebuilt_types_are_the_checkers() {
-        let typing = prebuilt_typing(prebuilt()).expect("the types built into prom");
+    fn the_prebuilt_types_are_lower_prom_s() {
+        let built = prebuilt_lowered(prebuilt()).expect("the types built into prom");
         let p = whole();
-        let built = crate::prom_types::types(p, &typing).expect("types for the trees");
-        let now = types_of_project(p);
-        assert!(crate::prom_types::same_table(&built, &now));
-        let d = crate::prom_types::differences(p, &built, &now);
-        assert!(d.is_empty(), "{}", d.join("\n"));
+        let typing = typing_of(p).expect("the checker's types");
+        let now = crate::prom_types::prom_bytes(p, &typing).expect("lower.prom runs");
+        assert!(
+            built == now.as_slice(),
+            "lower.prom lowers the selfhost programs otherwise now"
+        );
+        let types = crate::prom_types::decode(p, built).expect("lower.prom's bytes");
+        let rust = crate::prom_types::types(p, &typing).expect("types for the trees");
+        if let Err(d) = crate::prom_types::same_types(p, &rust, &types) {
+            panic!("{d}");
+        }
     }
 
     /// Lowering's types worked out by `lower.prom` (spec/typed.md §6.82)
@@ -4009,8 +4097,8 @@ mod tests {
     /// are refused, never read into a panic.
     #[test]
     fn lowering_s_types_from_prom_are_rusts() {
-        let typing = prebuilt_typing(prebuilt()).expect("the types built into prom");
         let p = whole();
+        let typing = typing_of(p).expect("the checker's types");
         let rust = crate::prom_types::types(p, &typing).expect("types for the trees");
         let bytes = crate::prom_types::prom_bytes(p, &typing).expect("lower.prom runs");
         let mut prom = crate::prom_types::decode(p, &bytes).expect("lower.prom's bytes");
