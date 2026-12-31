@@ -182,7 +182,7 @@ fn phrase_with(first: &str, lists: Vec<Value>) -> Formatted {
 /// trees: read for this, when a file's second pass asks about a value whose
 /// type the checker left `unknown` (`fmt.doubtful`), which is rare.
 fn refined(p: &crate::project::Project, typing: Option<&Value>) -> Option<crate::types::Types> {
-    crate::prom_types::from_prom(p, typing?).ok()
+    crate::prom_types::from_prom_values(p, typing?).ok()
 }
 
 /// Where each value of a flow of module `m` of `p` whose type is a list
@@ -196,14 +196,23 @@ fn list_places(
     use crate::types::Type;
     let Some(types) = types else { return vec![] };
     let source = p.sources.get(m.file);
+    let Some(k) = p.modules.iter().position(|n| std::ptr::eq(n, m)) else {
+        return vec![];
+    };
     let mut out = vec![];
-    for d in &m.ast.decls {
-        let crate::ast::Decl::Flow(f) = d else {
+    for (d, decl) in m.ast.decls.iter().enumerate() {
+        let crate::ast::Decl::Flow(f) = decl else {
             continue;
         };
+        let typed = types.values((k, d));
+        let mut at = 0u32;
         crate::runtime::tir::walk_stmts(&f.body, &mut |_| {}, &mut |e| {
-            let Some(id) = types.expr(e) else { return };
-            let mut t = types.get(id);
+            let n = at;
+            at += 1;
+            let Ok(i) = typed.binary_search_by_key(&n, |(v, _)| *v) else {
+                return;
+            };
+            let mut t = types.get(typed[i].1);
             while let Type::Optional(inner) = t {
                 t = types.get(*inner);
             }

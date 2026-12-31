@@ -3664,23 +3664,23 @@ pub mod linking {
     /// whole (spec/typed.md §6.96).
     #[cfg(not(target_arch = "wasm32"))]
     fn all_lowered(p: &Project, types: &crate::types::Types) -> Result<(), String> {
-        for m in &p.modules {
-            for d in &m.ast.decls {
-                let crate::ast::Decl::Flow(f) = d else {
+        for (k, m) in p.modules.iter().enumerate() {
+            for (d, decl) in m.decls().decls.iter().enumerate() {
+                let crate::decls::Decl::Flow(f) = decl else {
                     continue;
                 };
-                match types.prom_tir(f) {
+                match types.prom_tir((k, d)) {
                     Some(Ok(_)) => {}
                     Some(Err(why)) => {
                         return Err(format!(
                             "lower.prom did not lower flow `{}` of {}: {why}",
-                            f.name.name, m.rel
+                            f.name, m.rel
                         ));
                     }
                     None => {
                         return Err(format!(
                             "lower.prom did not lower flow `{}` of {}",
-                            f.name.name, m.rel
+                            f.name, m.rel
                         ));
                     }
                 }

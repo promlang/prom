@@ -743,9 +743,12 @@ both sides count alike; the bytes need no number from the parser.
 
 **What reading it checks.** The magic and version, the table as §4 checks
 it and against the project's declarations, one flow for each flow of the
-project at its place, every type below the table's length, every number
-below the flow's count of values or statements, a statement given an
-answer being an `ask`, a `run` being one, a name set by a `run` being one
-the flow makes, and that every byte is used. A refusal stops the command
+project at its place, every type below the table's length, a name set by
+a `run` being one the flow makes, and that every byte is used. Rust keeps
+of a flow only its inputs, what it gives, its variables, whether it is
+unsound and how many of its reads may find no value; the numbers of
+values, statements, answers and `run`s are read past (spec/typed.md
+§6.97: they were checked against the Rust tree's nodes), and only
+`prom fmt` keeps each value's type. A refusal stops the command
 with `prom: lower.prom: <why>` and exit code 101: these bytes come
 from prom's own code, so a refusal is a bug, never a user's error.

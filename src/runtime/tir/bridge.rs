@@ -4,7 +4,7 @@
 //! (`FromDyn`, `ToDyn`, `adopt`) at its inputs and its result.
 
 use super::super::Runtime;
-use crate::ast::FlowDecl;
+use crate::decls::FlowSig;
 use crate::typed::{Layouts, Typed, schema_of};
 use crate::types::{Type, TypeId};
 use crate::value::{Schema, Value};
@@ -24,10 +24,15 @@ pub struct Bridge {
 impl Bridge {
     /// `dynamic`: of the flow lowered with every value `dyn`, which checks
     /// its inputs itself (`DynOp::Input`).
-    pub(crate) fn new(rt: &Runtime, flow: &FlowDecl, dynamic: bool) -> Bridge {
+    pub(crate) fn new(
+        rt: &Runtime,
+        at: crate::types::FlowAt,
+        flow: &FlowSig,
+        dynamic: bool,
+    ) -> Bridge {
         let types = rt.checked_types();
         let dyn_type = types.find(&Type::Dyn).expect("`dyn` is in every table");
-        let (inputs, gives) = match types.flow(flow).filter(|_| !dynamic) {
+        let (inputs, gives) = match types.flow(at).filter(|_| !dynamic) {
             Some(ft) => (
                 ft.inputs
                     .iter()
@@ -38,13 +43,13 @@ impl Bridge {
             None => (
                 flow.inputs
                     .iter()
-                    .map(|i| (i.name.name.clone(), dyn_type, None))
+                    .map(|i| (i.name.clone(), dyn_type, None))
                     .collect(),
                 dyn_type,
             ),
         };
         Bridge {
-            flow: flow.name.name.clone(),
+            flow: flow.name.clone(),
             inputs,
             gives,
         }

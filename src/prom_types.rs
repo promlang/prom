@@ -109,6 +109,12 @@ pub(crate) fn from_prom(p: &Project, typing: &Value) -> Result<Types, String> {
     decode(p, &prom_bytes(p, typing)?)
 }
 
+/// [`from_prom`], with the type of each value of each flow
+/// ([`Types::values`]): what `prom fmt` asks for.
+pub(crate) fn from_prom_values(p: &Project, typing: &Value) -> Result<Types, String> {
+    decode_values(p, &prom_bytes(p, typing)?)
+}
+
 /// The bytes of [`lower_aside`] being worked out: for the `typing` held at
 /// this address, on the thread that works them out.
 #[cfg(not(target_arch = "wasm32"))]
@@ -348,30 +354,44 @@ pub(crate) fn lowering_inputs(p: &Project) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// What a walk of a flow meets, in order (`walk_stmts`): its lines and
-/// its values, each numbered by its place here.
-struct Numbered<'a> {
-    stmts: Vec<&'a Stmt>,
-    exprs: Vec<&'a Expr>,
-}
-
-impl<'a> Numbered<'a> {
-    /// What a walk of `f` meets, in the room of the last flow walked.
-    fn walk(&mut self, f: &'a FlowDecl) {
-        let (stmts, exprs) = (&mut self.stmts, &mut self.exprs);
-        stmts.clear();
-        exprs.clear();
-        crate::runtime::tir::walk_stmts(&f.body, &mut |s| stmts.push(s), &mut |e| exprs.push(e));
-    }
-}
-
 /// The magic of the bytes `selfhost/lower.prom` gives
 /// (spec/tir-codec.md §9).
 const FLOW_TYPES: &str = "prom flow types";
 
 /// The [`Types`] of `p` read from the bytes `selfhost/lower.prom` gives
-/// (spec/tir-codec.md §9); why not, when they are not such.
+/// (spec/tir-codec.md §9); why not, when they are not such. The type of
+/// each value is not kept ([`decode_values`] keeps them).
 pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
+    decode_with(p, bytes, false)
+}
+
+/// [`decode`], keeping the type of each value of each flow
+/// ([`Types::values`]): what `prom fmt` tells a list from text with.
+pub(crate) fn decode_values(p: &Project, bytes: &[u8]) -> Result<Types, String> {
+    decode_with(p, bytes, true)
+}
+
+/// The flows of `p`, in order: each one's module, its declaration and its
+/// name.
+fn flows_of(p: &Project) -> Vec<(usize, usize, &str)> {
+    p.modules
+        .iter()
+        .enumerate()
+        .flat_map(|(m, module)| {
+            module
+                .decls()
+                .decls
+                .iter()
+                .enumerate()
+                .filter_map(move |(d, decl)| match decl {
+                    crate::decls::Decl::Flow(f) => Some((m, d, f.name.as_str())),
+                    _ => None,
+                })
+        })
+        .collect()
+}
+
+fn decode_with(p: &Project, bytes: &[u8], values: bool) -> Result<Types, String> {
     use crate::cache::bytes::Reader;
     let mut r = Reader::new(bytes);
     let cut = || "the flow types lower.prom gave are cut short or damaged".to_string();
@@ -390,137 +410,103 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
     if !crate::runtime::tir::keep::types_declared(p, &types) {
         return Err("lower.prom gave types that are not the project's declarations".into());
     }
-    // Room for the types of the values, as `types` makes.
-    let source: usize = p
-        .modules
-        .iter()
-        .map(|m| p.sources.get(m.file).text().len())
-        .sum();
-    types.reserve(source / 8);
     let n = types.len();
-    let id = |r: &mut Reader, made: usize| -> Result<TypeId, String> {
+    let id = |r: &mut Reader| -> Result<TypeId, String> {
         let t = r.u32().ok_or_else(cut)?;
-        match (t as usize) < made {
+        match (t as usize) < n {
             true => Ok(TypeId(t)),
             false => Err(cut()),
         }
     };
-    let flows: Vec<(usize, usize, &FlowDecl)> = p
-        .modules
-        .iter()
-        .enumerate()
-        .flat_map(|(m, module)| {
-            module
-                .ast
-                .decls
-                .iter()
-                .enumerate()
-                .filter_map(move |(d, decl)| match decl {
-                    Decl::Flow(f) => Some((m, d, f)),
-                    _ => None,
-                })
-        })
-        .collect();
+    let flows = flows_of(p);
     if r.len().ok_or_else(cut)? != flows.len() {
         return Err("lower.prom typed another number of flows than the project has".into());
     }
-    let mut at = Numbered {
-        stmts: vec![],
-        exprs: vec![],
-    };
-    let mut lowered = Vec::with_capacity(flows.len());
-    for (m, d, f) in flows {
-        lowered.push((m, d, f));
+    for &(m, d, name) in &flows {
         if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
             return Err(format!(
-                "lower.prom gave the types of another flow than `{}`",
-                f.name.name
+                "lower.prom gave the types of another flow than `{name}`"
             ));
         }
-        at.walk(f);
         let unsound = r.bool().ok_or_else(cut)?;
         let mut inputs = vec![];
         for _ in 0..r.len().ok_or_else(cut)? {
             let name = r.string().ok_or_else(cut)?;
-            inputs.push((name, id(&mut r, n)?));
+            inputs.push((name, id(&mut r)?));
         }
-        let gives = id(&mut r, n)?;
+        let gives = id(&mut r)?;
         let mut vars = std::collections::BTreeMap::new();
         for _ in 0..r.len().ok_or_else(cut)? {
             let name = r.string().ok_or_else(cut)?;
-            vars.insert(name, id(&mut r, n)?);
+            vars.insert(name, id(&mut r)?);
         }
-        let made = (0..r.len().ok_or_else(cut)?)
-            .map(|_| r.string().ok_or_else(cut))
-            .collect::<Result<Vec<_>, _>>()?;
-        let node = |r: &mut Reader, of: usize| -> Result<usize, String> {
-            let i = num(r).ok_or_else(cut)?;
-            match i < of {
-                true => Ok(i),
-                false => Err(format!(
-                    "lower.prom named a node flow `{}` does not have",
-                    f.name.name
-                )),
+        // The variables by number, which the `run`s below name.
+        let made = r.len().ok_or_else(cut)?;
+        for _ in 0..made {
+            r.string().ok_or_else(cut)?;
+        }
+        // The type of each value, by its number among the flow's values.
+        let count = r.len().ok_or_else(cut)?;
+        let mut typed = Vec::with_capacity(if values { count } else { 0 });
+        for _ in 0..count {
+            let at = num(&mut r)
+                .and_then(|i| u32::try_from(i).ok())
+                .ok_or_else(cut)?;
+            let t = id(&mut r)?;
+            if values {
+                typed.push((at, t));
             }
-        };
-        for _ in 0..r.len().ok_or_else(cut)? {
-            let e = at.exprs[node(&mut r, at.exprs.len())?];
-            types.set_expr(e, id(&mut r, n)?);
         }
+        // The answer of each `ask`, by its line.
         for _ in 0..r.len().ok_or_else(cut)? {
-            let Stmt::Ask(a) = at.stmts[node(&mut r, at.stmts.len())?] else {
-                return Err("lower.prom gave the answer of a line that is no `ask`".into());
-            };
-            types.set_ask(a, id(&mut r, n)?);
+            num(&mut r).ok_or_else(cut)?;
+            id(&mut r)?;
         }
-        let maybe_unset = (0..r.len().ok_or_else(cut)?)
-            .map(|_| node(&mut r, at.exprs.len()).map(|i| at.exprs[i]))
-            .collect::<Result<Vec<_>, _>>()?;
-        let unset_targets = (0..r.len().ok_or_else(cut)?)
-            .map(|_| node(&mut r, at.stmts.len()).map(|i| at.stmts[i]))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut runs = vec![];
+        // The reads that may find their variable without a value.
+        let maybe_unset = r.len().ok_or_else(cut)?;
+        for _ in 0..maybe_unset {
+            num(&mut r).ok_or_else(cut)?;
+        }
+        // The lists and tables that may have no value where they change.
         for _ in 0..r.len().ok_or_else(cut)? {
-            let run = match r.bool().ok_or_else(cut)? {
-                false => match at.stmts[node(&mut r, at.stmts.len())?] {
-                    Stmt::HandOver { run, .. } => run,
-                    _ => return Err("lower.prom gave a `hand over to` that is none".into()),
-                },
-                true => match &at.exprs[node(&mut r, at.exprs.len())?].kind {
-                    ExprKind::Run(run) => run,
-                    _ => return Err("lower.prom gave a `run` that is none".into()),
-                },
-            };
-            let set = (0..r.len().ok_or_else(cut)?)
-                .map(|_| num(&mut r).ok_or_else(cut))
-                .collect::<Result<Vec<_>, _>>()?;
-            runs.push((run, set));
+            num(&mut r).ok_or_else(cut)?;
         }
-        let ft = crate::types::FlowTypes::from_parts(
-            vars,
-            inputs,
-            Some(gives),
-            made,
-            runs,
-            unset_targets,
-            maybe_unset,
-        )
-        .ok_or_else(cut)?;
-        types.set_flow(f, ft);
+        // The variables surely set where each `run` runs.
+        for _ in 0..r.len().ok_or_else(cut)? {
+            r.bool().ok_or_else(cut)?;
+            num(&mut r).ok_or_else(cut)?;
+            for _ in 0..r.len().ok_or_else(cut)? {
+                if num(&mut r).ok_or_else(cut)? >= made {
+                    return Err(cut());
+                }
+            }
+        }
+        if values {
+            typed.sort_unstable_by_key(|(at, _)| *at);
+            types.set_values((m, d), typed.into());
+        }
+        types.set_flow(
+            (m, d),
+            crate::types::FlowTypes {
+                vars,
+                inputs,
+                gives: Some(gives),
+                maybe_unset,
+            },
+        );
         if unsound {
-            types.set_unsound(f);
+            types.set_unsound((m, d));
         }
     }
     // Version 2: the TIR of each flow lower.prom lowered, or why it did
     // not lower the flow (spec/typed.md §6.87).
-    if r.len().ok_or_else(cut)? != lowered.len() {
+    if r.len().ok_or_else(cut)? != flows.len() {
         return Err("lower.prom lowered another number of flows than the project has".into());
     }
-    for (m, d, f) in lowered {
+    for &(m, d, name) in &flows {
         if num(&mut r) != Some(m) || num(&mut r) != Some(d) {
             return Err(format!(
-                "lower.prom gave the TIR of another flow than `{}`",
-                f.name.name
+                "lower.prom gave the TIR of another flow than `{name}`"
             ));
         }
         let tir = match r.bool().ok_or_else(cut)? {
@@ -530,7 +516,7 @@ pub(crate) fn decode(p: &Project, bytes: &[u8]) -> Result<Types, String> {
             }
             false => Err(r.string().ok_or_else(cut)?.into()),
         };
-        types.set_prom_tir(f, tir);
+        types.set_prom_tir((m, d), tir);
     }
     if !r.at_end() {
         return Err(cut());

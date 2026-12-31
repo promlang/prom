@@ -197,15 +197,12 @@ fn wrong_inputs_are_refused_with_todays_message() {
         g.outside = false;
         c.programs += 1;
         for (m, module) in p.modules.iter().enumerate() {
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                let prom::ast::Decl::Flow(f) = decl else {
+            for (d, decl) in module.decls().decls.iter().enumerate() {
+                // What a run is given: the flow's declaration.
+                let prom::decls::Decl::Flow(sig) = decl else {
                     continue;
                 };
-                // What a run is given: the flow's declaration.
-                let prom::decls::Decl::Flow(sig) = &module.decls().decls[d] else {
-                    unreachable!("a flow")
-                };
-                let Some(ft) = types.flow(f) else {
+                let Some(ft) = types.flow((m, d)) else {
                     continue;
                 };
                 let inputs = ft.inputs.clone();
@@ -242,12 +239,12 @@ fn wrong_inputs_are_refused_with_todays_message() {
                                 e,
                                 "{}: flow `{}`, input `{input}`: {bad:?}",
                                 target.display(),
-                                f.name.name
+                                sig.name
                             ),
                             other => panic!(
                                 "{}: flow `{}` ran with input `{input}` {bad:?}: {other:?}; FromDyn said {e}",
                                 target.display(),
-                                f.name.name
+                                sig.name
                             ),
                         }
                         c.inputs_refused += 1;

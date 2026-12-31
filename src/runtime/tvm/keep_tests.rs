@@ -144,12 +144,18 @@ fn a_kept_program_is_the_program_made() {
     let types = rt.checked_types();
     let layouts = crate::typed::Layouts::new(types);
     let mut runs = 0;
-    // The checker's types of each flow, found by its tree.
-    for flow in made.modules[0].ast.decls.iter().filter_map(|d| match d {
-        crate::ast::Decl::Flow(f) => Some(f),
-        _ => None,
-    }) {
-        let ft = types.flow(flow).expect("typed");
+    // The checker's types of each flow.
+    for (d, flow) in made.modules[0]
+        .decls()
+        .decls
+        .iter()
+        .enumerate()
+        .filter_map(|(d, decl)| match decl {
+            crate::decls::Decl::Flow(f) => Some((d, f)),
+            _ => None,
+        })
+    {
+        let ft = types.flow((0, d)).expect("typed");
         for seed in 0..5u64 {
             let mut g = Gen::new(&layouts, seed * 31 + 7);
             let inputs: HashMap<String, Value> = ft
@@ -160,7 +166,7 @@ fn a_kept_program_is_the_program_made() {
             let run = |p: &Project| {
                 let mut rt = Runtime::new(p, &NoAi);
                 rt.engine = Engine::Vm;
-                let f = rt.flow(0, &flow.name.name).expect("a flow");
+                let f = rt.flow(0, &flow.name).expect("a flow");
                 rt.run(0, f, inputs.clone())
             };
             let (a, b) = (run(&made), run(&read));
@@ -169,7 +175,7 @@ fn a_kept_program_is_the_program_made() {
                 (Err(x), Err(y)) => x == y,
                 _ => false,
             };
-            assert!(same, "flow `{}`: {a:?} / {b:?}", flow.name.name);
+            assert!(same, "flow `{}`: {a:?} / {b:?}", flow.name);
             runs += 1;
         }
     }
@@ -1076,12 +1082,18 @@ fn a_linked_program_is_the_program_made_as(pack: bool) {
     let types = rt.checked_types();
     let layouts = crate::typed::Layouts::new(types);
     let mut runs = 0;
-    // The checker's types of each flow, found by its tree.
-    for flow in made.modules[0].ast.decls.iter().filter_map(|d| match d {
-        crate::ast::Decl::Flow(f) => Some(f),
-        _ => None,
-    }) {
-        let ft = types.flow(flow).expect("typed");
+    // The checker's types of each flow.
+    for (d, flow) in made.modules[0]
+        .decls()
+        .decls
+        .iter()
+        .enumerate()
+        .filter_map(|(d, decl)| match decl {
+            crate::decls::Decl::Flow(f) => Some((d, f)),
+            _ => None,
+        })
+    {
+        let ft = types.flow((0, d)).expect("typed");
         for seed in 0..3u64 {
             let mut g = Gen::new(&layouts, seed * 31 + 7);
             let inputs: HashMap<String, Value> = ft
@@ -1093,7 +1105,7 @@ fn a_linked_program_is_the_program_made_as(pack: bool) {
                 let run = |p: &Project| {
                     let mut rt = Runtime::new(p, &NoAi);
                     rt.engine = engine;
-                    let f = rt.flow(0, &flow.name.name).expect("a flow");
+                    let f = rt.flow(0, &flow.name).expect("a flow");
                     rt.run(0, f, inputs.clone())
                 };
                 let (a, b) = (run(&made), run(&read));
@@ -1102,11 +1114,7 @@ fn a_linked_program_is_the_program_made_as(pack: bool) {
                     (Err(x), Err(y)) => x == y,
                     _ => false,
                 };
-                assert!(
-                    same,
-                    "flow `{}` on {engine:?}: {a:?} / {b:?}",
-                    flow.name.name
-                );
+                assert!(same, "flow `{}` on {engine:?}: {a:?} / {b:?}", flow.name);
                 runs += 1;
             }
         }

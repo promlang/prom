@@ -838,12 +838,19 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
     }
     let mut runs = 0;
     let mut failed = 0;
-    // The checker's types of each flow, found by its tree.
-    for flow in p.modules[0].ast.decls.iter().filter_map(|d| match d {
-        crate::ast::Decl::Flow(f) => Some(f),
-        _ => None,
-    }) {
-        let ft = types.flow(flow).expect("typed");
+    // The checker's types of each flow.
+    for (d, flow) in
+        p.modules[0]
+            .decls()
+            .decls
+            .iter()
+            .enumerate()
+            .filter_map(|(d, decl)| match decl {
+                crate::decls::Decl::Flow(f) => Some((d, f)),
+                _ => None,
+            })
+    {
+        let ft = types.flow((0, d)).expect("typed");
         for seed in 0..30u64 {
             let mut g = Gen::new(&layouts, seed * 7919 + flow.inputs.len() as u64);
             let inputs: Vec<(String, Value)> = ft
@@ -852,12 +859,12 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
                 .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
                 .collect();
             let in_order = seed % 2 == 0;
-            let want = run_dyn(&p, &flow.name.name, &inputs, in_order);
-            let got = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
+            let want = run_dyn(&p, &flow.name, &inputs, in_order);
+            let got = run(&p, Engine::Vm, &flow.name, &inputs, in_order);
             assert!(
                 same(&want, &got),
                 "flow `{}` on {inputs:?}:\n  vm:    {want:?}\n  typed: {got:?}",
-                flow.name.name
+                flow.name
             );
             runs += 1;
             failed += usize::from(want.is_err());

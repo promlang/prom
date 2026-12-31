@@ -157,13 +157,7 @@ impl TypeRef {
     }
 }
 
-/// What a table is keyed by (spec/core.md §5.12): text (`table of X`) or
-/// integers (`table of X by integer`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Keys {
-    Text,
-    Integer,
-}
+pub use crate::types::Keys;
 
 /// `flow handle ticket and order, gives reply:`
 #[derive(Debug)]

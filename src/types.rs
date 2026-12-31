@@ -6,22 +6,24 @@
 //!
 //! - a **type table**: every type met in the project, interned, so a
 //!   [`TypeId`] is compared as a number;
-//! - the type of each **expression**, by the address of its node (the trees
-//!   of a project never move or change while the project lives; the shapes
-//!   of the runtime are kept by address the same way);
-//! - for each **record literal**, the type it is made as: the record, choice
-//!   or table it is checked against (its *contextual* type), or, with none,
-//!   its *structural* type ([`Type::Structural`]: exactly its fields);
-//! - for each **flow**, the type of each variable (the join of every value
-//!   it is given, [`Types::join`]) and the reads of a variable that may
-//!   have no value there ([`FlowTypes::maybe_unset`]).
+//! - for each **flow**, by its module and declaration ([`FlowAt`]): the TIR
+//!   `selfhost/lower.prom` made of it, the type of each variable and how
+//!   many reads of a variable may find no value there
+//!   ([`FlowTypes::maybe_unset`]); and, for `prom fmt` alone, the type of
+//!   each of its values by its number among them ([`Types::values`]).
 //!
 //! Internal: nothing here is part of the language or of `stability.md`.
 
-pub use crate::ast::Keys;
-use crate::ast::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
+
+/// What a table is keyed by (spec/core.md §5.12): text (`table of X`) or
+/// integers (`table of X by integer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Keys {
+    Text,
+    Integer,
+}
 
 /// A type of the [`Types`] table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -138,79 +140,31 @@ pub type FieldType = (String, TypeId, bool);
 /// An option of a choice with fields: its name and its fields.
 pub type VariantOption = (String, Box<[FieldType]>);
 
-/// What is known of the variables of one flow.
+/// A flow, by its module and the place of its declaration in its file: how
+/// the types of a project know each flow, as the TIR knows it.
+pub type FlowAt = (usize, usize);
+
+/// What is known of the variables of one flow (for `PROM_TYPES_DUMP` and
+/// the bridges of its signature).
 #[derive(Debug, Default, PartialEq)]
 pub struct FlowTypes {
     /// For each variable made by `set` or `ask`: the join of the types of
-    /// every value it is given ([`Types::join`]). Inputs keep their declared
-    /// type ([`FlowTypes::inputs`]); loop items are typed where they are
-    /// read.
+    /// every value it is given. Inputs keep their declared type
+    /// ([`FlowTypes::inputs`]); loop items are typed where they are read.
     pub vars: BTreeMap<String, TypeId>,
     /// The inputs, in order, at their declared types.
     pub inputs: Vec<(String, TypeId)>,
     /// What the flow gives: its declared type (`T, optional` for `gives T,
     /// optional`), or `nothing` for a flow without `gives`.
     pub gives: Option<TypeId>,
-    /// The variables (`vars`) by number, for [`FlowTypes::surely_set_at`].
-    made: HashMap<String, usize>,
-    /// For each `run` (by address), the variables surely set where it
-    /// runs: an input of the flow run that is given by name reads one
-    /// (spec/typed.md §5.2).
-    runs: HashMap<usize, Bits, BuildAddr>,
-    /// The `add`, `set t[k] to` and `remove` lines (by address) whose list
-    /// or table may have no value yet where they run.
-    unset_targets: HashSet<usize, BuildAddr>,
-    /// The reads of a variable (`ExprKind::Var`, by address) where it may
-    /// have no value yet: there it reads as the answer spelled like its name
-    /// (spec/ir.md §1), not as a value of its type.
-    maybe_unset: HashSet<usize, BuildAddr>,
+    /// How many reads of a variable may find it without a value.
+    pub maybe_unset: usize,
 }
 
 impl FlowTypes {
     /// How many reads may find their variable without a value.
     pub fn maybe_unset_count(&self) -> usize {
-        self.maybe_unset.len()
-    }
-
-    /// The types of a flow from their parts (lowering written in prom,
-    /// spec/typed.md §6.82): `made`, the variables by number; `runs`, the
-    /// `run`s (by their node) and the numbers of the variables surely set
-    /// at each; the lines and reads by their nodes.
-    pub(crate) fn from_parts(
-        vars: BTreeMap<String, TypeId>,
-        inputs: Vec<(String, TypeId)>,
-        gives: Option<TypeId>,
-        made: Vec<String>,
-        runs: Vec<(&Run, Vec<usize>)>,
-        unset_targets: Vec<&Stmt>,
-        maybe_unset: Vec<&Expr>,
-    ) -> Option<FlowTypes> {
-        let n = made.len();
-        let mut bits_of = HashMap::default();
-        for (r, set) in runs {
-            let mut bits = Bits::new(n);
-            for i in set {
-                if i >= n {
-                    return None;
-                }
-                bits.insert(i);
-            }
-            bits_of.insert(addr(r), bits);
-        }
-        let made: HashMap<String, usize> =
-            made.into_iter().enumerate().map(|(i, k)| (k, i)).collect();
-        if made.len() != n {
-            return None;
-        }
-        Some(FlowTypes {
-            vars,
-            inputs,
-            gives,
-            made,
-            runs: bits_of,
-            unset_targets: unset_targets.into_iter().map(addr).collect(),
-            maybe_unset: maybe_unset.into_iter().map(addr).collect(),
-        })
+        self.maybe_unset
     }
 }
 
@@ -224,26 +178,25 @@ pub(crate) type PromTir = Result<Box<[u8]>, Box<str>>;
 pub struct Types {
     table: Vec<Type>,
     at: HashMap<Type, TypeId>,
-    exprs: HashMap<usize, TypeId, BuildAddr>,
+    /// The type of each value of each flow, by its number among the values
+    /// of the flow (spec/tir-codec.md §9), in rising order: kept only when
+    /// asked for ([`crate::prom_types::decode_values`]), by `prom fmt`.
+    values: HashMap<FlowAt, Box<[(u32, TypeId)]>, BuildKey>,
     /// The fields of each declared record type met.
     fields: HashMap<TypeId, Box<[FieldType]>>,
     /// The options of each choice with fields met: the name of each, and
     /// its fields (none for an option without).
     variants: HashMap<TypeId, Box<[VariantOption]>>,
-    /// The answer type of each `ask`, by the address of the statement.
-    asks: HashMap<usize, TypeId, BuildAddr>,
-    /// By the address of the flow's declaration.
-    flows: HashMap<usize, FlowTypes, BuildAddr>,
+    flows: HashMap<FlowAt, FlowTypes, BuildKey>,
     dyn_id: Option<TypeId>,
-    /// The flows (by the address of their declaration) where the checker
-    /// warned that a value that may be missing is used unchecked (W0280):
-    /// there the types it worked out may not hold when the flow runs
-    /// (spec/typed.md §2.7, §6.6).
-    unsound: std::collections::HashSet<usize, BuildAddr>,
-    /// The TIR `selfhost/lower.prom` made of each flow (by the address of
-    /// its declaration), written (spec/tir-codec.md §7), or why it did not
-    /// lower the flow (spec/typed.md §6.87).
-    prom_tirs: HashMap<usize, PromTir, BuildAddr>,
+    /// The flows where the checker warned that a value that may be missing
+    /// is used unchecked (W0280): there the types it worked out may not
+    /// hold when the flow runs (spec/typed.md §2.7, §6.6).
+    unsound: std::collections::HashSet<FlowAt, BuildKey>,
+    /// The TIR `selfhost/lower.prom` made of each flow, written
+    /// (spec/tir-codec.md §7), or why it did not lower the flow
+    /// (spec/typed.md §6.87).
+    prom_tirs: HashMap<FlowAt, PromTir, BuildKey>,
 }
 
 /// What a `dyn` value of [`Types::handle`] is.
@@ -253,10 +206,6 @@ pub enum Handle {
     Task,
     /// `listen on a` (spec/system.md §13): `for each c in l:` accepts.
     Listener,
-}
-
-fn addr<T>(x: &T) -> usize {
-    x as *const T as usize
 }
 
 impl Types {
@@ -301,57 +250,49 @@ impl Types {
         id
     }
 
-    /// The type of expression `e`, when the checker looked at it.
-    pub fn expr(&self, e: &Expr) -> Option<TypeId> {
-        self.exprs.get(&addr(e)).copied()
+    /// The type of each value of flow `f` that lowering typed, by its
+    /// number among the flow's values, rising: when they were kept
+    /// ([`crate::prom_types::decode_values`]).
+    pub fn values(&self, f: FlowAt) -> &[(u32, TypeId)] {
+        self.values.get(&f).map_or(&[], |v| &v[..])
     }
 
-    /// Room for about `exprs` expressions, so the table is not grown again
-    /// and again.
-    pub fn reserve(&mut self, exprs: usize) {
-        self.exprs.reserve(exprs);
-    }
-
-    pub fn set_expr(&mut self, e: &Expr, t: TypeId) {
-        self.exprs.insert(addr(e), t);
-    }
-
-    pub fn set_ask(&mut self, a: &AskStmt, t: TypeId) {
-        self.asks.insert(addr(a), t);
+    pub(crate) fn set_values(&mut self, f: FlowAt, values: Box<[(u32, TypeId)]>) {
+        self.values.insert(f, values);
     }
 
     /// Notes that the checker warned in `f` of a value that may be missing
     /// and is used unchecked (W0280).
-    pub fn set_unsound(&mut self, f: &FlowDecl) {
-        self.unsound.insert(addr(f));
+    pub fn set_unsound(&mut self, f: FlowAt) {
+        self.unsound.insert(f);
     }
 
     /// Whether the checker warned in `f` of a value that may be missing and
     /// is used unchecked (W0280): its types may not hold when it runs.
-    pub fn is_unsound(&self, f: &FlowDecl) -> bool {
-        self.unsound.contains(&addr(f))
+    pub fn is_unsound(&self, f: FlowAt) -> bool {
+        self.unsound.contains(&f)
     }
 
-    pub fn flow(&self, f: &FlowDecl) -> Option<&FlowTypes> {
-        self.flows.get(&addr(f))
+    pub fn flow(&self, f: FlowAt) -> Option<&FlowTypes> {
+        self.flows.get(&f)
     }
 
     /// Notes the TIR `selfhost/lower.prom` made of `f`, or why it made none
     /// (spec/typed.md §6.87).
-    pub(crate) fn set_prom_tir(&mut self, f: &FlowDecl, tir: PromTir) {
-        self.prom_tirs.insert(addr(f), tir);
+    pub(crate) fn set_prom_tir(&mut self, f: FlowAt, tir: PromTir) {
+        self.prom_tirs.insert(f, tir);
     }
 
     /// The TIR `selfhost/lower.prom` made of `f`, or why it made none;
     /// `None` when it was not asked to lower `f`.
-    pub(crate) fn prom_tir(&self, f: &FlowDecl) -> Option<&PromTir> {
-        self.prom_tirs.get(&addr(f))
+    pub(crate) fn prom_tir(&self, f: FlowAt) -> Option<&PromTir> {
+        self.prom_tirs.get(&f)
     }
 
     /// The types of the variables of `f`, worked out elsewhere (lowering
     /// written in prom, spec/typed.md §6.82).
-    pub(crate) fn set_flow(&mut self, f: &FlowDecl, ft: FlowTypes) {
-        self.flows.insert(addr(f), ft);
+    pub(crate) fn set_flow(&mut self, f: FlowAt, ft: FlowTypes) {
+        self.flows.insert(f, ft);
     }
 
     /// The fields of a declared record type, once known.
@@ -584,24 +525,12 @@ impl Types {
     }
 }
 
-/// A set of variables, by their numbers in [`Names`].
-#[derive(Clone, PartialEq, Debug, Default)]
-struct Bits(Vec<u64>);
-
-impl Bits {
-    fn new(n: usize) -> Bits {
-        Bits(vec![0; n.div_ceil(64)])
-    }
-    fn insert(&mut self, i: usize) {
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-}
-
-/// Hashes addresses: they are distinct already, and 8-aligned.
+/// Hashes the place of a flow: its module and declaration are distinct
+/// already, and small.
 #[derive(Default)]
-pub struct AddrHasher(u64);
+pub struct KeyHasher(u64);
 
-impl Hasher for AddrHasher {
+impl Hasher for KeyHasher {
     fn finish(&self) -> u64 {
         self.0
     }
@@ -611,8 +540,8 @@ impl Hasher for AddrHasher {
         }
     }
     fn write_usize(&mut self, n: usize) {
-        self.0 = ((n as u64) >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = (self.0.rotate_left(29) ^ n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
 }
 
-type BuildAddr = BuildHasherDefault<AddrHasher>;
+type BuildKey = BuildHasherDefault<KeyHasher>;

@@ -56,7 +56,6 @@ pub use own::{OwnCounts, Signatures};
 pub use bridge::Bridge;
 
 use super::Runtime;
-use crate::ast::Decl as TreeDecl;
 use crate::decls::Decl;
 use crate::ops::BinOp;
 use crate::project::Project;
@@ -2573,11 +2572,11 @@ impl<'p> Runtime<'p, '_> {
     /// (spec/typed.md §6.96). A flow it did not lower stops the process
     /// ([`crate::prom_types::lower_failed`]): there is no other lowering.
     fn tir_lowered(&self, m: usize, decl: usize, layouts: &Layouts) -> Tir {
-        let TreeDecl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
+        let crate::decls::Decl::Flow(flow) = &self.p.modules[m].decls().decls[decl] else {
             panic!("declaration {decl} of module {m} is not a flow");
         };
-        let name = &flow.name.name;
-        let tir = match self.checked_types().prom_tir(flow) {
+        let name = &flow.name;
+        let tir = match self.checked_types().prom_tir((m, decl)) {
             Some(Ok(bytes)) => self.read_prom_tir(m, decl, name, bytes, layouts),
             Some(Err(why)) => crate::prom_types::lower_failed(&format!(
                 "lower.prom did not lower flow `{name}`: {why}"
@@ -2649,10 +2648,7 @@ impl<'p> Runtime<'p, '_> {
         let (mut by_prom, mut not_asked) = (0, 0);
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
         for &(m, d) in flows {
-            let TreeDecl::Flow(f) = &self.p.modules[m].ast.decls[d] else {
-                continue;
-            };
-            match types.prom_tir(f) {
+            match types.prom_tir((m, d)) {
                 Some(Ok(_)) => by_prom += 1,
                 Some(Err(why)) => *left.entry(why).or_default() += 1,
                 None => not_asked += 1,
@@ -2706,26 +2702,23 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// Whether the checker found that the types of the flow of `t` may
-    /// not hold (W0280): the checker's types, found by the flow's tree.
+    /// not hold (W0280): the checker's types.
     fn is_unsound(&self, t: &Tir) -> bool {
-        match &self.p.modules[t.module].ast.decls[t.decl] {
-            TreeDecl::Flow(f) => self.checked_types().is_unsound(f),
-            _ => unreachable!("the TIR of a flow"),
-        }
+        self.checked_types().is_unsound((t.module, t.decl))
     }
 
     /// What `PROM_TYPES_DUMP` prints for the flow that is declaration
     /// `decl` of module `m`: the type of each input and variable, and how
     /// many reads may find a variable without a value. The checker's
-    /// types, found by the flow's tree: lowering's, as they are.
+    /// types: lowering's, as they are.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn types_dump(&self, m: usize, decl: usize) -> String {
-        let TreeDecl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
+        let crate::decls::Decl::Flow(flow) = &self.p.modules[m].decls().decls[decl] else {
             unreachable!("the TIR of a flow")
         };
         let types = self.checked_types();
-        let mut out = format!("types of flow {}:\n", flow.name.name);
-        match types.flow(flow) {
+        let mut out = format!("types of flow {}:\n", flow.name);
+        match types.flow((m, decl)) {
             Some(ft) => {
                 for (n, t) in &ft.inputs {
                     out.push_str(&format!("  input {n}: {}\n", types.show(*t, self.p)));
@@ -3106,9 +3099,9 @@ impl<'p> Runtime<'p, '_> {
     pub fn bridges(&self) -> Vec<(usize, usize, Bridge)> {
         let mut out = vec![];
         for (m, module) in self.p.modules.iter().enumerate() {
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let TreeDecl::Flow(f) = decl {
-                    out.push((m, d, Bridge::new(self, f, false)));
+            for (d, decl) in module.decls().decls.iter().enumerate() {
+                if let crate::decls::Decl::Flow(f) = decl {
+                    out.push((m, d, Bridge::new(self, (m, d), f, false)));
                 }
             }
         }
