@@ -1920,6 +1920,16 @@ things (typed.md §6.95 has the rest):
   S12). The Rust functions themselves stay for the builds that have no
   prom kernel (above) until those builds compile kernel.prom too (C2 and
   PROM-198).
+- **Part 2 (PROM-196): texts joined.** `k_concat` and `k_concat_take`
+  move: a result of 14 bytes or fewer is made in the value by prom, a
+  longer one (a shared string to make) is Rust's, called from them. Two
+  stay Rust, measured and left: `k_part_text` (prom is faster on a text
+  all ASCII, but where it hands a text with accents to Rust, which finds
+  characters through the string's index, the call costs more than it
+  saves: that index is memory of S12), and `k_text_drop` (giving back a
+  shared string is an atomic count, and prom's atomics are all
+  sequentially consistent, slower than the orderings `value::count`
+  uses: PROM-199).
 - **Comparisons are exact** in kernel code: an integer compared with an
   integer is compared as 64-bit integers, where the language compares
   integers above 2^53 as numbers (typed.md §6.17). Kernel code works on

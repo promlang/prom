@@ -2129,9 +2129,9 @@ C_LENGTH    set copied to run kernel.record_copy with count: 3, size: 4
 
 /// The kernel functions written in prom (`selfhost/kernel.prom`, spec/
 /// system.md §14.4): a program that compares texts, looks for texts in
-/// texts, writes integers as text and reads them back prints the same on
-/// the VM and natively, with the prom kernel and with the Rust one
-/// (`PROM_KERNEL=rust`), and with every value `dyn`.
+/// texts, joins texts, writes integers as text and reads them back prints
+/// the same on the VM and natively, with the prom kernel and with the Rust
+/// one (`PROM_KERNEL=rust`), and with every value `dyn`.
 #[test]
 fn the_prom_kernel_on_every_engine() {
     let dir = scratch("kernel");
@@ -2181,6 +2181,16 @@ fn the_prom_kernel_on_every_engine() {
         if v is missing:
             set bad to bad + 1
     write (bad as text) + "\n" to standard output
+    set joined to ""
+    set sizes to 0
+    for each w in ["", "a", "é", "bcd", "fourteen bytes", long]:
+        for each v in ["", "z", "ü!", "seven b", long]:
+            set j to w + v
+            set sizes to sizes + length of j
+            if j is w + v:
+                set sizes to sizes + 1
+        set joined to joined + w
+    write (sizes as text) + " " + joined + "\n" to standard output
     finish with 0
 "#;
     std::fs::write(program.join("main.prom"), source).unwrap();

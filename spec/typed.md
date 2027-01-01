@@ -17603,6 +17603,153 @@ output from each run with no input; one (`bench/programs/loops.prom`)
 differed once under load and was the same in 5 runs again.
 `scripts/wasm-vm.sh` passes.
 
+### 6.100. Texts joined in prom (M12 S11 part 2, PROM-196)
+
+The second part of the eleventh step of the system layer (spec/system.md
+§17, *As built (S11)*): `a + b` of two texts in prom, on both engines,
+and two more kernel functions measured in prom and left in Rust.
+
+**What moved.** `selfhost/kernel.prom` gains `k_concat` (`a + b`, both
+lent) and `k_concat_take` (`a + b`, `a` handed over: the `set t to t +
+x` of a loop). A result of 14 bytes or fewer is made in the value, as
+`Text::push_str` then `Text::new` make it:
+
+- Both kept in the value (the usual short texts): made in registers and
+  written as three whole words. The 14 bytes of each are read as a
+  number of 112 bits, those of `b` moved past the `na` bytes of `a`, and
+  the result's length and characters put before them.
+- Otherwise the bytes of the view are copied as `copy_short` copies them
+  (the first and last 8 bytes, or 4, written over each other where they
+  meet).
+- `b` empty gives a copy of `a` when `a` is kept in the value.
+- The result may go where `a` or `b` is (`set a to a + x`). `a` kept in
+  the value there is left in place and `b` written after it. `b` kept in
+  the value there, with `a` a view (`set b to a + b`), goes to Rust.
+
+Anything else (a shared string to make, or to count once more) goes to
+Rust, called from them (`prom_kernel_concat`, `prom_kernel_concat_take`).
+The kernel's table holds both for native code. The VM's `Concat`,
+`ConcatTake` and `+` of texts in `t_kernel_on` call the same pointers.
+
+Whole words matter. A first version wrote the length, the characters
+and each byte one at a time. It took the same time as Rust for one call,
+but the VM then read the text back whole at once, and a load that
+follows narrow stores to the same place waits for them. On the VM, a
+loop that grows a text a byte at a time was 14% slower than with Rust
+(730 against 642 ms). Written as words, it is 8% faster (525 against
+568).
+
+**Measured and left in Rust.**
+
+- `k_text_drop`, a text given back. Giving back a shared string is an
+  atomic subtraction from its count; `value::count` does it with the
+  release ordering, and an acquire fence only for the last holder.
+  prom's atomics (§14) are all sequentially consistent: in prom, copying
+  a view and giving it back took 12.99 ns against Rust's 10.42. It waits
+  for atomics with orderings (PROM-199).
+- `k_part_text`, `part(t, from, to)`. In prom a part of a text all
+  ASCII, 14 bytes or fewer, was faster (5.24 ns against 6.58 with the
+  text given back); but a text with accents finds its characters
+  through the string's index of characters (`Text::chars_range`), and
+  handing it to Rust from prom cost 12.26 ns against 8.07. The index is
+  memory of its own (S12).
+
+**The same answers** (`runtime/kfns.rs`, in debug and release builds):
+`concat_in_prom_is_the_rust_one` joins each of 1,515 texts with every
+third of them (765,075 pairs), each `a` lent and handed over: the
+texts of §6.99's tests (kept in the value, their own bytes, views), parts
+of the texts of `text_test`, the empty text, a constant, and strings
+counted by one thread, by several and shared between threads. The text
+made is the same (its two words when kept in the value, else its string,
+and whether it is a view), and the counts of `a` and `b` after are the
+same. `concat_in_place_in_prom_is_the_rust_one` writes the result where
+`a` is, where `b` is, and where both are (`a + a`), on every second text
+with every fifth (459,348 pairs), lent and handed over. They were added
+when tests/run.rs found that a first version zeroed the result before
+reading an `a` kept there, which the pairs apart could not show.
+`the_prom_kernel_on_every_engine` (tests/engines.rs) now joins texts too:
+short and long, empty, with accents, and a text grown in a loop.
+
+**Speed of each function** (`kernel_speed`, ns a call through a
+pointer, best of 15 rounds, release build, macOS arm64).
+
+| | Rust | prom |
+|---|---|---|
+| `+`, short texts (0 to 14 bytes), the result given back | 6.87 | 3.45 |
+| `+`, views (a shared string made), the result given back | 46.93 | 48.15 |
+| `+` in place, handed over, a text grown 8 times by a byte | 8.93 | 5.16 |
+| `+` in place, lent, the same | 6.76 | 4.77 |
+
+The second row is Rust's work, plus the call from prom and its checks
+(about 1 ns, 2 to 3%, on a shared string made).
+
+**Whole programs** (`prom run main.prom --program`, release builds, CPU
+ms, medians of 21 runs in random order, main / this change, in brackets
+with `PROM_KERNEL=rust`):
+
+| | native | VM |
+|---|---|---|
+| 300,000 rounds of `+` on 49 pairs of short texts | 124.5 / 76.5 (124.7) | 278.2 / 234.2 (283.1) |
+| 3 million texts grown 8 times by a byte | 247.5 / 112.7 (248.1) | 568.1 / 524.7 (568.1) |
+| the two, and `+ "!"` on each result | 233.1 / 141.2 (235.7) | 468.7 / 406.4 (475.4) |
+
+**Speed of the default path.** Release builds, macOS arm64, medians of 31
+runs in random order, warm caches (the last row: empty caches, a copy of
+selfhost/), load average 18 to 30 on 10 cores.
+
+| ms | main | this change | CPU main | CPU this change |
+|---|---|---|---|---|
+| `--version` | 5.15 | 5.22 | 2.98 | 3.05 |
+| `check examples/shop` | 6.37 | 6.20 | 4.91 | 4.88 |
+| `check selfhost` | 67.54 | 66.72 | 79.02 | 78.21 |
+| `test examples/shop --offline` | 6.63 | 6.71 | 5.85 | 5.91 |
+| `run examples/reply --offline` | 6.67 | 6.79 | 5.28 | 5.44 |
+| `ast selfhost/parser.prom` | 38.49 | 39.02 | 34.89 | 35.27 |
+| `test examples --offline` | 7.82 | 7.93 | 7.40 | 7.42 |
+| VM: `check selfhost` | 67.94 | 67.77 | 78.89 | 78.30 |
+| VM: `test examples/shop --offline` | 6.37 | 6.64 | 5.55 | 5.74 |
+| VM: `run examples/reply --offline` | 6.82 | 6.84 | 5.39 | 5.53 |
+| VM: `test examples --offline` | 7.70 | 7.87 | 7.51 | 7.66 |
+| `run lexer.prom`, empty caches | 182.22 | 178.72 | 275.07 | 269.94 |
+
+The short commands were run again 61 times, with a second copy of main's
+binary alongside (main / the copy / this change, CPU ms):
+
+- `--version`: 2.92 / 3.01 / 2.96
+- `test examples --offline`: 7.19 / 7.35 / 7.12
+- VM `run examples/reply --offline`: 5.26 / 5.01 / 5.30
+- VM `test examples/shop --offline`: 5.36 / 5.32 / 5.58
+
+The same binary moves by up to 3% between two copies of itself, and
+this change stays within that.
+
+**Sizes** (against 4d8a4da).
+
+| | main | this change | change |
+|---|---|---|---|
+| `prom` | 14,484,928 B | 14,517,344 B | +32,416 (+0.22%) |
+| `prom`, stripped | 13,250,360 B | 13,283,480 B | +33,120 (+0.25%) |
+| seed | 3,120,572 B | 3,159,886 B | +39,314 (+1.3%) |
+| seed, brotli | 711,671 B | 720,836 B | +9,165 (+1.3%) |
+| playground (`wasm-opt -Oz`) | 2,405,548 B | 2,404,707 B | −841 |
+| playground, brotli | 829,097 B | 828,300 B | −797 (−0.1%) |
+
+**The same answers as main.** This is the §6.99 sweep, run on release
+builds of 4d8a4da and of this change: 29,748 commands (3,504 traces).
+
+- 201 commands differ. All of them are `run`s in `tests/fixtures/offline`
+  with the same exit code and output; only the trace files found differ
+  (the race on `.prom-traces`, as in §6.99).
+- `prom build` of the 618 files builds 98 executables with the same
+  messages on both sides.
+- 5 executables printed something different in the sweep, which ran
+  beside a full `cargo test`: `bench/programs/loops.prom` and
+  `tables.prom`, `examples/moderation/moderation-vi.prom`,
+  `examples/support/support.prom` and `examples/support/bugs.prom`.
+  Each was run 3 more times on each side, with the same output, errors
+  and exit code, apart from the name of the trace file.
+- `scripts/wasm-vm.sh` passes.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

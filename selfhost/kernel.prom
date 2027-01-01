@@ -317,3 +317,136 @@ flow k_integer_of dst as address and t as address and shape as signed 64 bit and
         if from is 1:
             set value to 0 wrapping minus value
         set signed 64 bit at address (dst wrapping plus (shape bit and 4294967295)) to value
+
+# What else the kernel asks of Rust for texts: joining two texts into a
+# shared string (`k_concat`, `k_concat_take`).
+foreign flow concat_slow dst as address and a as address and b as address, named "prom_kernel_concat"
+foreign flow concat_take_slow dst as address and a as address and b as address, named "prom_kernel_concat_take"
+
+# How many characters the text at `t` has.
+flow text_chars t as address, gives signed 64 bit:
+    unsafe:
+        if (address at address (t wrapping plus 16)) is 0:
+            finish with unsigned 8 bit at address (t wrapping plus 1)
+        finish with (unsigned 32 bit at address t wrapping plus 12) wrapping minus (unsigned 32 bit at address t wrapping plus 8)
+
+# The `n` bytes at `src` (at most 14) copied to `dst`, as `copy_short`
+# in src/value/text.rs does: from 8 bytes on, the first 8 and the last 8
+# (written twice where they overlap); from 4, the first and last 4; else
+# byte by byte.
+flow copy_short dst as address and src as address and n as signed 64 bit:
+    unsafe:
+        if n is at least 8:
+            set signed 64 bit at address dst to signed 64 bit at address src
+            set last to n wrapping minus 8
+            set signed 64 bit at address (dst wrapping plus last) to signed 64 bit at address (src wrapping plus last)
+        else if n is at least 4:
+            set unsigned 32 bit at address dst to unsigned 32 bit at address src
+            set last to n wrapping minus 4
+            set unsigned 32 bit at address (dst wrapping plus last) to unsigned 32 bit at address (src wrapping plus last)
+        else:
+            for each k from 1 to n:
+                set unsigned 8 bit at address (dst wrapping plus (k wrapping minus 1)) to unsigned 8 bit at address (src wrapping plus (k wrapping minus 1))
+
+# `a + b` of two texts both kept in the value, `n` bytes (at most 14)
+# in all, written at `dst` as whole words: the 14 bytes of each read as a
+# number of 112 bits, `b`'s moved past the `na` bytes of `a`, and the
+# result's length and characters put before them. Both are read before
+# `dst` is written (it may be where `a` or `b` is), and words written
+# whole are read back whole at once, where bytes written one by one would
+# be read back slower.
+flow join_words dst as address and a as address and b as address and na as signed 64 bit and n as signed 64 bit:
+    unsafe:
+        set a0 to signed 64 bit at address a
+        set a1 to signed 64 bit at address (a wrapping plus 8)
+        set b0 to signed 64 bit at address b
+        set b1 to signed 64 bit at address (b wrapping plus 8)
+        set chars to (unsigned 8 bit at address (a wrapping plus 1)) wrapping plus (unsigned 8 bit at address (b wrapping plus 1))
+        set a_low to (a0 shifted right by 16) bit or (a1 shifted left by 48)
+        set a_high to a1 shifted right by 16
+        set b_low to (b0 shifted right by 16) bit or (b1 shifted left by 48)
+        set b_high to b1 shifted right by 16
+        set s to na shifted left by 3
+        set low to b_low
+        set high to b_high
+        if s is more than 64:
+            set low to a_low
+            set high to a_high bit or (b_low shifted left by (s wrapping minus 64))
+        else if s is 64:
+            set low to a_low
+            set high to a_high bit or b_low
+        else if s is more than 0:
+            set low to a_low bit or (b_low shifted left by s)
+            set high to (a_high bit or (b_high shifted left by s)) bit or (b_low shifted right by (64 wrapping minus s))
+        set signed 64 bit at address dst to (n bit or (chars shifted left by 8)) bit or (low shifted left by 16)
+        set signed 64 bit at address (dst wrapping plus 8) to (low shifted right by 48) bit or (high shifted left by 16)
+        set signed 64 bit at address (dst wrapping plus 16) to 0
+
+# `a + b` of the texts at `a` and `b` into `dst`, when it is short: 14
+# bytes or fewer make a text kept in the value (`Text::push_str`, then
+# `Text::new` of the whole); `b` empty is a copy of `a` (of a view: Rust's,
+# which counts its string with the orderings prom's atomics lack,
+# PROM-199). `b` kept in the value where the result goes is Rust's too.
+# Whether it was (1) or not (0).
+flow concat_short dst as address and a as address and b as address, gives signed 64 bit:
+    unsafe:
+        set nb to run text_size with t: b
+        if nb is 0:
+            if (address at address (a wrapping plus 16)) is not 0:
+                finish with 0
+            set signed 64 bit at address dst to signed 64 bit at address a
+            set signed 64 bit at address (dst wrapping plus 8) to signed 64 bit at address (a wrapping plus 8)
+            set signed 64 bit at address (dst wrapping plus 16) to 0
+            finish with 1
+        set na to run text_size with t: a
+        set n to na wrapping plus nb
+        if n is more than 14:
+            finish with 0
+        if (address at address (a wrapping plus 16)) is 0:
+            if (address at address (b wrapping plus 16)) is 0:
+                run join_words with dst: dst, a: a, b: b, na: na, n: n
+                finish with 1
+        set pa to run text_bytes with t: a
+        set pb to run text_bytes with t: b
+        set ca to run text_chars with t: a
+        set cb to run text_chars with t: b
+        set chars to ca wrapping plus cb
+        # `dst` may be where `a` or `b` is (`set a to a + x`): bytes kept
+        # in the value there are read before they are written over. `a`
+        # kept there is already in place, and its padding zero.
+        if dst is a:
+            if (address at address (a wrapping plus 16)) is 0:
+                set unsigned 8 bit at address dst to n
+                set unsigned 8 bit at address (dst wrapping plus 1) to chars
+                run copy_short with dst: dst wrapping plus (na wrapping plus 2), src: pb, n: nb
+                finish with 1
+        if dst is b:
+            if (address at address (b wrapping plus 16)) is 0:
+                finish with 0
+        set signed 64 bit at address dst to 0
+        set signed 64 bit at address (dst wrapping plus 8) to 0
+        set signed 64 bit at address (dst wrapping plus 16) to 0
+        set unsigned 8 bit at address dst to n
+        set unsigned 8 bit at address (dst wrapping plus 1) to chars
+        run copy_short with dst: dst wrapping plus 2, src: pa, n: na
+        run copy_short with dst: dst wrapping plus (na wrapping plus 2), src: pb, n: nb
+        finish with 1
+
+# `a + b` of two texts into `dst` (`k_concat`).
+flow k_concat dst as address and a as address and b as address, exported as "k_concat":
+    unsafe:
+        set done to run concat_short with dst: dst, a: a, b: b
+        if done is 0:
+            run concat_slow with dst: dst, a: a, b: b
+
+# `a + b` into `dst`, the text at `a` handed over (`k_concat_take`,
+# `Text::concat_taken`): as [k_concat] when `a` is kept in the value (it
+# holds nothing to give back). A view is Rust's, which appends to its
+# string in place when nothing else holds it.
+flow k_concat_take dst as address and a as address and b as address, exported as "k_concat_take":
+    unsafe:
+        set done to 0
+        if (address at address (a wrapping plus 16)) is 0:
+            set done to run concat_short with dst: dst, a: a, b: b
+        if done is 0:
+            run concat_take_slow with dst: dst, a: a, b: b

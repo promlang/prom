@@ -483,7 +483,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_part_text as *const u8,
         k_char_test as *const u8,
         kfns.text_test as *const u8,
-        k_concat as *const u8,
+        kfns.concat as *const u8,
         k_new_block as *const u8,
         k_widen as *const u8,
         k_push as *const u8,
@@ -492,7 +492,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_split as *const u8,
         k_lines as *const u8,
         k_track as *const u8,
-        k_concat_take as *const u8,
+        kfns.concat_take as *const u8,
         kfns.text_of_int as *const u8,
         kfns.integer_of as *const u8,
         k_option_block as *const u8,
@@ -868,27 +868,6 @@ unsafe extern "C" fn k_char_test(t: *const Text, f: i64) -> i64 {
     };
     // SAFETY: a text of the frame.
     i64::from(char_test(f, unsafe { &*t }))
-}
-
-/// `a + b` of two texts, into `dst`.
-unsafe extern "C" fn k_concat(dst: *mut Text, a: *const Text, b: *const Text) {
-    // SAFETY: two texts of the frame, room for one.
-    unsafe {
-        let mut t = (*a).clone();
-        t.push_str((*b).as_str());
-        std::ptr::write(dst, t);
-    }
-}
-
-/// `a + b` into `dst`, the text at `a` handed over (its register holds
-/// nothing after): appended to in place when nothing else holds its
-/// string (`Text::concat_taken`).
-unsafe extern "C" fn k_concat_take(dst: *mut Text, a: *const Text, b: *const Text) {
-    // SAFETY: two texts of the frame, the first one's given; room for one.
-    unsafe {
-        let t = std::ptr::read(a).concat_taken(&*b);
-        std::ptr::write(dst, t);
-    }
 }
 
 /// `a + b` of bytes into `dst` (`add b to a`, `KFn::BytesConcat`), `a`

@@ -24,6 +24,9 @@ pub(crate) type TextOfInt = unsafe extern "C" fn(*mut Text, i64);
 /// `k_integer_of`: `integer_of t` into an optional integer (see
 /// [`rust_integer_of`]).
 pub(crate) type IntegerOf = unsafe extern "C" fn(*mut u8, *const Text, u64, u64);
+/// `k_concat` (the texts at the second and third addresses lent) and
+/// `k_concat_take` (the second given): `a + b` into the first.
+pub(crate) type Concat = unsafe extern "C" fn(*mut Text, *const Text, *const Text);
 
 /// The kernel functions written in prom, as they are called.
 pub(crate) struct Kernel {
@@ -31,6 +34,8 @@ pub(crate) struct Kernel {
     pub text_test: TextTest,
     pub text_of_int: TextOfInt,
     pub integer_of: IntegerOf,
+    pub concat: Concat,
+    pub concat_take: Concat,
 }
 
 /// Whether `PROM_KERNEL=rust` puts the Rust functions back.
@@ -49,6 +54,8 @@ pub(crate) fn kernel() -> &'static Kernel {
             text_test: pick("k_text_test", rust, rust_text_test as TextTest),
             text_of_int: pick("k_text_of_int", rust, rust_text_of_int as TextOfInt),
             integer_of: pick("k_integer_of", rust, rust_integer_of as IntegerOf),
+            concat: pick("k_concat", rust, rust_concat as Concat),
+            concat_take: pick("k_concat_take", rust, rust_concat_take as Concat),
         }
     })
 }
@@ -104,6 +111,50 @@ unsafe extern "C" fn rust_integer_of(dst: *mut u8, t: *const Text, shape: u64, s
             None => *dst.add(flag) = 1,
         }
     }
+}
+
+/// [`Concat`] in Rust, `a` lent: its copy, `b` appended.
+unsafe extern "C" fn rust_concat(dst: *mut Text, a: *const Text, b: *const Text) {
+    // SAFETY: two texts, room for one, as the caller promises.
+    unsafe {
+        let mut t = (*a).clone();
+        t.push_str((*b).as_str());
+        std::ptr::write(dst, t);
+    }
+}
+
+/// [`Concat`] in Rust, `a` given (`Text::concat_taken`): appended to in
+/// place when nothing else holds its string.
+unsafe extern "C" fn rust_concat_take(dst: *mut Text, a: *const Text, b: *const Text) {
+    // SAFETY: two texts, the first given; room for one.
+    unsafe {
+        let t = std::ptr::read(a).concat_taken(&*b);
+        std::ptr::write(dst, t);
+    }
+}
+
+/// For kernel.prom (`concat_slow`): [`rust_concat`].
+///
+/// # Safety
+///
+/// As [`rust_concat`].
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prom_kernel_concat(dst: *mut Text, a: *const Text, b: *const Text) {
+    // SAFETY: as the caller promises.
+    unsafe { rust_concat(dst, a, b) }
+}
+
+/// For kernel.prom (`concat_take_slow`): [`rust_concat_take`].
+///
+/// # Safety
+///
+/// As [`rust_concat_take`].
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prom_kernel_concat_take(dst: *mut Text, a: *const Text, b: *const Text) {
+    // SAFETY: as the caller promises.
+    unsafe { rust_concat_take(dst, a, b) }
 }
 
 /// For kernel.prom (`text_of_long`): `text_of n` of a number of 15
@@ -170,7 +221,14 @@ mod tests {
     /// The prom kernel, as linked into prom; `None` (and the test passes)
     /// where no code is linked, and then there must be none.
     fn linked() -> Option<Kernel> {
-        let all = ["k_text_eq", "k_text_test", "k_text_of_int", "k_integer_of"];
+        let all = [
+            "k_text_eq",
+            "k_text_test",
+            "k_text_of_int",
+            "k_integer_of",
+            "k_concat",
+            "k_concat_take",
+        ];
         let found: Vec<_> = all.iter().map(|s| crate::selfhost::exported(s)).collect();
         if found.iter().all(Option::is_none) {
             assert!(
@@ -187,6 +245,8 @@ mod tests {
             text_test: pick("k_text_test", false, rust_text_test as TextTest),
             text_of_int: pick("k_text_of_int", false, rust_text_of_int as TextOfInt),
             integer_of: pick("k_integer_of", false, rust_integer_of as IntegerOf),
+            concat: pick("k_concat", false, rust_concat as Concat),
+            concat_take: pick("k_concat_take", false, rust_concat_take as Concat),
         })
     }
 
@@ -501,6 +561,171 @@ mod tests {
         assert!(found > 100_000, "{found}");
     }
 
+    /// The count of the shared string of `t`, if it is a view.
+    fn count_of(t: &Text) -> Option<i64> {
+        let data = unsafe { ((t as *const Text as *const u8).add(16) as *const *const i64).read() };
+        // SAFETY: a view's string starts with its count.
+        (!data.is_null()).then(|| unsafe { data.read() })
+    }
+
+    /// Makes the string of the view `t` counted by one thread alone: a
+    /// count of 1 (`value::count`), as a string no other thread sees.
+    fn make_local(t: &Text) {
+        let data = unsafe { ((t as *const Text as *const u8).add(16) as *const *mut i64).read() };
+        assert!(!data.is_null());
+        // SAFETY: a view's string starts with its count; this test's alone.
+        unsafe { data.write(1) };
+    }
+
+    /// A text as `k_text_eq` and the tests compare it: its two words when
+    /// kept in the value, else its string; and whether it is a view.
+    fn whole(t: &Text) -> (Option<[u64; 2]>, String, bool) {
+        (t.words(), t.as_str().to_string(), t.is_shared())
+    }
+
+    /// Texts of every kind for the texts' operations: [`texts`], parts of
+    /// [`pairs`], empty texts, and shared strings of each count: held once
+    /// by one thread (1), by several (above 1), shared between threads
+    /// (below 0), and never freed (0, constants).
+    fn kinds() -> Vec<Text> {
+        let mut all = texts();
+        for (t, needles) in pairs().into_iter().take(300) {
+            all.push(t);
+            all.extend(needles.into_iter().take(3));
+        }
+        let shared = Text::new("a text shared between threads, all ASCII".to_string());
+        let plain = Text::new("a text of one thread, é and ü in it".to_string());
+        make_local(&plain);
+        all.push(plain.clone());
+        all.push(plain.clone());
+        all.push(shared.clone());
+        all.push(Text::constant(
+            "a constant text of more than fourteen bytes",
+        ));
+        all.push(Text::from(""));
+        all
+    }
+
+    #[test]
+    fn concat_in_prom_is_the_rust_one() {
+        let Some(prom) = linked() else { return };
+        let all = kinds();
+        let mut pairs_seen = 0;
+        for a in &all {
+            for b in all.iter().step_by(3) {
+                let (ca, cb) = (count_of(a), count_of(b));
+                let mut x = std::mem::MaybeUninit::<Text>::uninit();
+                let mut y = std::mem::MaybeUninit::<Text>::uninit();
+                // SAFETY: two texts lent, room for one each.
+                let (want, got) = unsafe {
+                    rust_concat(x.as_mut_ptr(), a, b);
+                    (prom.concat)(y.as_mut_ptr(), a, b);
+                    (x.assume_init(), y.assume_init())
+                };
+                assert_eq!(
+                    whole(&got),
+                    whole(&want),
+                    "{:?} + {:?}",
+                    a.as_str(),
+                    b.as_str()
+                );
+                drop((want, got));
+                assert_eq!((count_of(a), count_of(b)), (ca, cb));
+                // Handed over: each side given its own copy.
+                let (a1, a2) = (Text::from(a.as_str()), Text::from(a.as_str()));
+                let (a1, a2) = if a.is_shared() {
+                    (a.clone(), a.clone())
+                } else {
+                    (a1, a2)
+                };
+                let (a1, a2) = (
+                    std::mem::ManuallyDrop::new(a1),
+                    std::mem::ManuallyDrop::new(a2),
+                );
+                let mut x = std::mem::MaybeUninit::<Text>::uninit();
+                let mut y = std::mem::MaybeUninit::<Text>::uninit();
+                // SAFETY: the first given, the second lent, room for one.
+                let (want, got) = unsafe {
+                    rust_concat_take(x.as_mut_ptr(), &*a1, b);
+                    (prom.concat_take)(y.as_mut_ptr(), &*a2, b);
+                    (x.assume_init(), y.assume_init())
+                };
+                assert_eq!(
+                    whole(&got),
+                    whole(&want),
+                    "{:?} + {:?}, taken",
+                    a.as_str(),
+                    b.as_str()
+                );
+                drop((want, got));
+                assert_eq!((count_of(a), count_of(b)), (ca, cb));
+                pairs_seen += 1;
+            }
+        }
+        assert!(pairs_seen > 100_000, "{pairs_seen}");
+        eprintln!("concat: {} texts, {pairs_seen} pairs", all.len());
+    }
+
+    /// `a + b` written where `a` or `b` is (`set a to a + x`, `set b to a +
+    /// b`, `set a to a + a`), lent and handed over: the same text as Rust
+    /// makes, read before it is written over.
+    #[test]
+    fn concat_in_place_in_prom_is_the_rust_one() {
+        let Some(prom) = linked() else { return };
+        let all = kinds();
+        let mut seen = 0;
+        type Join = unsafe extern "C" fn(*mut Text, *const Text, *const Text);
+        // Each of `a` and `b` in the slot where the result goes, or apart;
+        // a text in the slot is handed over to the call (the engines do not
+        // give it back after).
+        let run = |f: Join, a: &Text, b: &Text, into_a: bool, into_b: bool| -> Text {
+            let mut slot = std::mem::MaybeUninit::<Text>::uninit();
+            let p = slot.as_mut_ptr();
+            // SAFETY: the slot holds a text of its own before the call, and
+            // the text made after.
+            unsafe {
+                let held = if into_a { a } else { b };
+                std::ptr::write(p, held.clone());
+                let x: *const Text = if into_a { p } else { a };
+                let y: *const Text = if into_b { p } else { b };
+                f(p, x, y);
+                slot.assume_init()
+            }
+        };
+        for a in all.iter().step_by(2) {
+            for b in all.iter().step_by(5) {
+                for (into_a, into_b) in [(true, false), (false, true)] {
+                    let want = run(rust_concat, a, b, into_a, into_b);
+                    let got = run(prom.concat, a, b, into_a, into_b);
+                    assert_eq!(
+                        whole(&got),
+                        whole(&want),
+                        "{:?} + {:?} {into_a}",
+                        a.as_str(),
+                        b.as_str()
+                    );
+                    if into_a {
+                        let want = run(rust_concat_take, a, b, true, false);
+                        let got = run(prom.concat_take, a, b, true, false);
+                        assert_eq!(
+                            whole(&got),
+                            whole(&want),
+                            "{:?} + {:?}, taken",
+                            a.as_str(),
+                            b.as_str()
+                        );
+                    }
+                    seen += 1;
+                }
+            }
+            // `set a to a + a`.
+            let want = run(rust_concat, a, a, true, true);
+            let got = run(prom.concat, a, a, true, true);
+            assert_eq!(whole(&got), whole(&want), "{:?} twice", a.as_str());
+        }
+        assert!(seen > 100_000, "{seen}");
+    }
+
     /// Nanoseconds a call of `f` on each of `inputs` takes, the best of 15
     /// rounds of `rounds` passes.
     fn time<T>(inputs: &[T], rounds: usize, mut f: impl FnMut(&T) -> i64) -> f64 {
@@ -534,6 +759,8 @@ mod tests {
             text_test: rust_text_test,
             text_of_int: rust_text_of_int,
             integer_of: rust_integer_of,
+            concat: rust_concat,
+            concat_take: rust_concat_take,
         });
         let mut rng = Rng(7);
         let long = "héllo, a text longer than what is kept in place, wörld! ".repeat(4);
@@ -657,5 +884,71 @@ mod tests {
             let (r, p) = (run(&rust), run(&prom));
             eprintln!("integer_of    {name:12} rust {r:7.2} ns  prom {p:7.2} ns");
         }
+        // Texts made and given back: `a + b` of short texts, of a long
+        // one; a part of a text all ASCII, of one with accents.
+        let short: Vec<(Text, Text)> = (0..64)
+            .map(|k| {
+                (
+                    Text::from(&"abcdefgh"[..k % 8]),
+                    Text::from(&"xyz"[..k % 4]),
+                )
+            })
+            .collect();
+        let long_pairs: Vec<(Text, Text)> = views
+            .iter()
+            .map(|v| (v.clone(), Text::from("abc")))
+            .collect();
+        for (name, pairs) in [("short", &short), ("views", &long_pairs)] {
+            let run = |k: &Kernel| {
+                time(pairs, 5_000, |(a, b)| {
+                    let mut out = std::mem::MaybeUninit::<Text>::uninit();
+                    // SAFETY: two texts, room for one; dropped after.
+                    unsafe {
+                        (k.concat)(out.as_mut_ptr(), a, b);
+                        std::ptr::drop_in_place(out.as_mut_ptr());
+                    }
+                    0
+                })
+            };
+            let (r, p) = (run(&rust), run(&prom));
+            eprintln!("concat + drop {name:12} rust {r:7.2} ns  prom {p:7.2} ns");
+        }
+        // A text grown in place a byte at a time (`set line to line +
+        // "x"`), handed over each time, up to 8 bytes.
+        let grow = |k: &Kernel| {
+            let x = Text::from("x");
+            time(&[0u8], 200_000, |_| {
+                let mut slot = std::mem::MaybeUninit::<Text>::new(Text::from(""));
+                let p = slot.as_mut_ptr();
+                // SAFETY: the text in the slot handed over, the result
+                // written back there; dropped after.
+                unsafe {
+                    for _ in 0..8 {
+                        (k.concat_take)(p, p, &x);
+                    }
+                    std::ptr::drop_in_place(p);
+                }
+                0
+            }) / 8.0
+        };
+        let (r, p) = (grow(&rust), grow(&prom));
+        eprintln!("concat in place, grown     rust {r:7.2} ns  prom {p:7.2} ns");
+        let grow_lent = |k: &Kernel| {
+            let x = Text::from("x");
+            time(&[0u8], 200_000, |_| {
+                let mut slot = std::mem::MaybeUninit::<Text>::new(Text::from(""));
+                let p = slot.as_mut_ptr();
+                // SAFETY: as above; a text kept in the value holds nothing.
+                unsafe {
+                    for _ in 0..8 {
+                        (k.concat)(p, p, &x);
+                    }
+                    std::ptr::drop_in_place(p);
+                }
+                0
+            }) / 8.0
+        };
+        let (r, p) = (grow_lent(&rust), grow_lent(&prom));
+        eprintln!("concat in place, lent      rust {r:7.2} ns  prom {p:7.2} ns");
     }
 }

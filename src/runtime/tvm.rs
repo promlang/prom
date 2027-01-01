@@ -3665,15 +3665,23 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Concat { dst, a, b } => {
-                        let mut t = (*(fr.add(a as usize) as *const Text)).clone();
-                        t.push_str((*(fr.add(b as usize) as *const Text)).as_str());
-                        std::ptr::write(fr.add(dst as usize) as *mut Text, t);
+                        let (x, y) = (fr.add(a as usize), fr.add(b as usize));
+                        let d = fr.add(dst as usize) as *mut Text;
+                        (crate::runtime::kfns::kernel().concat)(
+                            d,
+                            x as *const Text,
+                            y as *const Text,
+                        );
                         continue;
                     }
                     Op::ConcatTake { dst, a, b } => {
-                        let x = std::ptr::read(fr.add(a as usize) as *const Text);
-                        let t = x.concat_taken(&*(fr.add(b as usize) as *const Text));
-                        std::ptr::write(fr.add(dst as usize) as *mut Text, t);
+                        let (x, y) = (fr.add(a as usize), fr.add(b as usize));
+                        let d = fr.add(dst as usize) as *mut Text;
+                        (crate::runtime::kfns::kernel().concat_take)(
+                            d,
+                            x as *const Text,
+                            y as *const Text,
+                        );
                         continue;
                     }
                     Op::Call { call } => {

@@ -13,7 +13,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   on texts, `text of` an integer and reading an integer from a text are
   written in `selfhost/kernel.prom`, compiled with prom into prom and
   used by both engines (the VM too, which kept the Rust functions until
-  now); `PROM_KERNEL=rust` puts the Rust ones back. Each gives the Rust
+  now); `PROM_KERNEL=rust` puts the Rust ones back. So is joining two
+  texts, when the result is short. Each gives the Rust
   function's answer on every input of a generated set, and is as fast or
   faster, but for long texts, where `contains` still calls Rust's vector
   search. Kernel code can now call other flows (put in place) and C

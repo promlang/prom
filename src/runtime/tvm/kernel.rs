@@ -303,9 +303,8 @@ impl<'p> Runtime<'p, '_> {
                 | KFn::SetIntAt(_) => return self.t_bytes_kernel(prog, fl, fr, f, dst, a),
                 KFn::Raw(code) => return self.t_raw_kernel(prog, fl, fr, code, dst, a),
                 KFn::Concat => {
-                    let mut t = fl.text(fr, a[0]).clone();
-                    t.push_str(fl.text(fr, a[1]).as_str());
-                    std::ptr::write(out as *mut Text, t);
+                    let (x, y) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
+                    (crate::runtime::kfns::kernel().concat)(out as *mut Text, x, y);
                 }
                 // The kernel functions written in prom (spec/system.md
                 // §14.4), as native code calls them.
