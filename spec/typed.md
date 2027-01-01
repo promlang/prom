@@ -17490,7 +17490,7 @@ with hovers, definitions, completions and outlines at each step; a copy
 of `selfhost/` with `parser.prom` and `lsp.prom` opened and edited,
 every kind of request on each; a file alone, garbage, UTF-16 positions,
 odd requests, `shutdown` and `exit`) replayed against release builds of
-main (59d06f5) and this branch: 632 messages, 1,425,084 bytes, the same
+main (59d06f5, and 4d8a4da after the rebase) and this branch: 628 messages from the server, 1,425,084 bytes, the same
 byte for byte, with the same exit codes and nothing on standard error
 (the notes of one check, compared in the order of their URIs). The
 sweep of §6.88 (the repository at 59d06f5 and v0.9.0, v0.12.0 and
@@ -17528,8 +17528,10 @@ what an editor waits for is the check, which is as fast. Starting is
 runs, empty caches).
 
 **Sizes.** `prom` 14,143,312 → 14,122,080 bytes (stripped 12,920,000 →
-12,952,448: the crates' code out, lsp_server.prom's in). The seed
-2,980,456 → 3,067,497 bytes (+87 kB, lsp_server.prom). The playground's
+12,952,448: the crates' code out, lsp_server.prom's in); rebased on
+PROM-191 (4d8a4da), 14,484,928 → 14,418,000 (stripped 13,250,368 →
+13,249,712). The seed 2,980,456 → 3,067,497 bytes (+87 kB,
+lsp_server.prom; on 4d8a4da 3,120,572 → 3,207,613). The playground's
 module after `wasm-opt -Oz` 2,326,832 → 2,326,875 bytes (brotli 801,794
 → 801,751): lsp_server.prom is not in it.
 
