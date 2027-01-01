@@ -17399,67 +17399,105 @@ brought (`crossbeam-channel`, `crossbeam-utils`, `fluent-uri`,
 `serde_repr`; about 24,000 lines of Rust in all). (§6.95 is PROM-191's.)
 
 **The server** (`lsp_server.serve`, run by `selfhost::lsp_server_run` on
-the large stack, like `prom serve`'s `serve.serve`). A task
-(`lsp_server.reader`) reads standard input 64 KiB at a time, splits it
-into messages by their headers (`Content-Length`, any case, the last one
-kept; a line that is not `name: value` is an error, as an end of input
-inside a body is; one between messages is the end), parses each body's
-JSON (`json_value`: a parser on `bytes`, 128 levels deep at most, with
-`serde_json`'s errors in its own words) and hands on a `message`
-(request, notification, response, with its id as JSON text) on a
-channel, closing it at the end or after `exit`. The server
+the large stack, like `prom serve`'s `serve.serve`). It reads standard
+input itself (`next_message`, with what is left to read in a `feed`):
+64 KiB at a time, split into messages by their headers
+(`Content-Length`, any case, the last one kept; a line that is not
+`name: value` is an error, as an end of input inside a body is; one
+between messages is the end); each body's JSON is parsed (`json_value`:
+a parser on `bytes`, 128 levels deep at most, with `serde_json`'s errors
+in its own words) into a `message` (request, notification, response,
+with its id as JSON text). After `exit`, at the end of the input, or
+after a message that cannot be read, nothing more is read. The server
 (`session`, then `serve_messages`) answers `initialize` with the
 capabilities and the version it is given, refuses any other request
 before it (-32002, `expected initialize request, got M`) and ignores
 other notifications, then waits for `initialized`. After it, each
 notification of a file (`didOpen`, `didChange`, `didSave`, `didClose`)
-is asked of the host; after an edit it waits for 80 ms without a
-message (`receive from incoming, waiting at most 80`) and asks for a
-check; a request checks first when an edit waits, and each request is
-asked of the host (`definition`, `hover`, `symbols`, `completion`;
-another method gets -32601). After a check the server tells the editor
-the problems of each file whose problems changed (`publish`: it keeps
-the JSON it last sent for each file, and sends `[]` for a file no longer
-reported on), in the order of their URIs (the Rust server's order was
-its hash map's). `shutdown` is answered with `null`; then `exit` ends
-it with exit code 0, as `exit` does at any time and as the end of input
-does after `initialized`. What `lsp-server` made an error is one: the
-server writes `prom lsp: ...` on standard error and ends with exit code
-1 (a message that cannot be read, the end of input before `initialized`,
-a message other than `exit` after `shutdown`, or no `exit` within 30 s).
+is asked of the host; after an edit it waits for 80 ms without a whole
+message (a read of standard input with the time left as its limit,
+system.md *As built (S9b)*; what came of a message stays for the next
+read) and asks for a check; a request checks first when an edit waits,
+and each request is asked of the host (`definition`, `hover`, `symbols`,
+`completion`; another method gets -32601). After a check the server
+tells the editor the problems of each file whose problems changed
+(`publish`: it keeps the JSON it last sent for each file, and sends `[]`
+for a file no longer reported on), in the order of their URIs (the Rust
+server's order was its hash map's). `shutdown` is answered with `null`;
+then `exit` ends it with exit code 0, as `exit` does at any time and as
+the end of input does after `initialized`. What `lsp-server` made an
+error is one: the server writes `prom lsp: ...` on standard error and
+ends with exit code 1 (a message that cannot be read, the end of input
+before `initialized`, a message other than `exit` after `shutdown`, or
+no `exit` within 30 s). Every end is the flow finishing with its code.
 
 **The host** (`lsp/mod.rs`, `Host`). It answers the server's questions
 (`lsp_server.asked`: what, the URI, the text, the position, a channel
-for the answer) on a thread of its own, as `prom serve`'s host runs
-flows: it keeps the open files, checks their projects with the front end
-written in prom and answers with `lsp.prom`'s flows, as before, and
-gives each answer's JSON (`lsp_server.answered`: whether an edit came
-in, the problems of each file after a check, and a request's result) as
-`serde_json` writes it, with its names in order, as `lsp-server` wrote
-`lsp-types`' values. The positions are the editor's UTF-16 ones
-(`lsp/pos.rs`), in types of its own in place of `lsp-types`'. The host
-also ends the process when the server must stop with the reader still
-waiting on standard input (`stop`): prom cannot stop a task blocked in
-a read, and a flow waits for its tasks as it finishes. A URI is checked
-by the characters it may hold (`valid_uri`) in place of `fluent-uri`'s
-parse; every URI an editor sends reads the same.
+for the answer) on the server's own thread: `asks` is a channel Rust
+answers (`Channel::answered_by`, value/task.rs), whose `send` gives the
+value to the host at once, which sends its answer on the question's
+channel before the send returns, so that the server's `receive` finds
+it there. No thread stands between the editor and the server, nor
+between the server and the host. The host keeps the open files, checks
+their projects with the front end written in prom and answers with
+`lsp.prom`'s flows, as before, and gives each answer's JSON
+(`lsp_server.answered`: whether an edit came in, the problems of each
+file after a check, and a request's result) as `serde_json` writes it,
+with its names in order, as `lsp-server` wrote `lsp-types`' values. The
+positions are the editor's UTF-16 ones (`lsp/pos.rs`), in types of its
+own in place of `lsp-types`'. A URI is checked by the characters it may
+hold (`valid_uri`) in place of `fluent-uri`'s parse; every URI an editor
+sends reads the same. A host that panics closes the question's channel:
+the server says `the host of prom lsp stopped answering` and stops.
+
+**As first built**, a task of the server read standard input and handed
+each message on, on a channel, and the host answered on a thread of its
+own: a request crossed two threads more than with `lsp-server` (about
+3 µs each, and as much again for a thread to wake), and hover and
+definition took 1.5 times main's time. A task waiting on standard input
+could not be stopped, so the host ended the process when the server had
+to stop first. Reads of standard input with a time limit (system.md
+*As built (S9b)*) let the server read it itself, and a channel Rust
+answers lets the host answer on the server's thread; both the task and
+the host's ending of the process are gone.
 
 **What stays in Rust, and why.** What a message asks (the open files,
 their checks, the answers, the positions: they were in Rust before, and
-`lsp.prom` has the answers since M10), the JSON inside an answer and a
-note, and ending the process. Writing the JSON of the answers in prom
-was built and measured first: it gave the same bytes, but the outline of
-a file of 250 flows (80 kB of JSON) took 1.4 ms to write, each name in
-quotes 0.3 µs and each range 0.6 µs, and `documentSymbol` took about
-1.7 times main's time. The
-JSON a message is read from, and the JSON around each answer (the ids,
-the errors, the notes), are prom's.
+`lsp.prom` has the answers since M10) and the JSON inside an answer and
+a note. Writing the JSON of the answers in prom was built and measured
+first: it gave the same bytes, but the outline of a file of 250 flows
+(80 kB of JSON) took 1.4 ms to write, each name in quotes 0.3 µs and
+each range 0.6 µs, and `documentSymbol` took about 1.7 times main's
+time. The JSON a message is read from, and the JSON around each answer
+(the ids, the errors, the notes), are prom's.
+
+**Timed reads of standard input** (`runtime/stdin.rs`). Standard input
+has a buffer of prom's own, which every read of it by a program uses
+(`read line from`, `read up to n bytes from`, `read all of`). With `,
+waiting at most d` the read waits until `d` from its start: on Unix with
+`poll` on descriptor 0 before each read of it; on Windows by a thread
+that reads standard input once the first read with a limit is asked for
+(then every read takes what it read); without either (WASI) a limit is
+refused. What came before the limit ran out stays in the buffer: a line
+without its end, the input before its end. A read that ran out fails
+with kind `"timed out"`; at the end of the input reads give nothing at
+once. The system operations are those of §6.94 (`read up to bytes from,
+waiting at most` and the others, already there for connections): the
+run checks the stream, no format changes. tests/engines.rs
+`timed_reads_of_standard_input_on_every_engine` runs a program on the
+VM, with every value `dyn` and natively that reads with a limit before
+any input (timed out), a part of what it asks for (`ab` of 100 bytes), a
+line whose end has not come (timed out, then the line once it came,
+`\r\n` taken off), what is left at the end of the input, the end (no
+bytes, twice, the second with `read all of`), and a write to standard
+output with a limit (`"not valid"`); the program says when to write, so
+that no answer hangs on how fast the machine is.
 
 **Nothing new in the language.** The server's loops are `for each round
 from 1 to` 2^62, since `repeat while` counts its rounds (core.md §5.11);
-its waits for a message and for the host have a limit (an hour, taken
-again) so that the deadlock watch never counts them, as the reader's
-wait on standard input is not counted (system.md §12). A JSON text is
+its wait for the host has a limit (an hour, taken again) so that the
+deadlock watch never counts it (the host answers at once), and its
+waits on standard input are not counted (system.md §12). A JSON text is
 read with `position of` (its closing quote, skipping those after an odd
 number of `\`) and `split by` (its escapes, a kind at a time; a `\u`
 escape alone is read byte by byte), so that a file's text, sent whole

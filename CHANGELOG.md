@@ -8,6 +8,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Reads of standard input with a time limit (PROM-186, M12 S9b;
+  spec/system.md *As built (S9b)*): `read up to n bytes from standard
+  input, waiting at most d`, and `read line from` and `read all of`
+  standard input with `, waiting at most d`, on both engines and in
+  executables. The limit is for the whole read; one that runs out fails
+  with kind `"timed out"` and keeps what came for the next read. Before,
+  a limit was refused on any stream but a connection.
 - `unsafe`: raw memory and calls to C, for the runtime written in prom
   (PROM-191, M12 S10; spec/core.md §5.23, spec/system.md §14,
   spec/typed.md §6.95). Only in the modules `[permissions] unsafe` lists
@@ -201,7 +208,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   to the protocol's order, waits for the editor to pause before a check,
   and writes every answer and note byte for byte as before, with the
   same exit codes. What a message asks (the open files, their checks,
-  the answers and their JSON) stays in Rust. The Rust crates
+  the answers and their JSON) stays in Rust, and answers on the server's
+  own thread: no thread stands between the editor and the server. The Rust crates
   `lsp-server` and `lsp-types` are no longer used, nor
   `crossbeam-channel`, `crossbeam-utils`, `fluent-uri` and `serde_repr`,
   which only they brought. An error before `initialize` now says

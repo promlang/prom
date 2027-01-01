@@ -1671,8 +1671,9 @@ has the rest):
   `lsp-server` and `lsp-types` did: the same bytes for every answer and
   note, the same exit codes. What a message asks (the open files, the
   check of their projects, the answers of `lsp.prom` and the editor's
-  UTF-16 positions) is the host's, asked on a channel as `prom serve`'s
-  runs are; both crates are gone.
+  UTF-16 positions) is the host's, asked on a channel that Rust answers
+  as each question is sent, on the server's own thread
+  (`Channel::answered_by`); both crates are gone.
 - **What stays in Rust, and why.** Besides what a message asks, the host
   writes the JSON inside an answer (a hover, a place, the symbols of a
   file, what can be written at a place) and the problems of each file,
@@ -1692,10 +1693,10 @@ has the rest):
   uses: on Unix a read with a limit waits with `poll` on it; on Windows
   the first read with a limit starts a thread that reads standard input
   from then on; WASI refuses a limit; the playground has no standard
-  input, as before. With it the server needs no task to read for it, and
-  no thread between the editor and itself; as first built it had one,
-  whose messages reached the server on a channel, and hover and
-  definition were 1.5 times main's time.
+  input, as before. With it the server needs no task to read for it;
+  as first built it had one, whose messages reached the server on a
+  channel, and a host on a thread of its own, and hover and definition
+  were 1.5 times main's time.
 - **Nothing new in the language.** JSON is read by a parser written in
   prom on `bytes` (`position of` finds the end of a text and `split by`
   reads its escapes a kind at a time, so a file's text, sent whole on
