@@ -11,15 +11,92 @@
 //! is "nothing here".
 
 use super::Analysis;
-use super::pos::LineIndex;
+use super::pos::{LineIndex, Range, write_json_text};
 use crate::project::Project;
 use crate::selfhost;
 use crate::span::SourceFile;
 use crate::value::Value;
-use lsp_types::{
-    CompletionItem, CompletionItemKind, DocumentSymbol, MarkupContent, MarkupKind, SymbolKind,
-};
 use std::path::PathBuf;
+
+/// A symbol of a file, for the editor's outline (the protocol's
+/// `DocumentSymbol`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    pub detail: Option<String>,
+    /// The protocol's number for its kind (`SymbolKind`).
+    pub kind: i64,
+    pub range: Range,
+    pub selection_range: Range,
+    pub children: Option<Vec<Symbol>>,
+}
+
+impl Symbol {
+    /// The protocol's `DocumentSymbol` written as JSON text at the end of
+    /// `out`, as `lsp-types` wrote it: its names in order, what is not
+    /// there left out.
+    pub fn write_json(&self, out: &mut String) {
+        out.push('{');
+        if let Some(c) = &self.children {
+            out.push_str("\"children\":");
+            write_all(out, c, Symbol::write_json);
+            out.push(',');
+        }
+        if let Some(d) = &self.detail {
+            out.push_str("\"detail\":");
+            write_json_text(out, d);
+            out.push(',');
+        }
+        out.push_str("\"kind\":");
+        out.push_str(&self.kind.to_string());
+        out.push_str(",\"name\":");
+        write_json_text(out, &self.name);
+        out.push_str(",\"range\":");
+        self.range.write_json(out);
+        out.push_str(",\"selectionRange\":");
+        self.selection_range.write_json(out);
+        out.push('}');
+    }
+}
+
+/// `all` as a JSON array at the end of `out`, each written by `one`.
+pub fn write_all<T>(out: &mut String, all: &[T], one: fn(&T, &mut String)) {
+    out.push('[');
+    for (k, x) in all.iter().enumerate() {
+        if k > 0 {
+            out.push(',');
+        }
+        one(x, out);
+    }
+    out.push(']');
+}
+
+/// What can be written at a place (the protocol's `CompletionItem`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub label: String,
+    /// The protocol's number for its kind (`CompletionItemKind`).
+    pub kind: i64,
+    pub detail: Option<String>,
+}
+
+impl Item {
+    /// The protocol's `CompletionItem` written as JSON text at the end of
+    /// `out`, as `lsp-types` wrote it.
+    pub fn write_json(&self, out: &mut String) {
+        out.push('{');
+        if let Some(d) = &self.detail {
+            out.push_str("\"detail\":");
+            write_json_text(out, d);
+            out.push(',');
+        }
+        out.push_str("\"kind\":");
+        out.push_str(&self.kind.to_string());
+        out.push_str(",\"label\":");
+        write_json_text(out, &self.label);
+        out.push('}');
+    }
+}
 
 /// Where "go to definition" leads.
 #[derive(Debug, PartialEq)]
@@ -136,7 +213,7 @@ pub fn hover(
 }
 
 /// The symbols of module `m`.
-pub fn symbols(a: &Analysis, m: usize, ix: &LineIndex) -> Result<Vec<DocumentSymbol>, String> {
+pub fn symbols(a: &Analysis, m: usize, ix: &LineIndex) -> Result<Vec<Symbol>, String> {
     let got = selfhost::lsp_run(
         "symbols_of",
         vec![("w", a.workspace.clone()), ("m", Value::Int(m as i64 + 1))],
@@ -158,7 +235,7 @@ pub fn completion(
     m: usize,
     offset: usize,
     before: &str,
-) -> Result<Vec<CompletionItem>, String> {
+) -> Result<Vec<Item>, String> {
     let got = ask(
         a,
         "completion_at",
@@ -170,20 +247,12 @@ pub fn completion(
     Ok(texts
         .chunks(2)
         .zip(numbers.chunks(2))
-        .map(|(t, n)| CompletionItem {
+        .map(|(t, n)| Item {
             label: t[0].to_string(),
-            kind: Some(completion_kind(n[0])),
+            kind: completion_kind(n[0]),
             detail: (n[1] == 1).then(|| t[1].to_string()),
-            ..Default::default()
         })
         .collect())
-}
-
-pub fn markdown(value: String) -> MarkupContent {
-    MarkupContent {
-        kind: MarkupKind::Markdown,
-        value,
-    }
 }
 
 /// Runs `flow` on the project, module `m` and the place of byte `offset`.
@@ -226,7 +295,7 @@ fn symbol(
     at: &mut usize,
     file: &SourceFile,
     ix: &LineIndex,
-) -> DocumentSymbol {
+) -> Symbol {
     let k = *at;
     let n = &numbers[k * 7..k * 7 + 7];
     let range = |start: i64, end: i64| ix.range(offset_of(file, start), offset_of(file, end));
@@ -239,48 +308,34 @@ fn symbol(
                 .collect(),
         ),
     };
-    #[allow(deprecated)]
-    DocumentSymbol {
+    Symbol {
         name: texts[k * 2].to_string(),
         detail: (n[1] == 1).then(|| texts[k * 2 + 1].to_string()),
         kind: symbol_kind(n[0]),
-        tags: None,
-        deprecated: None,
         range: range(n[2], n[3]),
         selection_range: range(n[4], n[5]),
         children,
     }
 }
 
-/// A symbol's kind by its number (`lsp.symbol`).
-fn symbol_kind(n: i64) -> SymbolKind {
+/// A symbol's kind by its number (`lsp.symbol`), which is the protocol's:
+/// file 1, module 2, method 6, field 8, enum 10, function 12, enum member
+/// 22, struct 23; any other is an event (24).
+fn symbol_kind(n: i64) -> i64 {
     match n {
-        1 => SymbolKind::FILE,
-        2 => SymbolKind::MODULE,
-        6 => SymbolKind::METHOD,
-        8 => SymbolKind::FIELD,
-        10 => SymbolKind::ENUM,
-        12 => SymbolKind::FUNCTION,
-        22 => SymbolKind::ENUM_MEMBER,
-        23 => SymbolKind::STRUCT,
-        _ => SymbolKind::EVENT,
+        1 | 2 | 6 | 8 | 10 | 12 | 22 | 23 => n,
+        _ => 24,
     }
 }
 
-/// An item's kind by its number (`lsp.item`).
-fn completion_kind(n: i64) -> CompletionItemKind {
+/// An item's kind by its number (`lsp.item`), which is the protocol's:
+/// function 3, field 5, variable 6, module 9, enum 13, file 17, enum
+/// member 20, constant 21, struct 22, type parameter 25; any other is a
+/// keyword (14).
+fn completion_kind(n: i64) -> i64 {
     match n {
-        3 => CompletionItemKind::FUNCTION,
-        5 => CompletionItemKind::FIELD,
-        6 => CompletionItemKind::VARIABLE,
-        9 => CompletionItemKind::MODULE,
-        13 => CompletionItemKind::ENUM,
-        17 => CompletionItemKind::FILE,
-        20 => CompletionItemKind::ENUM_MEMBER,
-        21 => CompletionItemKind::CONSTANT,
-        22 => CompletionItemKind::STRUCT,
-        25 => CompletionItemKind::TYPE_PARAMETER,
-        _ => CompletionItemKind::KEYWORD,
+        3 | 5 | 6 | 9 | 13 | 17 | 20 | 21 | 22 | 25 => n,
+        _ => 14,
     }
 }
 

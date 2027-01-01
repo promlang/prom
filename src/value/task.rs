@@ -349,7 +349,16 @@ struct ChannelCore {
     /// `holding n`: at most `n` values waiting.
     room: Option<usize>,
     watch: Arc<Watch>,
+    /// A channel Rust answers (`Channel::answered_by`): what is sent is
+    /// given to this at once, on the sender's thread. Never in
+    /// WebAssembly, where no host answers.
+    #[cfg(not(target_arch = "wasm32"))]
+    host: Option<Host>,
 }
+
+/// What Rust does with each value sent on a channel it answers.
+#[cfg(not(target_arch = "wasm32"))]
+type Host = Arc<dyn Fn(Value) + Send + Sync>;
 
 struct ChannelState {
     items: VecDeque<Value>,
@@ -393,6 +402,24 @@ impl Channel {
             cv: Condvar::new(),
             room,
             watch: watch_here(),
+            #[cfg(not(target_arch = "wasm32"))]
+            host: None,
+        }))
+    }
+
+    /// A channel whose values Rust takes as they are sent: `send` calls
+    /// `host` with the value, on the thread that sends, and nothing waits
+    /// in the channel. A host that runs flows for a selfhost program
+    /// (`prom lsp`) answers it this way on the program's own thread, with
+    /// no thread between them (spec/typed.md §6.98). Closed, it takes no
+    /// more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn answered_by(host: impl Fn(Value) + Send + Sync + 'static) -> Channel {
+        let c = Channel::new(None);
+        let core = Arc::into_inner(c.0).expect("a new channel has one handle");
+        Channel(Arc::new(ChannelCore {
+            host: Some(Arc::new(host)),
+            ..core
         }))
     }
 
@@ -405,6 +432,14 @@ impl Channel {
     /// room first. `at` says where, for the message of a deadlock.
     pub fn send(&self, v: Value, at: &str) -> Result<bool, Halt> {
         let c = &*self.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(host) = &c.host {
+            if lock(&c.st).closed {
+                return Ok(false);
+            }
+            host(v);
+            return Ok(true);
+        }
         let mut st = lock(&c.st);
         loop {
             if st.closed {
@@ -909,6 +944,25 @@ impl std::fmt::Debug for Cell {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// A channel Rust answers takes each value as it is sent, on the
+    /// sender's thread, and none once closed.
+    #[test]
+    fn a_channel_rust_answers_takes_values_at_once() {
+        let here = std::thread::current().id();
+        let got = Arc::new(Mutex::new(vec![]));
+        let seen = got.clone();
+        let c = Channel::answered_by(move |v| {
+            assert_eq!(std::thread::current().id(), here);
+            seen.lock().unwrap().push(v);
+        });
+        assert!(c.send(Value::Int(1), "test").unwrap());
+        assert!(c.send(Value::Int(2), "test").unwrap());
+        assert_eq!(got.lock().unwrap().len(), 2);
+        c.close();
+        assert!(!c.send(Value::Int(3), "test").unwrap());
+        assert_eq!(got.lock().unwrap().len(), 2);
+    }
 
     /// A receive with a time limit wakes when a value is sent, not when
     /// its time runs out: the watch does not count it, but a send wakes it

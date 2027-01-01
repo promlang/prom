@@ -1,0 +1,917 @@
+# `prom lsp`'s side of the Language Server Protocol, written in prom: it
+# reads the editor's messages from standard input, each a `Content-Length`
+# header and a JSON body, writes the answers and notes on standard output,
+# and keeps to the protocol's order (`initialize`, `initialized`, ...,
+# `shutdown`, `exit`). It reads and writes what the Rust crates
+# `lsp-server` and `lsp-types` did before it (prom 0.17): the same bytes
+# for every answer and note, and the same exit codes (spec/typed.md
+# §6.98).
+#
+# The server reads standard input itself (`next_message`) and takes the
+# messages one at a time (`serve_messages`). After an edit it waits for
+# the editor to pause, 80 ms without a whole message (a read of standard
+# input with a time limit), before it checks again; a request checks
+# first when an edit is waiting. It tells the editor the problems of a
+# file when they changed.
+#
+# What a message asks is the host's: prom (src/lsp/mod.rs) keeps the open
+# files, checks their projects with the front end written in prom, and
+# answers with the flows of lsp.prom. The server asks on the channel
+# `asks`, which the host answers as each question is sent, on the
+# server's own thread, on the channel the question gives, with the JSON
+# of the answer (a hover, a definition, the symbols of a file, what can
+# be written at a place) and of each file's problems, which this file
+# writes inside its messages: building that much text is several times
+# slower in prom than in Rust for now (spec/typed.md §6.98).
+
+
+# ----- what the server is given and asks -----
+
+# What `prom lsp` was started with.
+given has:
+    name: text     "the server's name"
+    version: text  "prom's version"
+
+# What the server asks the host.
+asked has:
+    what: text         "`open`, `change`, `save`, `close`, `check`, `definition`, `hover`, `symbols` or `completion`"
+    uri: text          "the file's URI"
+    body: text         "the text of a file opened or changed"
+    line: integer      "a request's position: its line from 0"
+    character: integer "and its column from 0, in UTF-16 units"
+    back: channel of answered
+
+# The problems of a file after a check.
+published has:
+    uri: text
+    diagnostics: text  "their JSON"
+
+# What the host answers.
+answered has:
+    dirty: yes/no      "an edit came in: the files are to be checked again"
+    checked: yes/no    "they were checked: `published` has the problems of every file reported on"
+    published: list of published
+    result: text       "a request's answer, as JSON: `null` when there is none"
+
+
+# ----- JSON -----
+
+# A JSON value.
+json has:
+    kind: text           "`object`, `array`, `text`, `number`, `true`, `false` or `null`"
+    text: text           "a text's value, or a number as it is written"
+    names: list of text  "an object's names, in order"
+    items: list of json  "an object's values, in the order of its names, or an array's items"
+
+# What reading a JSON value gave, and the byte after it.
+json_read has:
+    ok: yes/no
+    value: json
+    next: integer
+    problem: text
+
+# What reading a JSON text gave, and the byte after its closing quote.
+text_read has:
+    ok: yes/no
+    value: text
+    next: integer
+    problem: text
+
+flow json_null, gives json:
+    finish with json { kind: "null", text: "", names: an empty list, items: an empty list }
+
+flow json_failed why as text, gives json_read:
+    set none to run json_null
+    finish with json_read { ok: no, value: none, next: 0, problem: why }
+
+flow json_done value as json and next as integer, gives json_read:
+    finish with json_read { ok: yes, value: value, next: next, problem: "" }
+
+flow text_failed why as text, gives text_read:
+    finish with text_read { ok: no, value: "", next: 0, problem: why }
+
+# The first byte at or after `at` that is not white space.
+flow skip_space data as bytes and at as integer, gives integer:
+    set i to at
+    set n to count of data
+    repeat while i is at most n and (byte i of data) is one of 32, 10, 13, 9:
+        set i to i + 1
+    finish with i
+
+# The JSON value at byte `at` of `data`, after any white space, read as
+# `serde_json` reads one: at most 128 arrays and objects deep.
+flow json_value data as bytes and at as integer and depth as integer, gives json_read:
+    set i to run skip_space with data: data, at: at
+    if i is more than count of data:
+        finish with run json_failed with why: "the value is missing"
+    set c to byte i of data
+    if c is 34:
+        set t to run json_text with data: data, at: i + 1
+        if not ok of t:
+            finish with run json_failed with why: problem of t
+        finish with run json_done with value: json { kind: "text", text: value of t, names: an empty list, items: an empty list }, next: next of t
+    if c is 123 or c is 91:
+        if depth is 128:
+            finish with run json_failed with why: "more than 128 arrays and objects inside each other"
+        if c is 123:
+            finish with run json_object with data: data, at: i + 1, depth: depth + 1
+        finish with run json_array with data: data, at: i + 1, depth: depth + 1
+    if c is 45 or (c is at least 48 and c is at most 57):
+        finish with run json_number with data: data, at: i
+    when c is 116:
+        finish with run json_word with data: data, at: i, word: "true"
+    when c is 102:
+        finish with run json_word with data: data, at: i, word: "false"
+    when c is 110:
+        finish with run json_word with data: data, at: i, word: "null"
+    otherwise:
+        finish with run json_failed with why: "a value was expected"
+
+flow json_word data as bytes and at as integer and word as text, gives json_read:
+    set w to word as bytes
+    set got to bytes at to at + count of w - 1 of data
+    if not (got is w):
+        finish with run json_failed with why: "a value was expected"
+    finish with run json_done with value: json { kind: word, text: "", names: an empty list, items: an empty list }, next: at + count of w
+
+# A number as JSON writes one: `-`, an integer without zeros in front, a
+# fraction, an exponent.
+flow json_number data as bytes and at as integer, gives json_read:
+    set n to count of data
+    set i to at
+    if byte i of data is 45:
+        set i to i + 1
+    set digits_at to i
+    set i to run digits_from with data: data, at: i
+    if i is digits_at:
+        finish with run json_failed with why: "a number has no digits"
+    if byte digits_at of data is 48 and i is more than digits_at + 1:
+        finish with run json_failed with why: "a number starts with 0"
+    if i is at most n and byte i of data is 46:
+        set after to run digits_from with data: data, at: i + 1
+        if after is i + 1:
+            finish with run json_failed with why: "a number has no digits after its point"
+        set i to after
+    if i is at most n and (byte i of data) is one of 101, 69:
+        set i to i + 1
+        if i is at most n and (byte i of data) is one of 43, 45:
+            set i to i + 1
+        set after to run digits_from with data: data, at: i
+        if after is i:
+            finish with run json_failed with why: "a number has no digits in its exponent"
+        set i to after
+    set written to bytes at to i - 1 of data as text
+    finish with run json_done with value: json { kind: "number", text: written otherwise "", names: an empty list, items: an empty list }, next: i
+
+# The first byte at or after `at` that is not a digit.
+flow digits_from data as bytes and at as integer, gives integer:
+    set i to at
+    set n to count of data
+    repeat while i is at most n and byte i of data is at least 48 and byte i of data is at most 57:
+        set i to i + 1
+    finish with i
+
+flow json_array data as bytes and at as integer and depth as integer, gives json_read:
+    set items to an empty list
+    set i to run skip_space with data: data, at: at
+    if i is at most count of data and byte i of data is 93:
+        finish with run json_done with value: json { kind: "array", text: "", names: an empty list, items: items }, next: i + 1
+    set going to yes
+    repeat while going:
+        set r to run json_value with data: data, at: i, depth: depth
+        if not ok of r:
+            finish with r
+        add value of r to items
+        set i to run skip_space with data: data, at: next of r
+        if i is more than count of data:
+            finish with run json_failed with why: "an array is not closed"
+        set c to byte i of data
+        if c is 93:
+            set going to no
+        else if c is 44:
+            set i to i + 1
+        else:
+            finish with run json_failed with why: "`,` or `]` was expected"
+    finish with run json_done with value: json { kind: "array", text: "", names: an empty list, items: items }, next: i + 1
+
+flow json_object data as bytes and at as integer and depth as integer, gives json_read:
+    set names to an empty list
+    set items to an empty list
+    set i to run skip_space with data: data, at: at
+    if i is at most count of data and byte i of data is 125:
+        finish with run json_done with value: json { kind: "object", text: "", names: names, items: items }, next: i + 1
+    set going to yes
+    repeat while going:
+        if i is more than count of data or byte i of data is not 34:
+            finish with run json_failed with why: "a name in quotes was expected"
+        set name to run json_text with data: data, at: i + 1
+        if not ok of name:
+            finish with run json_failed with why: problem of name
+        set i to run skip_space with data: data, at: next of name
+        if i is more than count of data or byte i of data is not 58:
+            finish with run json_failed with why: "`:` was expected"
+        set r to run json_value with data: data, at: i + 1, depth: depth
+        if not ok of r:
+            finish with r
+        add value of name to names
+        add value of r to items
+        set i to run skip_space with data: data, at: next of r
+        if i is more than count of data:
+            finish with run json_failed with why: "an object is not closed"
+        set c to byte i of data
+        if c is 125:
+            set going to no
+        else if c is 44:
+            set i to run skip_space with data: data, at: i + 1
+        else:
+            finish with run json_failed with why: "`,` or `}` was expected"
+    finish with run json_done with value: json { kind: "object", text: "", names: names, items: items }, next: i + 1
+
+# The text whose first byte after its opening quote is at `at`. Its
+# closing quote is found with a search for the next quote, not byte by
+# byte, and its escapes are read a kind at a time, with `split by` and
+# `joined with`, so that a file's text, which the editor sends whole on
+# each edit, is read quickly.
+flow json_text data as bytes and at as integer, gives text_read:
+    set quote_mark to "\"" as bytes
+    set q to at
+    for each round from 1 to 4611686018427387903:
+        set found to position of quote_mark in data from q
+        if found is missing:
+            finish with run text_failed with why: "a text is not closed"
+        set q to found otherwise 0
+        # A quote after an odd number of `\` is part of the text.
+        set k to q - 1
+        repeat while k is at least at and byte k of data is 92:
+            set k to k - 1
+        if (q - 1 - k) mod 2 is 0:
+            set raw to bytes at to q - 1 of data as text
+            if raw is missing:
+                finish with run text_failed with why: "a text is not UTF-8"
+            set t to raw otherwise ""
+            if not (t contains "\\"):
+                finish with text_read { ok: yes, value: t, next: q + 1, problem: "" }
+            set read to run unescaped with t: t
+            finish with read with next: q + 1
+        set q to q + 1
+    finish with run text_failed with why: "a text is not closed"
+
+# `t`, the inside of a JSON text, with its escapes read: `\\` pairs
+# first, so that each part between them holds only escapes that start
+# with its own `\`.
+flow unescaped t as text, gives text_read:
+    set parts to an empty list
+    for each part in t split by "\\\\":
+        set r to run part_unescaped with t: part
+        if not ok of r:
+            finish with r
+        add value of r to parts
+    finish with text_read { ok: yes, value: parts joined with "\\", next: 0, problem: "" }
+
+flow part_unescaped t as text, gives text_read:
+    if not (t contains "\\"):
+        finish with text_read { ok: yes, value: t, next: 0, problem: "" }
+    if t contains "\\u":
+        set slow to run escapes_read with data: t as bytes
+        finish with slow
+    set r to t
+    if r contains "\\n":
+        set r to r split by "\\n" joined with "\n"
+    if r contains "\\\"":
+        set r to r split by "\\\"" joined with "\""
+    if r contains "\\t":
+        set r to r split by "\\t" joined with "\t"
+    if r contains "\\r":
+        set r to r split by "\\r" joined with "\r"
+    if r contains "\\/":
+        set r to r split by "\\/" joined with "/"
+    if r contains "\\b":
+        set r to r split by "\\b" joined with character of 8
+    if r contains "\\f":
+        set r to r split by "\\f" joined with character of 12
+    if r contains "\\":
+        finish with run text_failed with why: "an escape that is not JSON's"
+    finish with text_read { ok: yes, value: r, next: 0, problem: "" }
+
+# The escapes of `data` read one at a time, `\u` ones among them: `data`
+# has no `\\` pair (`unescaped`).
+flow escapes_read data as bytes, gives text_read:
+    set backslash to "\\" as bytes
+    set n to count of data
+    set i to 1
+    set out to empty bytes
+    for each round from 1 to 4611686018427387903:
+        set found to position of backslash in data from i
+        if found is missing:
+            set part to bytes i to n of data
+            add part to out
+            set read to out as text
+            if read is missing:
+                finish with run text_failed with why: "a text is not UTF-8"
+            finish with text_read { ok: yes, value: read otherwise "", next: 0, problem: "" }
+        set s to found otherwise 0
+        set part to bytes i to s - 1 of data
+        add part to out
+        if s is n:
+            finish with run text_failed with why: "an escape that is not JSON's"
+        set e to byte s + 1 of data
+        set i to s + 2
+        if e is 117:
+            set code to run hex_code with data: data, at: s + 2
+            set i to s + 6
+            if code is at least 56320 and code is at most 57343:
+                finish with run text_failed with why: "a lone trailing surrogate in a \\u escape"
+            if code is at least 55296 and code is at most 56319:
+                set low to -1
+                if i + 1 is at most n and byte i of data is 92 and byte i + 1 of data is 117:
+                    set low to run hex_code with data: data, at: i + 2
+                if low is less than 56320 or low is more than 57343:
+                    finish with run text_failed with why: "a lone leading surrogate in a \\u escape"
+                set code to 65536 + (code - 55296) * 1024 + low - 56320
+                set i to i + 6
+            if code is less than 0:
+                finish with run text_failed with why: "a \\u escape without four hex digits"
+            set written to character of code
+            add written as bytes to out
+        else if e is one of 34, 47:
+            add byte e to out
+        else if e is 98:
+            add byte 8 to out
+        else if e is 102:
+            add byte 12 to out
+        else if e is 110:
+            add byte 10 to out
+        else if e is 114:
+            add byte 13 to out
+        else if e is 116:
+            add byte 9 to out
+        else:
+            finish with run text_failed with why: "an escape that is not JSON's"
+    finish with run text_failed with why: "a text is not closed"
+
+# The number written in the four hex digits at `at`, or -1.
+flow hex_code data as bytes and at as integer, gives integer:
+    if at + 3 is more than count of data:
+        finish with -1
+    set code to 0
+    for each k from at to at + 3:
+        set c to byte k of data
+        set d to -1
+        if c is at least 48 and c is at most 57:
+            set d to c - 48
+        else if c is at least 97 and c is at most 102:
+            set d to c - 87
+        else if c is at least 65 and c is at most 70:
+            set d to c - 55
+        if d is -1:
+            finish with -1
+        set code to code * 16 + d
+    finish with code
+
+# The value of `name` in the object `v`, or missing.
+flow member v as json and name as text, gives json, optional:
+    if kind of v is not "object":
+        finish
+    set k to 0
+    for each n in names of v:
+        set k to k + 1
+        if n is name:
+            finish with item k of items of v
+    finish
+
+# The text at `name` in `v`, or missing when it is not a text.
+flow text_member v as json and name as text, gives text, optional:
+    set m to run member with v: v, name: name
+    if m is missing:
+        finish
+    set j to m otherwise v
+    if kind of j is not "text":
+        finish
+    finish with text of j
+
+# A whole number that is not negative (no point, no exponent), or -1.
+flow count_member v as json and name as text, gives integer:
+    set m to run member with v: v, name: name
+    if m is missing:
+        finish with -1
+    set j to m otherwise v
+    if kind of j is not "number" or text of j contains "." or text of j contains "e" or text of j contains "E":
+        finish with -1
+    set n to text of j as integer
+    if n is missing or (n otherwise -1) is less than 0:
+        finish with -1
+    finish with n otherwise -1
+
+# `t` as JSON writes a text: `"`, `\` and the characters below 32
+# escaped (`\n`, `\r`, `\t`, `\b`, `\f`, the others as `\u00xx`), all
+# else as it is.
+flow quoted t as text, gives text:
+    set b to t as bytes
+    set plain to yes
+    for each c in b:
+        if c is less than 32 or c is 34 or c is 92:
+            set plain to no
+    if plain:
+        finish with "\"" + t + "\""
+    set out to "\"" as bytes
+    set digits to "0123456789abcdef"
+    for each c in b:
+        if c is 34:
+            add "\\\"" as bytes to out
+        else if c is 92:
+            add "\\\\" as bytes to out
+        else if c is at least 32:
+            add byte c to out
+        else if c is 10:
+            add "\\n" as bytes to out
+        else if c is 13:
+            add "\\r" as bytes to out
+        else if c is 9:
+            add "\\t" as bytes to out
+        else if c is 8:
+            add "\\b" as bytes to out
+        else if c is 12:
+            add "\\f" as bytes to out
+        else:
+            set high to c div 16 + 1
+            set low to c mod 16 + 1
+            set escape to "\\u00" + characters high to high of digits + characters low to low of digits
+            add escape as bytes to out
+    add byte 34 to out
+    finish with out as text otherwise ""
+
+
+# ----- reading the editor's messages -----
+
+# A message from the editor, as `next_message` reads it.
+message has:
+    kind: text     "`request`, `notification`, `response`, `ended` (standard input ended), `failed` (a message could not be read: `problem` says why), or `quiet` (none came in time)"
+    id: text       "a request's id, as JSON writes it"
+    method: text
+    params: json
+    problem: text
+
+flow no_message kind as text and problem as text, gives message:
+    set none to run json_null
+    finish with message { kind: kind, id: "", method: "", params: none, problem: problem }
+
+# What one read of standard input gave.
+input_read has:
+    data: bytes  "what was read: nothing at the end of the input"
+    kind: text   "empty, `timed out` when the deadline passed first, or `failed`"
+    why: text
+
+# Reads at most `wanted` bytes of standard input, waiting for them until
+# `deadline` (on `clock now`), or without a limit when it is 0.
+flow read_input wanted as integer and deadline as integer, gives input_read:
+    if deadline is 0:
+        set got to try read up to wanted bytes from standard input
+        when got is done:
+            finish with input_read { data: value of got, kind: "", why: "" }
+        when got is failed:
+            set timed_out to kind of problem of got is "timed out"
+            finish with run read_failed with timed_out: timed_out, why: message of problem of got
+    # Rounded up: the read never ends before the deadline.
+    set left to (deadline - clock now + 999999) div 1000000
+    if left is less than 0:
+        set left to 0
+    set got to try read up to wanted bytes from standard input, waiting at most left
+    when got is done:
+        finish with input_read { data: value of got, kind: "", why: "" }
+    when got is failed:
+        set timed_out to kind of problem of got is "timed out"
+        finish with run read_failed with timed_out: timed_out, why: message of problem of got
+
+flow read_failed timed_out as yes/no and why as text, gives input_read:
+    if timed_out:
+        finish with input_read { data: empty bytes, kind: "timed out", why: why }
+    finish with input_read { data: empty bytes, kind: "failed", why: why }
+
+# What has been read of standard input and not yet made a message.
+feed has:
+    buf: bytes        "what was read"
+    at: integer       "where the next message starts in `buf`"
+    size: integer     "the body's size, once a `Content-Length` was read; else -1"
+    in_body: yes/no   "the headers of the next message were all read"
+    done: yes/no      "the input ended, a message could not be read, or `exit` came: nothing more is read"
+
+# What `next_message` gives: the message and what is left to read.
+fed has:
+    m: message
+    f: feed
+
+flow new_feed, gives feed:
+    finish with feed { buf: empty bytes, at: 1, size: -1, in_body: no, done: no }
+
+flow fed_end f as feed and kind as text and problem as text, gives fed:
+    set m to run no_message with kind: kind, problem: problem
+    set ended to f with done: yes
+    finish with fed { m: m, f: ended }
+
+# The next message of standard input, read as `lsp-server` did: header
+# lines end with `\r\n`, each `name: value`, `Content-Length` (in any
+# case) says how many bytes the body has, the last one given counts,
+# other headers are left alone; input that ends between messages, or
+# inside their headers, ends them; input that ends inside a body is a
+# failure. With `limit` above 0, a message of kind `quiet` when no whole
+# message came within `limit` milliseconds; what came of one stays for
+# the next call. Standard input is read here, 64 KiB at most at a time,
+# and waited for with a time limit only when there is one.
+flow next_message f as feed and limit as integer, gives fed:
+    if done of f:
+        finish with run fed_end with f: f, kind: "ended", problem: ""
+    set buf to buf of f
+    set at to at of f
+    set size to size of f
+    set in_body to in_body of f
+    set newline to "\n" as bytes
+    set deadline to 0
+    if limit is more than 0:
+        set deadline to clock now + limit * 1000000
+    for each round from 1 to 4611686018427387903:
+        set got_all to in_body and count of buf - at + 1 is at least size
+        set nl to missing
+        if not in_body:
+            set nl to position of newline in buf from at
+        if got_all:
+            set body to bytes at to at + size - 1 of buf
+            set m to run message_of with body: body
+            set last to kind of m is "failed" or (kind of m is "notification" and method of m is "exit")
+            finish with fed { m: m, f: feed { buf: buf, at: at + size, size: -1, in_body: no, done: last } }
+        else if nl is not missing:
+            set line_end to nl otherwise 0
+            set line to bytes at to line_end of buf
+            set at to line_end + 1
+            set header to run header_of with line: line
+            if header is "\r\n":
+                if size is -1:
+                    finish with run fed_end with f: f, kind: "failed", problem: "a message has no Content-Length"
+                set in_body to yes
+            else if header starts with "\r\n":
+                finish with run fed_end with f: f, kind: "failed", problem: characters 3 to (length of header) of header
+            else if header is not "":
+                set size to run content_length with value: header
+                if size is less than 0:
+                    finish with run fed_end with f: f, kind: "failed", problem: "the Content-Length is not a number: " + header
+        else:
+            # Take what was read out of the buffer before it grows.
+            if at is more than count of buf:
+                set buf to empty bytes
+                set at to 1
+            else if at is more than 65536:
+                set buf to bytes at to count of buf of buf
+                set at to 1
+            set wanted to 65536
+            if in_body and size - (count of buf - at + 1) is more than wanted:
+                set wanted to size - (count of buf - at + 1)
+            set got to run read_input with wanted: wanted, deadline: deadline
+            if kind of got is "timed out":
+                set quiet to run no_message with kind: "quiet", problem: ""
+                finish with fed { m: quiet, f: feed { buf: buf, at: at, size: size, in_body: in_body, done: no } }
+            if kind of got is not "":
+                finish with run fed_end with f: f, kind: "failed", problem: "standard input cannot be read: " + why of got
+            set more to data of got
+            if count of more is 0:
+                if in_body:
+                    finish with run fed_end with f: f, kind: "failed", problem: "the input ended inside a message"
+                if at is at most count of buf:
+                    set left_over to bytes at to count of buf of buf
+                    set shown to run shown_bytes with b: left_over
+                    finish with run fed_end with f: f, kind: "failed", problem: "malformed header: " + shown
+                finish with run fed_end with f: f, kind: "ended", problem: ""
+            add more to buf
+    finish with run fed_end with f: f, kind: "ended", problem: ""
+
+# What a header line says: `\r\n` at the end of the headers, the value
+# of `Content-Length`, empty for another header, or `\r\n` and why the
+# line is not a header.
+flow header_of line as bytes, gives text:
+    set n to count of line
+    if n is less than 2 or byte n - 1 of line is not 13:
+        set shown to run shown_bytes with b: line
+        finish with "\r\nmalformed header: " + shown
+    if n is 2:
+        finish with "\r\n"
+    set read to bytes 1 to n - 2 of line as text
+    if read is missing:
+        finish with "\r\na header is not UTF-8"
+    set t to read otherwise ""
+    set sep to position of ": " in t
+    if sep is missing:
+        set shown to run shown_bytes with b: line
+        finish with "\r\nmalformed header: " + shown
+    set s to sep otherwise 0
+    set name to characters 1 to s - 1 of t
+    if name lowercased is not "content-length":
+        finish with ""
+    finish with characters s + 2 to (length of t) of t
+
+# A length as Rust reads a `usize`: an optional `+`, then digits; -1 when
+# it is not one, or too large to be one here.
+flow content_length value as text, gives integer:
+    set digits to value
+    if digits starts with "+":
+        set digits to characters 2 to (length of digits) of digits
+    if digits is "" or length of digits is more than 18:
+        finish with -1
+    for each c in character codes of digits:
+        if c is less than 48 or c is more than 57:
+            finish with -1
+    finish with digits as integer otherwise -1
+
+# Bytes in quotes, for a message: as text when they are UTF-8.
+flow shown_bytes b as bytes, gives text:
+    set t to b as text
+    if t is missing:
+        finish with "(" + count of b as text + " bytes that are not UTF-8)"
+    set shown to run quoted with t: t otherwise ""
+    finish with shown
+
+# The message whose body is `body`: a request has an `id` (a whole number
+# of 32 bits, or a text) and a `method`; a response an `id` and a
+# `result` or an `error`; a notification a `method`, as `lsp-server` told
+# them apart.
+flow message_of body as bytes, gives message:
+    set r to run json_value with data: body, at: 1, depth: 0
+    if not ok of r:
+        finish with run no_message with kind: "failed", problem: "malformed LSP payload: " + problem of r
+    set after to run skip_space with data: body, at: next of r
+    if after is at most count of body:
+        finish with run no_message with kind: "failed", problem: "malformed LSP payload: characters after the message"
+    set v to value of r
+    if kind of v is not "object":
+        finish with run no_message with kind: "failed", problem: "malformed LSP payload: a message is an object"
+    set id to ""
+    set given_id to run member with v: v, name: "id"
+    if given_id is not missing:
+        set id to run id_of with id: given_id otherwise v
+    set method to run text_member with v: v, name: "method"
+    set params to run member with v: v, name: "params"
+    set none to run json_null
+    if id is not "" and method is not missing:
+        finish with message { kind: "request", id: id, method: method otherwise "", params: params otherwise none, problem: "" }
+    set result to run member with v: v, name: "result"
+    set error to run member with v: v, name: "error"
+    if id is not "" and (result is not missing or error is not missing):
+        finish with message { kind: "response", id: id, method: "", params: none, problem: "" }
+    if method is not missing:
+        finish with message { kind: "notification", id: "", method: method otherwise "", params: params otherwise none, problem: "" }
+    finish with run no_message with kind: "failed", problem: "malformed LSP payload: neither a request, a response nor a notification"
+
+# An id as JSON writes it back: a whole number of 32 bits, or a text;
+# empty for any other value.
+flow id_of id as json, gives text:
+    if kind of id is "text":
+        set shown to run quoted with t: text of id
+        finish with shown
+    if kind of id is not "number" or text of id contains "." or text of id contains "e" or text of id contains "E":
+        finish with ""
+    set n to text of id as integer
+    if n is missing:
+        finish with ""
+    set k to n otherwise 0
+    if k is less than -2147483648 or k is more than 2147483647:
+        finish with ""
+    finish with k as text
+
+
+# ----- writing -----
+
+# Writes `body` as one message: its header, then the body.
+flow write_message body as text:
+    write "Content-Length: " + count of (body as bytes) as text + "\r\n\r\n" + body to standard output
+    flush standard output
+
+flow write_result id as text and result as text:
+    run write_message with body: "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}"
+
+flow write_error id as text and code as integer and why as text:
+    set shown to run quoted with t: why
+    run write_message with body: "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + code as text + ",\"message\":" + shown + "}}"
+
+# What the server can do, and who it is, as `initialize` answers.
+flow initialized_result given as given, gives text:
+    set name to run quoted with t: name of given
+    set version to run quoted with t: version of given
+    finish with "{\"capabilities\":{\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"textDocumentSync\":{\"change\":1,\"openClose\":true,\"save\":true}},\"serverInfo\":{\"name\":" + name + ",\"version\":" + version + "}}"
+
+# Tells the editor the problems of each file that changed since they were
+# last told (`sent`: what was sent for each URI), and of each file no
+# longer reported on that had some (none now); gives what was sent.
+flow publish a as answered and sent as table of text, gives table of text:
+    set now to table of text
+    for each p in published of a:
+        set shown to diagnostics of p
+        set before to sent[uri of p]
+        if before is missing or (before otherwise "") is not shown:
+            run write_note with uri: uri of p, shown: shown
+        set now[uri of p] to shown
+    for each uri in keys of sent:
+        set before to sent[uri] otherwise "[]"
+        if not (now has uri) and before is not "[]":
+            run write_note with uri: uri, shown: "[]"
+    finish with now
+
+flow write_note uri as text and shown as text:
+    set u to run quoted with t: uri
+    run write_message with body: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"diagnostics\":" + shown + ",\"uri\":" + u + "}}"
+
+
+# ----- the server -----
+
+# Serves the editor until it says `exit`, or standard input ends: 0 then,
+# 1 when the messages were not as the protocol says.
+flow serve given as given and asks as channel of asked, gives integer:
+    set f to run new_feed
+    set code to run session with given: given, asks: asks, f: f
+    finish with code
+
+# Asks the host and waits for its answer.
+flow ask_host asks as channel of asked and what as text and uri as text and body as text and line as integer and character as integer, gives answered:
+    set back to channel of answered
+    send asked { what: what, uri: uri, body: body, line: line, character: character, back: back } to asks
+    for each round from 1 to 4611686018427387903:
+        set got to try receive from back, waiting at most 3600000
+        when got is done:
+            finish with value of got
+        when got is failed:
+            if kind of problem of got is not "timed out":
+                stop with "the host of prom lsp stopped answering"
+    stop with "the host of prom lsp stopped answering"
+
+# Stops with exit code 1, saying why.
+flow failed why as text, gives integer:
+    write "prom lsp: " + why + "\n" to standard error
+    finish with 1
+
+# What the messages before `initialize` (refused, or left alone) and the
+# one after it must be, as `lsp-server` had them; then each message, one
+# at a time (`serve_messages`).
+flow session given as given and asks as channel of asked and f as feed, gives integer:
+    set init_id to ""
+    set rest to f
+    repeat while init_id is "":
+        set next to run next_message with f: rest, limit: 0
+        set rest to f of next
+        set m to m of next
+        set kind to kind of m
+        if kind is "request" and method of m is "initialize":
+            set init_id to id of m
+        else if kind is "request":
+            run write_error with id: id of m, code: -32002, why: "expected initialize request, got " + method of m
+        else if kind is "ended":
+            finish with run failed with why: "disconnected channel"
+        else if kind is "failed":
+            finish with run failed with why: problem of m
+        else if kind is "notification" and method of m is "exit":
+            finish with run failed with why: "expected initialize request, got the notification exit"
+        else if kind is "response":
+            finish with run failed with why: "expected initialize request, got a response"
+    set result to run initialized_result with given: given
+    run write_result with id: init_id, result: result
+    set next to run next_message with f: rest, limit: 0
+    set rest to f of next
+    set m to m of next
+    if kind of m is "ended":
+        finish with run failed with why: "disconnected channel"
+    if kind of m is "failed":
+        finish with run failed with why: problem of m
+    if not (kind of m is "notification" and method of m is "initialized"):
+        set got to kind of m + " " + method of m
+        if kind of m is "response":
+            set got to "a response"
+        finish with run failed with why: "expected initialized notification, got: " + got
+    set code to run serve_messages with asks: asks, f: rest
+    finish with code
+
+# Each message after `initialized`, until `exit`.
+flow serve_messages asks as channel of asked and f as feed, gives integer:
+    set dirty to no
+    set sent to table of text
+    set rest to f
+    for each round from 1 to 4611686018427387903:
+        set limit to 0
+        if dirty:
+            set limit to 80
+        set next to run next_message with f: rest, limit: limit
+        set rest to f of next
+        set m to m of next
+        set kind to kind of m
+        set method to method of m
+        if kind is "ended":
+            finish with 0
+        if kind is "failed":
+            finish with run failed with why: problem of m
+        if kind is "quiet":
+            set a to run ask_host with asks: asks, what: "check", uri: "", body: "", line: 0, character: 0
+            set dirty to no
+            set sent to run publish with a: a, sent: sent
+        else if kind is "request" and method is "shutdown":
+            run write_result with id: id of m, result: "null"
+            set next to run next_message with f: rest, limit: 30000
+            set after to m of next
+            if kind of after is "notification" and method of after is "exit":
+                finish with 0
+            if kind of after is "ended":
+                finish with run failed with why: "channel disconnected waiting for exit notification"
+            if kind of after is "failed":
+                finish with run failed with why: problem of after
+            if kind of after is "quiet":
+                finish with run failed with why: "timed out waiting for exit notification"
+            finish with run failed with why: "unexpected message during shutdown: " + kind of after + " " + method of after
+        else if kind is "request":
+            if dirty:
+                set a to run ask_host with asks: asks, what: "check", uri: "", body: "", line: 0, character: 0
+                set dirty to no
+                set sent to run publish with a: a, sent: sent
+            run answer with asks: asks, m: m
+        else if kind is "notification":
+            set a to run notified with asks: asks, m: m
+            if checked of a:
+                set dirty to no
+                set sent to run publish with a: a, sent: sent
+            else if dirty of a:
+                set dirty to yes
+    finish with 0
+
+# What a notification tells the host: a file opened (checked at once),
+# changed (in full: the last change holds the whole text), saved or
+# closed. Others are left alone.
+flow notified asks as channel of asked and m as message, gives answered:
+    set nothing to run nothing_answered
+    set p to params of m
+    set document to run member with v: p, name: "textDocument"
+    if document is missing:
+        finish with nothing
+    set uri to run text_member with v: document otherwise p, name: "uri"
+    if uri is missing:
+        finish with nothing
+    set u to uri otherwise ""
+    set method to method of m
+    if method is "textDocument/didOpen":
+        set t to run text_member with v: document otherwise p, name: "text"
+        if t is missing:
+            finish with nothing
+        set a to run ask_host with asks: asks, what: "open", uri: u, body: t otherwise "", line: 0, character: 0
+        finish with a
+    if method is "textDocument/didChange":
+        set changes to run member with v: p, name: "contentChanges"
+        if changes is missing:
+            finish with nothing
+        set all to items of (changes otherwise p)
+        if kind of (changes otherwise p) is not "array" or count of all is 0:
+            finish with nothing
+        set t to run text_member with v: last of all, name: "text"
+        if t is missing:
+            finish with nothing
+        set a to run ask_host with asks: asks, what: "change", uri: u, body: t otherwise "", line: 0, character: 0
+        finish with a
+    if method is "textDocument/didSave":
+        set a to run ask_host with asks: asks, what: "save", uri: u, body: "", line: 0, character: 0
+        finish with a
+    if method is "textDocument/didClose":
+        set a to run ask_host with asks: asks, what: "close", uri: u, body: "", line: 0, character: 0
+        finish with a
+    finish with nothing
+
+flow nothing_answered, gives answered:
+    finish with answered { dirty: no, checked: no, published: an empty list, result: "null" }
+
+# Answers a request: go to definition, hover, the symbols of a file and
+# completion; any other is refused (-32601).
+flow answer asks as channel of asked and m as message:
+    set method to method of m
+    set what to ""
+    when method is "textDocument/definition":
+        set what to "definition"
+    when method is "textDocument/hover":
+        set what to "hover"
+    when method is "textDocument/documentSymbol":
+        set what to "symbols"
+    when method is "textDocument/completion":
+        set what to "completion"
+    otherwise:
+        run write_error with id: id of m, code: -32601, why: "prom lsp does not handle `" + method + "`"
+        finish
+    set p to params of m
+    set uri to missing
+    set document to run member with v: p, name: "textDocument"
+    if document is not missing:
+        set uri to run text_member with v: document otherwise p, name: "uri"
+    if uri is missing:
+        run write_result with id: id of m, result: "null"
+        finish
+    # A position with a line and a column that are whole numbers, not
+    # negative; else the start of the file. Each is taken as Rust's `u32`
+    # takes a larger number: its last 32 bits.
+    set line to 0
+    set character to 0
+    set position to run member with v: p, name: "position"
+    if position is not missing:
+        set l to run count_member with v: position otherwise p, name: "line"
+        set c to run count_member with v: position otherwise p, name: "character"
+        if l is not -1 and c is not -1:
+            set line to l mod 4294967296
+            set character to c mod 4294967296
+    set a to run ask_host with asks: asks, what: what, uri: uri otherwise "", body: "", line: line, character: character
+    run write_result with id: id of m, result: result of a

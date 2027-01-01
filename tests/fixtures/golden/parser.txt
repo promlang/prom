@@ -18,7 +18,8 @@ selfhost/fmt.prom	027d2f8e53c4211fccf3b326044a20bc
 selfhost/kernel.prom	b162579849ac15e6b9416ce19499264d
 selfhost/lexer.prom	d83d1d0b38332cb5228cccbb53eef988
 selfhost/lower.prom	7ea95810a86a2209a3d3156cda660dba
-selfhost/lsp.prom	e0454d996b35664d20be8e3471982760
+selfhost/lsp.prom	72927b89f36e6c7987bbc85744486384
+selfhost/lsp_server.prom	2c0a2d781329815b98b808bb67266357
 selfhost/offline.prom	329e39254868e09a91d11ee0d4fdcbb3
 selfhost/output.prom	3b33ae7dc1a8e8cb221f4859a3543b9a
 selfhost/parser.prom	c2855e270e937c8277937bad4580ff41

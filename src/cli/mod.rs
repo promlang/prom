@@ -238,7 +238,7 @@ fn cmd_lsp(args: &[String]) -> ExitCode {
         }
     }
     match crate::lsp::run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("prom lsp: {e}");
             ExitCode::FAILURE

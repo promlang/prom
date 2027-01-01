@@ -66,7 +66,7 @@ use std::sync::OnceLock;
 /// The paths of the files of the selfhost project, as they are in
 /// `selfhost/`: `prom.toml`, then the `.prom` files by name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PATHS: [&str; 18] = [
+pub(crate) const PATHS: [&str; 19] = [
     "prom.toml",
     "calls.prom",
     "checker.prom",
@@ -77,6 +77,7 @@ pub(crate) const PATHS: [&str; 18] = [
     "lexer.prom",
     "lower.prom",
     "lsp.prom",
+    "lsp_server.prom",
     "offline.prom",
     "output.prom",
     "parser.prom",
@@ -105,6 +106,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("lexer.prom", include_str!("../selfhost/lexer.prom")),
     ("lower.prom", include_str!("../selfhost/lower.prom")),
     ("lsp.prom", include_str!("../selfhost/lsp.prom")),
+    (
+        "lsp_server.prom",
+        include_str!("../selfhost/lsp_server.prom"),
+    ),
     ("offline.prom", include_str!("../selfhost/offline.prom")),
     ("output.prom", include_str!("../selfhost/output.prom")),
     ("parser.prom", include_str!("../selfhost/parser.prom")),
@@ -247,6 +252,10 @@ pub struct Selfhost {
     /// §6.94): `None` in the programs of a seed made before it was
     /// written, and in the browser playground.
     pub serve: Option<usize>,
+    /// `prom lsp`'s side of the protocol (`selfhost/lsp_server.prom`,
+    /// spec/typed.md §6.98): `None` in the programs of a seed made before
+    /// it was written, and in the browser playground.
+    pub lsp_server: Option<usize>,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -619,6 +628,7 @@ fn load_selfhost() -> Selfhost {
     let lower = Some(at("/lower"));
     let store = Some(at("/store"));
     let serve = Some(at("/serve"));
+    let lsp_server = Some(at("/lsp_server"));
     if let Some(linked) = linked {
         project.shapes.link(linked);
     }
@@ -647,6 +657,7 @@ fn load_selfhost() -> Selfhost {
         lower,
         store,
         serve,
+        lsp_server,
         names,
         problems,
     }
@@ -736,6 +747,7 @@ fn load_selfhost() -> Selfhost {
     let (output, dump, lower) = (found("/output"), found("/dump"), found("/lower"));
     let store = found("/store");
     let serve = found("/serve");
+    let lsp_server = found("/lsp_server");
     project.shapes.link(Linked::new(i.program, no_whole));
     Selfhost {
         project,
@@ -750,6 +762,7 @@ fn load_selfhost() -> Selfhost {
         lower,
         store,
         serve,
+        lsp_server,
         names: Some(i.names),
         problems,
     }
@@ -2510,6 +2523,19 @@ pub fn serve_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String
     on_large_stack(|| Session::once().run(m, flow, inputs))
 }
 
+/// Runs the flow `flow` of `selfhost/lsp_server.prom` (`prom lsp`'s side
+/// of the protocol, spec/typed.md §6.98) on a thread with a large stack:
+/// `serve` runs until the editor says `exit` or standard input ends. An
+/// error when the selfhost programs have no such file (a seed made
+/// before it).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn lsp_server_run(flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let m = selfhost()
+        .lsp_server
+        .ok_or("the selfhost programs have no lsp_server.prom")?;
+    on_large_stack(|| Session::once().run(m, flow, inputs))
+}
+
 /// Grants the selfhost programs the store's folder, and only it, to
 /// write (`[permissions]` in `selfhost/prom.toml` names a folder to stand
 /// for it, since the store's is known only when prom runs), and makes it
@@ -3248,6 +3274,7 @@ pub mod linking {
                 lower: at("/lower").ok(),
                 store: at("/store").ok(),
                 serve: at("/serve").ok(),
+                lsp_server: at("/lsp_server").ok(),
                 names: None,
                 problems: vec![],
             })
@@ -3353,8 +3380,8 @@ pub mod linking {
 
     /// The selfhost files the browser playground leaves out of the project
     /// it runs in: the tools written in prom, `prom fmt`, `prom lsp`'s
-    /// answers, `--estimate`, what `prom tokens` and `prom ast` print,
-    /// the store and `prom serve`, which it never runs, and which none of
+    /// answers and protocol, `--estimate`, what `prom tokens` and `prom
+    /// ast` print, the store and `prom serve`, which it never runs, and which none of
     /// its flows uses (its project is checked without them when prom is
     /// built). So their declarations, types and paths are not in its module
     /// either (spec/typed.md §6.68, §6.69, §6.73); `Selfhost::fmt`,
@@ -3366,13 +3393,14 @@ pub mod linking {
         "fmt.prom",
         "kernel.prom",
         "lsp.prom",
+        "lsp_server.prom",
         "serve.prom",
         "store.prom",
     ];
 
     /// The selfhost files that are tools written in prom (`prom fmt`, `prom
-    /// lsp`'s answers, `--estimate`, what `prom check`, `prom tokens` and
-    /// `prom ast` print, lowering's types and TIR, the store,
+    /// lsp`'s answers and protocol, `--estimate`, what `prom check`, `prom
+    /// tokens` and `prom ast` print, lowering's types and TIR, the store,
     /// `prom serve`), not the front
     /// end: a native `prom` links the flows only they run in parts of their
     /// own, read the first time one of their flows is needed, so that
@@ -3386,6 +3414,7 @@ pub mod linking {
         "kernel.prom",
         "lower.prom",
         "lsp.prom",
+        "lsp_server.prom",
         "output.prom",
         "serve.prom",
         "store.prom",

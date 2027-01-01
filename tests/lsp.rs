@@ -589,3 +589,268 @@ fn garbage_does_not_stop_the_server() {
     );
     c.stop();
 }
+
+// ----- framing: how `prom lsp` reads and writes messages -----
+
+/// A message as the editor frames it.
+fn framed(v: &Value) -> Vec<u8> {
+    let body = v.to_string();
+    format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+}
+
+fn init_messages() -> Vec<u8> {
+    let mut out = framed(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+    );
+    out.extend(framed(
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    ));
+    out
+}
+
+/// What `prom lsp` writes when given `parts`, each written after a pause
+/// of `pause` ms, standard input then closed: its messages, what it wrote
+/// on stderr and its exit code.
+fn raw_session(parts: &[Vec<u8>], pause: u64) -> (Vec<Value>, String, Option<i32>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for p in parts {
+        // The server may have stopped already: what it did is what counts.
+        let _ = stdin.write_all(p);
+        let _ = stdin.flush();
+        std::thread::sleep(Duration::from_millis(pause));
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    (
+        messages_of(&out.stdout),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// The messages in what the server wrote, each framed as the protocol says.
+fn messages_of(mut out: &[u8]) -> Vec<Value> {
+    let mut messages = vec![];
+    while !out.is_empty() {
+        let text = String::from_utf8_lossy(out);
+        let head = text
+            .strip_prefix("Content-Length: ")
+            .unwrap_or_else(|| panic!("not a header: {text:?}"));
+        let digits = &head[..head.find("\r\n\r\n").unwrap()];
+        let n: usize = digits.parse().unwrap();
+        let start = "Content-Length: ".len() + digits.len() + 4;
+        messages.push(serde_json::from_slice(&out[start..start + n]).unwrap());
+        out = &out[start + n..];
+    }
+    messages
+}
+
+/// Headers split across reads, a header of another name, the name in
+/// another case, several messages in one read: each is read as it was sent.
+#[test]
+fn framing_split_and_joined() {
+    let request = json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///nowhere/x.prom"}, "position": {"line": 0, "character": 0}}});
+    let body = request.to_string();
+    let header = format!(
+        "content-length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n",
+        body.len()
+    );
+    let mut parts: Vec<Vec<u8>> = vec![];
+    let init = init_messages();
+    // The first message in pieces of 7 bytes.
+    for c in init.chunks(7) {
+        parts.push(c.to_vec());
+    }
+    let joined = format!("{header}{body}").into_bytes();
+    parts.push(joined[..10].to_vec());
+    parts.push(joined[10..header.len() - 1].to_vec());
+    parts.push(joined[header.len() - 1..header.len() + 3].to_vec());
+    parts.push(joined[header.len() + 3..].to_vec());
+    // Three messages in one write.
+    let mut three = framed(
+        &json!({"jsonrpc": "2.0", "id": "three", "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "file:///nowhere/x.prom"}}}),
+    );
+    three.extend(framed(
+        &json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}),
+    ));
+    three.extend(framed(&json!({"jsonrpc": "2.0", "method": "exit"})));
+    parts.push(three);
+    let (got, stderr, code) = raw_session(&parts, 5);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ids: Vec<&Value> = got.iter().map(|m| &m["id"]).collect();
+    assert_eq!(ids, [&json!(1), &json!(2), &json!("three"), &json!(4)]);
+    assert_eq!(got[1]["result"], Value::Null);
+    assert_eq!(got[2]["result"], Value::Null);
+    assert_eq!(got[3], json!({"jsonrpc": "2.0", "id": 4, "result": null}));
+}
+
+/// A request before `initialize` is refused; `initialize` is then taken.
+/// A request the server does not handle is refused with -32601. The
+/// editor saying `exit` without `shutdown` ends the server too, with 0 as
+/// before.
+#[test]
+fn framing_before_initialize_and_unknown_requests() {
+    let mut first = framed(&json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/hover"}));
+    first.extend(framed(
+        &json!({"jsonrpc": "2.0", "method": "$/setTrace", "params": {"value": "off"}}),
+    ));
+    first.extend(init_messages());
+    first.extend(framed(
+        &json!({"jsonrpc": "2.0", "id": 8, "method": "workspace/symbol", "params": {"query": ""}}),
+    ));
+    first.extend(framed(&json!({"jsonrpc": "2.0", "id": 9, "result": {}})));
+    first.extend(framed(&json!({"jsonrpc": "2.0", "method": "exit"})));
+    let (got, stderr, code) = raw_session(&[first], 0);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0]["id"], 7);
+    assert_eq!(got[0]["error"]["code"], -32002);
+    assert_eq!(got[1]["id"], 1);
+    assert_eq!(
+        got[2],
+        json!({"jsonrpc": "2.0", "id": 8, "error": {"code": -32601, "message": "prom lsp does not handle `workspace/symbol`"}})
+    );
+}
+
+/// Input that ends between messages ends the server with 0; before
+/// `initialized`, with 1.
+#[test]
+fn framing_input_ends() {
+    let (got, stderr, code) = raw_session(&[init_messages()], 0);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(got.len(), 1);
+    let (got, stderr, code) = raw_session(&[vec![]], 0);
+    assert_eq!(code, Some(1));
+    assert!(got.is_empty());
+    assert_eq!(stderr, "prom lsp: disconnected channel\n");
+}
+
+/// What cannot be read as a message ends the server with exit code 1,
+/// saying why on stderr, after answering what came before it.
+#[test]
+fn framing_errors() {
+    let cases: [(&[u8], &str); 8] = [
+        (
+            b"Content-Length: abc\r\n\r\n{}",
+            "the Content-Length is not a number: abc",
+        ),
+        (
+            b"Content-Length: -5\r\n\r\n{}",
+            "the Content-Length is not a number: -5",
+        ),
+        (
+            b"Content-Type: x\r\n\r\n{}",
+            "a message has no Content-Length",
+        ),
+        (
+            b"Content-Length: 2\n\n{}",
+            "malformed header: \"Content-Length: 2\\n\"",
+        ),
+        (
+            b"Content-Length 2\r\n\r\n{}",
+            "malformed header: \"Content-Length 2\\r\\n\"",
+        ),
+        (
+            b"Content-Length: 40\r\n\r\n{\"jsonrpc\": \"2.0\"",
+            "the input ended inside a message",
+        ),
+        (
+            b"Content-Length: 9\r\n\r\n{\"a\": 1,}",
+            "malformed LSP payload: a name in quotes was expected",
+        ),
+        (
+            b"Content-Length: 2\r\n\r\n[]",
+            "malformed LSP payload: a message is an object",
+        ),
+    ];
+    for (bad, why) in cases {
+        let mut input = init_messages();
+        input.extend(framed(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "nothing/here"}),
+        ));
+        input.extend_from_slice(bad);
+        let (got, stderr, code) = raw_session(&[input], 0);
+        assert_eq!(code, Some(1), "{why}: {stderr}");
+        assert_eq!(got.len(), 2, "{why}: {got:?}");
+        assert_eq!(got[1]["id"], 2, "{why}");
+        assert_eq!(stderr, format!("prom lsp: {why}\n"), "{why}");
+    }
+}
+
+/// After `shutdown` the server answers `null` and waits for `exit`: with it
+/// the exit code is 0; with another message first, 1, at once, though
+/// standard input is still open.
+#[test]
+fn framing_shutdown() {
+    let mut input = init_messages();
+    input.extend(framed(
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+    ));
+    input.extend(framed(
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover"}),
+    ));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&input).unwrap();
+    stdin.flush().unwrap();
+    // Standard input stays open: the server stops by itself.
+    let out = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(1));
+    let got = messages_of(&out.stdout);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1], json!({"jsonrpc": "2.0", "id": 2, "result": null}));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "prom lsp: unexpected message during shutdown: request textDocument/hover\n"
+    );
+}
+
+/// JSON as editors write it: escapes of every kind, a text as an id, white
+/// space between the parts, numbers written in every way JSON allows.
+#[test]
+fn framing_json() {
+    let good = "flow greet name as text, gives text:\n    finish with \"Hi \" + name\n";
+    let dir = project("json", &[("hello.prom", good)]);
+    let file = uri(&dir.join("hello.prom"));
+    // The text of the file, every character escaped as `\uXXXX` (with a
+    // surrogate pair for 😀), in a message written by hand.
+    let text =
+        "flow chào tên as text, gives text:\n    # 😀 \\ \" /\t.\n    finish with tên + nobody\n";
+    let escaped: String = text.encode_utf16().map(|u| format!("\\u{u:04X}")).collect();
+    let open = format!(
+        "{{ \"jsonrpc\" : \"2.0\" ,\n \"method\":\"textDocument/didOpen\", \"params\": {{\"textDocument\": {{\"uri\": \"{}\", \"languageId\": \"prom\", \"version\": 1e0, \"text\": \"{escaped}\", \"extra\": [1, -2.5E+3, 0.25, true, false, null, {{}}, []]}}}}}}",
+        file.replace('/', "\\/")
+    );
+    let mut input = init_messages();
+    input.extend(format!("Content-Length: {}\r\n\r\n{open}", open.len()).into_bytes());
+    input.extend(framed(&json!({"jsonrpc": "2.0", "id": "a\"\\\u{1}é", "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": file}}})));
+    input.extend(framed(
+        &json!({"jsonrpc": "2.0", "id": -3, "method": "shutdown"}),
+    ));
+    input.extend(framed(&json!({"jsonrpc": "2.0", "method": "exit"})));
+    let (got, stderr, code) = raw_session(&[input], 0);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[1]["method"], "textDocument/publishDiagnostics");
+    let d = &got[1]["params"]["diagnostics"];
+    assert_eq!(d.as_array().unwrap().len(), 1, "{d}");
+    assert!(d[0]["message"].as_str().unwrap().contains("nobody"), "{d}");
+    assert_eq!(d[0]["range"]["start"], json!({"line": 2, "character": 22}));
+    assert_eq!(got[2]["id"], "a\"\\\u{1}é");
+    assert_eq!(got[2]["result"][0]["name"], "chào");
+    assert_eq!(got[3]["id"], -3);
+}

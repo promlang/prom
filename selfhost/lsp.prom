@@ -20,9 +20,11 @@
 # names at a place, the shortest is the one meant, counted in bytes of
 # UTF-8 as the Rust analysis counted it (`span_size`).
 #
-# src/lsp/mod.rs speaks the protocol: it reads the editor's messages, turns
-# its positions into places and these answers into its ranges, and gives
-# each request the project as it was last checked (`workspace`).
+# lsp_server.prom speaks the protocol: it reads the editor's messages and
+# writes the answers. src/lsp/mod.rs keeps the open files and their checks,
+# turns the editor's positions into places and these answers into its
+# ranges, and gives each request the project as it was last checked
+# (`workspace`).
 #
 # Nothing here asks the AI: every flow is deterministic.
 

@@ -1372,6 +1372,148 @@ fn writes_and_locks_hold_on_every_engine() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The reads of standard input with a time limit (spec/system.md §9.4,
+/// *As built (S9b)*): a read that runs out of time fails with kind `timed
+/// out` and keeps what came for the next read (a line without its end); a
+/// read up to n bytes gives what is there, fewer than n; at the end of the
+/// input, reads give nothing at once; and a limit on standard output is
+/// refused. The program tells the test when to write, so that what it
+/// reads does not hang on how fast the machine is. Every engine alike.
+#[test]
+fn timed_reads_of_standard_input_on_every_engine() {
+    let dir = scratch("timed-stdin");
+    std::fs::write(
+        dir.join("prom.toml"),
+        "[project]\nname = \"timed\"\n\n[program]\nmain = \"/main.main\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.prom"),
+        r#"flow say t as text:
+    write t + "\n" to standard output
+    flush standard output
+
+flow main, gives integer:
+    run say with t: "nothing yet"
+    set a to try read up to 100 bytes from standard input, waiting at most 50
+    when a is failed:
+        run say with t: "1 " + kind of problem of a as text
+    otherwise:
+        run say with t: "1 read"
+    run say with t: "send ab"
+    set b to try read up to 100 bytes from standard input, waiting at most 20000
+    when b is done:
+        run say with t: "2 " + (value of b as text otherwise "?")
+    otherwise:
+        run say with t: "2 " + kind of problem of b as text
+    run say with t: "send cd"
+    set c to try read line from standard input, waiting at most 50
+    when c is failed:
+        run say with t: "3 " + kind of problem of c as text
+    otherwise:
+        run say with t: "3 read"
+    run say with t: "send the rest"
+    set d to try read line from standard input, waiting at most 20000
+    when d is done:
+        run say with t: "4 " + (value of d otherwise "missing")
+    otherwise:
+        run say with t: "4 " + kind of problem of d as text
+    set e to try read up to 100 bytes from standard input, waiting at most 20000
+    when e is done:
+        run say with t: "5 " + (value of e as text otherwise "?")
+    otherwise:
+        run say with t: "5 " + kind of problem of e as text
+    set f to try read up to 100 bytes from standard input, waiting at most 20000
+    when f is done:
+        run say with t: "6 " + (count of value of f) as text
+    otherwise:
+        run say with t: "6 " + kind of problem of f as text
+    set g to try read all of standard input, waiting at most 50
+    when g is done:
+        run say with t: "7 " + (count of value of g) as text
+    otherwise:
+        run say with t: "7 " + kind of problem of g as text
+    set h to try write "x" to standard output, waiting at most 50
+    when h is failed:
+        run say with t: "8 " + kind of problem of h as text
+    otherwise:
+        run say with t: "8 written"
+    finish with 0
+"#,
+    )
+    .unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let mut engines = vec!["vm", "every value dyn"];
+    if Engine::native_available() {
+        engines.push("native");
+    }
+    for engine in engines {
+        use std::io::{BufRead, Write};
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(&dir)
+            .arg("run")
+            .arg(dir.join("main.prom"))
+            .arg("--program")
+            .env("PROM_NATIVE_BACKGROUND", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match engine {
+            "every value dyn" => cmd.env("PROM_ENGINE", "vm").env("PROM_EVERY_FLOW_DYN", "1"),
+            _ => cmd.env("PROM_ENGINE", engine),
+        };
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = Some(child.stdin.take().unwrap());
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut lines = vec![];
+        loop {
+            let mut line = String::new();
+            if out.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let line = line.trim_end().to_string();
+            let send: &[u8] = match line.as_str() {
+                "send ab" => b"ab",
+                "send cd" => b"cd",
+                "send the rest" => b"\r\nef",
+                _ => b"",
+            };
+            if !send.is_empty() {
+                let w = stdin.as_mut().unwrap();
+                w.write_all(send).unwrap();
+                w.flush().unwrap();
+            }
+            if line == "send the rest" {
+                stdin = None;
+            }
+            lines.push(line);
+        }
+        drop(stdin);
+        let status = child.wait().unwrap();
+        assert_eq!(
+            lines,
+            [
+                "nothing yet",
+                "1 timed out",
+                "send ab",
+                "2 ab",
+                "send cd",
+                "3 timed out",
+                "send the rest",
+                "4 cd",
+                "5 ef",
+                "6 0",
+                "7 0",
+                "8 not valid",
+            ],
+            "{engine}"
+        );
+        assert_eq!(status.code(), Some(0), "{engine}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A program (spec/system.md §9): `prom run --program` runs the entry flow
 /// `[program] main` names with the arguments after `--`, reads standard
 /// input, writes standard output and error, reads the environment
