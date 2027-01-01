@@ -17493,8 +17493,13 @@ odd requests, `shutdown` and `exit`) replayed against release builds of
 main (59d06f5) and this branch: 632 messages, 1,425,084 bytes, the same
 byte for byte, with the same exit codes and nothing on standard error
 (the notes of one check, compared in the order of their URIs). The
-output sweep of §6.88 on the repository and v0.9.0, v0.12.0 and v0.15.0:
-SWEEP.
+sweep of §6.88 (the repository at 59d06f5 and v0.9.0, v0.12.0 and
+v0.15.0, both engines, plain and with every value `dyn`): 29,380
+commands (3,444 traces with their `prom trace` and `prom replay`), 148
+differ, all `run` with a trace in folders whose runs in parallel share
+`.prom-traces` (the race of §6.86). `examples/` and
+`tests/fixtures/offline/` (where all 148 were) one command at a time:
+6,352 commands (2,336 traces), no difference.
 
 **Speed** (release, aarch64 macOS, main 59d06f5; 31 rounds, the two in
 turn; medians, ms; the machine shared, load 17 to 35). `prom lsp` on a
