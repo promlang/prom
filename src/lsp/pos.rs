@@ -29,6 +29,17 @@ impl Range {
         Range { start, end }
     }
 
+    /// The protocol's `Range` written as JSON text at the end of `out`, as
+    /// [`Range::json`] writes.
+    pub fn write_json(&self, out: &mut String) {
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            "{{\"end\":{{\"character\":{},\"line\":{}}},\"start\":{{\"character\":{},\"line\":{}}}}}",
+            self.end.character, self.end.line, self.start.character, self.start.line
+        );
+    }
+
     /// The protocol's `Range`, as `lsp-types` wrote it.
     pub fn json(&self) -> serde_json::Value {
         let at = |p: Position| serde_json::json!({"line": p.line, "character": p.character});
@@ -125,6 +136,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_is_written_as_serde_json_writes_it() {
+        let mut all: String = (0u8..0x80).map(char::from).collect();
+        all.push_str("ữ😀\u{7f}\u{2028}/");
+        for s in ["", "plain", "a\"b\\c", all.as_str()] {
+            let mut out = String::new();
+            write_json_text(&mut out, s);
+            assert_eq!(out, serde_json::to_string(s).unwrap());
+        }
+        let r = Range::new(Position::new(1, 2), Position::new(30, 4));
+        let mut out = String::new();
+        r.write_json(&mut out);
+        assert_eq!(out, r.json().to_string());
+    }
+
+    #[test]
     fn utf16_columns() {
         // `ữ` is 3 bytes and 1 unit; `😀` is 4 bytes and 2 units.
         let text = "a\nxữ😀b\n";
@@ -147,4 +173,34 @@ mod tests {
         assert_eq!(ix.offset(Position::new(0, 9)), 2);
         assert_eq!(ix.position(5), Position::new(1, 1));
     }
+}
+
+/// `s` as a JSON text at the end of `out`, escaped as `serde_json` escapes
+/// it.
+pub fn write_json_text(out: &mut String, s: &str) {
+    use std::fmt::Write;
+    out.push('"');
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let escaped = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            0..=0x1f => "",
+            _ => continue,
+        };
+        out.push_str(&s[from..i]);
+        if escaped.is_empty() {
+            let _ = write!(out, "\\u{b:04x}");
+        } else {
+            out.push_str(escaped);
+        }
+        from = i + 1;
+    }
+    out.push_str(&s[from..]);
+    out.push('"');
 }

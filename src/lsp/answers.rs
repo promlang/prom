@@ -11,12 +11,11 @@
 //! is "nothing here".
 
 use super::Analysis;
-use super::pos::{LineIndex, Range};
+use super::pos::{LineIndex, Range, write_json_text};
 use crate::project::Project;
 use crate::selfhost;
 use crate::span::SourceFile;
 use crate::value::Value;
-use serde_json::{Value as Json, json};
 use std::path::PathBuf;
 
 /// A symbol of a file, for the editor's outline (the protocol's
@@ -33,23 +32,43 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    /// The protocol's `DocumentSymbol`, as `lsp-types` wrote it: what is
-    /// not there is left out.
-    pub fn json(&self) -> Json {
-        let mut o = json!({
-            "name": self.name,
-            "kind": self.kind,
-            "range": self.range.json(),
-            "selectionRange": self.selection_range.json(),
-        });
-        if let Some(d) = &self.detail {
-            o["detail"] = json!(d);
-        }
+    /// The protocol's `DocumentSymbol` written as JSON text at the end of
+    /// `out`, as `lsp-types` wrote it: its names in order, what is not
+    /// there left out.
+    pub fn write_json(&self, out: &mut String) {
+        out.push('{');
         if let Some(c) = &self.children {
-            o["children"] = c.iter().map(Symbol::json).collect();
+            out.push_str("\"children\":");
+            write_all(out, c, Symbol::write_json);
+            out.push(',');
         }
-        o
+        if let Some(d) = &self.detail {
+            out.push_str("\"detail\":");
+            write_json_text(out, d);
+            out.push(',');
+        }
+        out.push_str("\"kind\":");
+        out.push_str(&self.kind.to_string());
+        out.push_str(",\"name\":");
+        write_json_text(out, &self.name);
+        out.push_str(",\"range\":");
+        self.range.write_json(out);
+        out.push_str(",\"selectionRange\":");
+        self.selection_range.write_json(out);
+        out.push('}');
     }
+}
+
+/// `all` as a JSON array at the end of `out`, each written by `one`.
+pub fn write_all<T>(out: &mut String, all: &[T], one: fn(&T, &mut String)) {
+    out.push('[');
+    for (k, x) in all.iter().enumerate() {
+        if k > 0 {
+            out.push(',');
+        }
+        one(x, out);
+    }
+    out.push(']');
 }
 
 /// What can be written at a place (the protocol's `CompletionItem`).
@@ -62,13 +81,20 @@ pub struct Item {
 }
 
 impl Item {
-    /// The protocol's `CompletionItem`, as `lsp-types` wrote it.
-    pub fn json(&self) -> Json {
-        let mut o = json!({"label": self.label, "kind": self.kind});
+    /// The protocol's `CompletionItem` written as JSON text at the end of
+    /// `out`, as `lsp-types` wrote it.
+    pub fn write_json(&self, out: &mut String) {
+        out.push('{');
         if let Some(d) = &self.detail {
-            o["detail"] = json!(d);
+            out.push_str("\"detail\":");
+            write_json_text(out, d);
+            out.push(',');
         }
-        o
+        out.push_str("\"kind\":");
+        out.push_str(&self.kind.to_string());
+        out.push_str(",\"label\":");
+        write_json_text(out, &self.label);
+        out.push('}');
     }
 }
 

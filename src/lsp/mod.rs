@@ -79,8 +79,8 @@ struct Host {
 struct Answered {
     dirty: bool,
     checked: Option<Vec<Published>>,
-    /// A request's answer; `null` when there is none.
-    result: Json,
+    /// A request's answer, as JSON text; empty when there is none.
+    result: String,
 }
 
 impl Host {
@@ -157,7 +157,13 @@ impl Answered {
                         .collect(),
                 ),
             ),
-            ("result", Value::text(self.result.to_string())),
+            (
+                "result",
+                Value::text(match self.result.is_empty() {
+                    true => "null".to_string(),
+                    false => self.result.clone(),
+                }),
+            ),
         ])
     }
 }
@@ -187,7 +193,7 @@ impl Published {
             ("uri", Value::text(self.uri.as_str())),
             (
                 "diagnostics",
-                Value::text(Json::from(diagnostics).to_string()),
+                Value::text(serde_json::to_string(&diagnostics).unwrap_or_default()),
             ),
         ])
     }
@@ -505,22 +511,22 @@ impl Server {
 
     /// The answer to a request (`definition`, `hover`, `symbols` or
     /// `completion`) at a position of a file.
-    fn answer(&self, what: &str, uri: &str, pos: Position) -> Json {
+    fn answer(&self, what: &str, uri: &str, pos: Position) -> String {
         let Some(at) = self.at(uri, pos) else {
-            return Json::Null;
+            return String::new();
         };
         let a = at.analysis;
         // What `selfhost/lsp.prom` could not answer (never, but for a bug)
         // is answered with nothing.
         let failed = |e: String| {
             eprintln!("prom lsp: {} failed: {e}", method_of(what));
-            Json::Null
+            String::new()
         };
         match what {
             "definition" => {
                 let target = match answers::definition(a, at.module, at.offset) {
                     Ok(Some(t)) => t,
-                    Ok(None) => return Json::Null,
+                    Ok(None) => return String::new(),
                     Err(e) => return failed(e),
                 };
                 let (uri, range) = match target {
@@ -532,29 +538,38 @@ impl Server {
                     Target::File(path) => (self.uri_for(&canonical(&path)), Range::default()),
                 };
                 // The protocol's `Location`.
-                json!({"uri": uri, "range": range.json()})
+                json!({"uri": uri, "range": range.json()}).to_string()
             }
             "hover" => match answers::hover(a, at.module, at.offset) {
                 // The protocol's `Hover`, with markdown.
                 Ok(Some((text, start, end))) => json!({
                     "contents": {"kind": "markdown", "value": text},
                     "range": at.ix.range(start, end).json(),
-                }),
-                Ok(None) => Json::Null,
+                })
+                .to_string(),
+                Ok(None) => String::new(),
                 Err(e) => failed(e),
             },
             "symbols" => match answers::symbols(a, at.module, &at.ix) {
-                Ok(symbols) => symbols.iter().map(answers::Symbol::json).collect(),
+                Ok(symbols) => {
+                    let mut out = String::with_capacity(symbols.len() * 200);
+                    answers::write_all(&mut out, &symbols, answers::Symbol::write_json);
+                    out
+                }
                 Err(e) => failed(e),
             },
             "completion" => {
                 let before = at.ix.line_before(at.offset);
                 match answers::completion(a, at.module, at.offset, before) {
-                    Ok(items) => items.iter().map(answers::Item::json).collect(),
+                    Ok(items) => {
+                        let mut out = String::with_capacity(items.len() * 60);
+                        answers::write_all(&mut out, &items, answers::Item::write_json);
+                        out
+                    }
                     Err(e) => failed(e),
                 }
             }
-            _ => Json::Null,
+            _ => String::new(),
         }
     }
 
