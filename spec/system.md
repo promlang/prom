@@ -1901,7 +1901,8 @@ things (typed.md §6.95 has the rest):
   playground, and executables, whose runtime library has no selfhost
   code). Native code reaches it through the kernel's table, the VM and
   the value layer (`typed::mem`'s comparison) through the same pointer:
-  the VM no longer keeps its own Rust copy.
+  the VM no longer keeps its own Rust copy. A flow run with every value
+  `dyn` still reads texts in Rust until `text_fn.rs` moves.
 - **Kernel code calls.** A run of another flow in kernel code is put in
   place (Cranelift's inliner) up to 256 instructions, else a direct call.
   A run of a `foreign` flow is a direct call to a stub of 8 bytes that

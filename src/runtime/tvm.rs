@@ -3657,14 +3657,11 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::TextTest { dst, a, b, f } => {
-                        let x = &*(fr.add(a as usize) as *const Text);
-                        let y = (*(fr.add(b as usize) as *const Text)).as_str();
-                        let v = match f {
-                            0 => x.starts_with(y),
-                            1 => x.ends_with(y),
-                            _ => x.contains(y),
-                        };
-                        wr(fr, dst, u64::from(v));
+                        // The kernel's (spec/system.md §14.4).
+                        let x = fr.add(a as usize) as *const Text;
+                        let y = fr.add(b as usize) as *const Text;
+                        let v = (crate::runtime::kfns::kernel().text_test)(x, y, i64::from(f));
+                        wr(fr, dst, u64::from(v != 0));
                         continue;
                     }
                     Op::Concat { dst, a, b } => {
@@ -5335,7 +5332,9 @@ unsafe fn text_eq(x: *const u8, y: *const u8) -> bool {
         if w(x, DATA) == 0 && w(y, DATA) == 0 {
             w(x, 0) == w(y, 0) && w(x, 8) == w(y, 8)
         } else {
-            (*(x as *const Text)).as_str() == (*(y as *const Text)).as_str()
+            // The kernel's comparison (spec/system.md §14.4), as native
+            // code's.
+            (crate::runtime::kfns::kernel().text_eq)(x as *const Text, y as *const Text) != 0
         }
     }
 }

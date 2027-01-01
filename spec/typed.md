@@ -17442,10 +17442,13 @@ per process: the exported code when prom has it, else the Rust function
 (`PROM_KERNEL=rust`; a build without the native engine; the playground;
 and executables, whose runtime library has no selfhost code, PROM-198).
 The kernel's table holds them for native code. The VM's `starts with`,
-`ends with`, `contains`, `text of` an integer and `integer of`, and the
-comparison of two texts in `typed::mem` (the VM's `is`, and what both
-engines compare in lists, records and tables), call the same pointers,
-where they called Rust functions of their own.
+`ends with`, `contains` (its fused `TextTest` too), `text of` an
+integer, `integer of`, its `is` on two texts not both kept in the value
+(`TextEq` and the branches made of it), and the comparison of texts in
+`typed::mem` (what both engines compare in lists, records and tables)
+call the same pointers, where they called Rust functions of their own.
+A flow run with every value `dyn` still reads its texts in Rust
+(`runtime::text_builtin`): that moves with `text_fn.rs`.
 
 **What stays Rust, and why.**
 
@@ -17563,7 +17566,12 @@ The short commands again, 61 runs: `--version` 4.79 / 4.71, `test
 examples/shop --offline` 6.06 / 6.06, `run examples/reply --offline`
 6.20 / 6.13, `test examples --offline` 7.31 / 7.37, and on the VM 6.12 /
 6.12, 6.03 / 6.13, 7.26 / 7.36: within what the same binary moves
-between series.
+between series. With the VM's fused text tests and
+comparisons through the kernel too (the last change), at load 30: VM
+`check selfhost` 96.76 / 94.84, `test examples/shop --offline` 8.90 /
+9.02, `run examples/reply --offline` 8.92 / 8.99, `test examples
+--offline` 10.82 / 10.90; a flow of 6.4 million text tests and
+comparisons on the VM, 114.7 to 119.0 ms on main, 116.9 ms here.
 
 **Sizes** (against 4d8a4da).
 
