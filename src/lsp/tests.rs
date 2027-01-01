@@ -442,7 +442,7 @@ fn recheck_latency() {
     let mut session = Session::new();
     let none = |_: &Path| None;
     analyze_selfhost(&root, &none, &mut session).unwrap();
-    let mut best = Duration::MAX;
+    let mut best = std::time::Duration::MAX;
     for k in 1..=10 {
         let edited = format!("{text}\n# edited {}\n", "x".repeat(k));
         let overlay = |p: &Path| (p == path).then(|| edited.clone());

@@ -17,11 +17,12 @@
 # What a message asks is the host's: prom (src/lsp/mod.rs) keeps the open
 # files, checks their projects with the front end written in prom, and
 # answers with the flows of lsp.prom. The server asks on the channel
-# `asks` and the host answers on the channel each question gives, with
-# the JSON of the answer (a hover, a definition, the symbols of a file,
-# what can be written at a place) and of each file's problems, which this
-# file writes inside its messages: building that much text is several
-# times slower in prom than in Rust for now (spec/typed.md §6.98).
+# `asks`, which the host answers as each question is sent, on the
+# server's own thread, on the channel the question gives, with the JSON
+# of the answer (a hover, a definition, the symbols of a file, what can
+# be written at a place) and of each file's problems, which this file
+# writes inside its messages: building that much text is several times
+# slower in prom than in Rust for now (spec/typed.md §6.98).
 
 
 # ----- what the server is given and asks -----

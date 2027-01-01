@@ -184,7 +184,7 @@ selfhost/kernel.prom	2ae5b140600b069fc296785fbdc726c8
 selfhost/lexer.prom	a0ad62c627a7cbb55525400cd20fe17c
 selfhost/lower.prom	29b1a9292887bc4c6e52ba3b8e7231dd
 selfhost/lsp.prom	fb581ad894a948d9c7652b0cfe1b1a3f
-selfhost/lsp_server.prom	cf00526f8ca468805757acd8ce21c297
+selfhost/lsp_server.prom	8ca4931d40d767053a06a94e2533c127
 selfhost/offline.prom	8ae27341303f204a765baca4cfc53211
 selfhost/output.prom	f3267e4a7451eb5dae38c733ce8e7eeb
 selfhost/parser.prom	9dc4dc6f83aefea90ce961a7387cd486

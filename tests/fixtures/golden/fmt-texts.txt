@@ -78,8 +78,8 @@ selfhost/lower.prom (typed)	171f44c92ffc36d14d41c63ae3a9850c
 selfhost/lower.prom (without types)	a9db7ca21ef950d1206f8985c452f8ca
 selfhost/lsp.prom (typed)	0c3bd06d88aa3805640186e5329e2985
 selfhost/lsp.prom (without types)	1c7f94cceb88463a8914914e75be8075
-selfhost/lsp_server.prom (typed)	7b7d2bb29868ae31c666fc11d4eb25f2
-selfhost/lsp_server.prom (without types)	7b7d2bb29868ae31c666fc11d4eb25f2
+selfhost/lsp_server.prom (typed)	665ad648f3665fad4555a7f0ae04ab6b
+selfhost/lsp_server.prom (without types)	665ad648f3665fad4555a7f0ae04ab6b
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20
 selfhost/offline.prom (without types)	520a80b0db1874b28bfa600e49bfed20
 selfhost/output.prom (typed)	03a560f821cd144f4243f25aeaf1ed57

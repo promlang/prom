@@ -939,6 +939,25 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// A channel Rust answers takes each value as it is sent, on the
+    /// sender's thread, and none once closed.
+    #[test]
+    fn a_channel_rust_answers_takes_values_at_once() {
+        let here = std::thread::current().id();
+        let got = Arc::new(Mutex::new(vec![]));
+        let seen = got.clone();
+        let c = Channel::answered_by(move |v| {
+            assert_eq!(std::thread::current().id(), here);
+            seen.lock().unwrap().push(v);
+        });
+        assert!(c.send(Value::Int(1), "test").unwrap());
+        assert!(c.send(Value::Int(2), "test").unwrap());
+        assert_eq!(got.lock().unwrap().len(), 2);
+        c.close();
+        assert!(!c.send(Value::Int(3), "test").unwrap());
+        assert_eq!(got.lock().unwrap().len(), 2);
+    }
+
     /// A receive with a time limit wakes when a value is sent, not when
     /// its time runs out: the watch does not count it, but a send wakes it
     /// all the same.
