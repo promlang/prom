@@ -17389,6 +17389,145 @@ main's: `check`, `test`, `flows`, `run` and `tokens` of the 204 `.prom`
 files of the repository give the same JSON (1,020 calls), and
 `scripts/wasm-vm.sh` passes.
 
+### 6.98. The language server's framing in prom, as built (M12 S9b, PROM-186)
+
+The step of the system layer that §6.94 left out (spec/system.md §17,
+*As built (S9b)*): `prom lsp` reads, frames and answers the editor's
+messages in prom (`selfhost/lsp_server.prom`), and the Rust crates
+`lsp-server` and `lsp-types` are gone, with the four crates only they
+brought (`crossbeam-channel`, `crossbeam-utils`, `fluent-uri`,
+`serde_repr`; about 24,000 lines of Rust in all). (§6.95 is PROM-191's.)
+
+**The server** (`lsp_server.serve`, run by `selfhost::lsp_server_run` on
+the large stack, like `prom serve`'s `serve.serve`). A task
+(`lsp_server.reader`) reads standard input 64 KiB at a time, splits it
+into messages by their headers (`Content-Length`, any case, the last one
+kept; a line that is not `name: value` is an error, as an end of input
+inside a body is; one between messages is the end), parses each body's
+JSON (`json_value`: a parser on `bytes`, 128 levels deep at most, with
+`serde_json`'s errors in its own words) and hands on a `message`
+(request, notification, response, with its id as JSON text) on a
+channel, closing it at the end or after `exit`. The server
+(`session`, then `serve_messages`) answers `initialize` with the
+capabilities and the version it is given, refuses any other request
+before it (-32002, `expected initialize request, got M`) and ignores
+other notifications, then waits for `initialized`. After it, each
+notification of a file (`didOpen`, `didChange`, `didSave`, `didClose`)
+is asked of the host; after an edit it waits for 80 ms without a
+message (`receive from incoming, waiting at most 80`) and asks for a
+check; a request checks first when an edit waits, and each request is
+asked of the host (`definition`, `hover`, `symbols`, `completion`;
+another method gets -32601). After a check the server tells the editor
+the problems of each file whose problems changed (`publish`: it keeps
+the JSON it last sent for each file, and sends `[]` for a file no longer
+reported on), in the order of their URIs (the Rust server's order was
+its hash map's). `shutdown` is answered with `null`; then `exit` ends
+it with exit code 0, as `exit` does at any time and as the end of input
+does after `initialized`. What `lsp-server` made an error is one: the
+server writes `prom lsp: ...` on standard error and ends with exit code
+1 (a message that cannot be read, the end of input before `initialized`,
+a message other than `exit` after `shutdown`, or no `exit` within 30 s).
+
+**The host** (`lsp/mod.rs`, `Host`). It answers the server's questions
+(`lsp_server.asked`: what, the URI, the text, the position, a channel
+for the answer) on a thread of its own, as `prom serve`'s host runs
+flows: it keeps the open files, checks their projects with the front end
+written in prom and answers with `lsp.prom`'s flows, as before, and
+gives each answer's JSON (`lsp_server.answered`: whether an edit came
+in, the problems of each file after a check, and a request's result) as
+`serde_json` writes it, with its names in order, as `lsp-server` wrote
+`lsp-types`' values. The positions are the editor's UTF-16 ones
+(`lsp/pos.rs`), in types of its own in place of `lsp-types`'. The host
+also ends the process when the server must stop with the reader still
+waiting on standard input (`stop`): prom cannot stop a task blocked in
+a read, and a flow waits for its tasks as it finishes. A URI is checked
+by the characters it may hold (`valid_uri`) in place of `fluent-uri`'s
+parse; every URI an editor sends reads the same.
+
+**What stays in Rust, and why.** What a message asks (the open files,
+their checks, the answers, the positions: they were in Rust before, and
+`lsp.prom` has the answers since M10), the JSON inside an answer and a
+note, and ending the process. Writing the JSON of the answers in prom
+was built and measured first: it gave the same bytes, but the outline of
+a file of 250 flows (80 kB of JSON) took 1.4 ms to write, each name in
+quotes 0.3 µs and each range 0.6 µs, and `documentSymbol` took about
+1.7 times main's time. The
+JSON a message is read from, and the JSON around each answer (the ids,
+the errors, the notes), are prom's.
+
+**Nothing new in the language.** The server's loops are `for each round
+from 1 to` 2^62, since `repeat while` counts its rounds (core.md §5.11);
+its waits for a message and for the host have a limit (an hour, taken
+again) so that the deadlock watch never counts them, as the reader's
+wait on standard input is not counted (system.md §12). A JSON text is
+read with `position of` (its closing quote, skipping those after an odd
+number of `\`) and `split by` (its escapes, a kind at a time; a `\u`
+escape alone is read byte by byte), so that a file's text, sent whole
+on each edit, is read in 3.0 ms for 224 kB (parser.prom), against 4.8 ms
+byte by byte.
+
+**Tests.** `src/lsp/tests.rs` as before, on `Server` (its `published`
+helper writes the notes as the server does, and the golden
+`lsp-published.txt` is the same); tests/lsp.rs, the ten sessions of
+before with the same answers, and six new ones on the framing itself:
+messages split across reads and several in one, a request before
+`initialize` and an unknown method, the end of input after the
+handshake and before it, eight framing errors with their messages (a
+length that is not a number, none, a header line not ended by `\r\n` or
+without `: `, a body cut short, JSON that does not read, a message that
+is not an object), `shutdown` then a request, and JSON that
+takes every escape, a string id, a negative id and a problem past the
+first line. The JSON parser was also run on 427 values (random ones
+written by Python's `json` with and without `\u` escapes and
+indentation, and the edge cases: surrogate pairs, lone surrogates,
+truncated escapes, trailing commas, 128 and 129 levels): it reads the
+values Python's `json` reads, the same, and refuses the rest, lone
+surrogates and a 129th level among them, as `serde_json` does.
+
+**The same bytes.** A recording of three sessions in the VS Code
+extension's words (its `initialize`, then: typing in `examples/support`
+with hovers, definitions, completions and outlines at each step; a copy
+of `selfhost/` with `parser.prom` and `lsp.prom` opened and edited,
+every kind of request on each; a file alone, garbage, UTF-16 positions,
+odd requests, `shutdown` and `exit`) replayed against release builds of
+main (59d06f5) and this branch: 632 messages, 1,425,084 bytes, the same
+byte for byte, with the same exit codes and nothing on standard error
+(the notes of one check, compared in the order of their URIs). The
+output sweep of §6.88 on the repository and v0.9.0, v0.12.0 and v0.15.0:
+SWEEP.
+
+**Speed** (release, aarch64 macOS, main 59d06f5; 31 rounds, the two in
+turn; medians, ms; the machine shared, load 17 to 35). `prom lsp` on a
+copy of `selfhost/`, `parser.prom` (4,223 lines) open:
+
+| | main | this | |
+|---|---|---|---|
+| start to the `initialize` answer | 6.00 | 7.21 | 1.20 |
+| open `parser.prom` to its problems | 146.8 | 146.5 | 1.00 |
+| start to the first problems | 153.1 | 153.5 | 1.00 |
+| hover | 0.067 | 0.102 | 1.53 |
+| definition | 0.054 | 0.085 | 1.57 |
+| completion | 0.498 | 0.450 | 0.90 |
+| document symbols | 1.007 | 1.097 | 1.09 |
+| a keystroke, then a request (a check) | 102.5 | 106.3 | 1.04 |
+
+3,000 hovers one after another take 44.6 µs each against 33.0 µs (a
+request that reaches no host, 27.0 against 18.2 µs): a request crosses two threads
+more (the reader's task to the server, the server to the host and back,
+about 3 µs each) and is read and written by prom code (4 µs of CPU in
+each of the reader and the server). That is the cost of the step, and
+what an editor waits for is the check, which is as fast. Starting is
+1.2 ms longer: the server's program and its reader task. Default paths:
+`run lexer.prom` on a copy of `selfhost/` 165.8 against 164.2 ms, and
+`test --offline` of `examples/shop` 10.5 against 10.5 ms (31 and 61
+runs, empty caches).
+
+**Sizes.** `prom` 14,143,312 → 14,122,080 bytes (stripped 12,920,000 →
+12,952,448: the crates' code out, lsp_server.prom's in). The seed
+2,980,456 → 3,067,497 bytes (+87 kB, lsp_server.prom). The playground's
+module after `wasm-opt -Oz` 2,326,832 → 2,326,875 bytes (brotli 801,794
+→ 801,751): lsp_server.prom is not in it.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

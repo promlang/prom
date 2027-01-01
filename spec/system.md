@@ -1675,7 +1675,7 @@ has the rest):
   writes the JSON inside an answer (a hover, a place, the symbols of a
   file, what can be written at a place) and the problems of each file,
   with `serde_json`, and the server puts it in its message as it is:
-  building that much text (an outline of 2 000 symbols is 80 kB) is
+  building that much text (the outline of a file of 250 flows is 80 kB) is
   several times slower in prom for now, and would have made `prom lsp`
   slower than the Rust server was. The host also ends the process (the
   last point below).
