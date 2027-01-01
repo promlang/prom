@@ -12,7 +12,6 @@ pub(crate) mod test_temp {
     pub use super::test_common::TempDir;
 }
 
-mod ast;
 pub mod cache;
 pub mod check_json;
 #[cfg(not(target_arch = "wasm32"))]

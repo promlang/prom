@@ -34,8 +34,6 @@
 //! Tokens are not kept: nothing reads them after the parser has.
 
 pub mod answers;
-// Read only to read a seed of format 2 (spec/typed.md §6.97).
-pub(crate) mod ast_codec;
 pub(crate) mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gc;

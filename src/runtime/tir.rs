@@ -35,14 +35,11 @@ mod exact;
 mod inline;
 pub(crate) mod keep;
 mod lift;
-mod lower_decls;
 pub(crate) mod lowered;
 mod regs;
 /// A conversion that fails whatever the value: the flow runs with every
 /// value `dyn` (`tvm::NEVER_FITS`).
 pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
-pub(crate) use lower_decls::lower_decls;
-pub use lower_decls::type_name;
 mod own;
 #[cfg(test)]
 mod own_tests;

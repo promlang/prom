@@ -1,6 +1,5 @@
-//! The operators of expressions: written in the syntax tree
-//! (`crate::ast`) and kept in the typed IR (`crate::runtime::tir`), which
-//! runs without the tree (PROM-156).
+//! The operators of expressions, as the typed IR (`crate::runtime::tir`)
+//! keeps them.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {

@@ -59,6 +59,7 @@ use crate::value::Value;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -3034,6 +3035,7 @@ fn diagnostics_of(doc: &Json) -> Vec<String> {
 #[doc(hidden)]
 pub mod linking {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::decls::ModuleDecls;
 
     /// What a seed starts with.
@@ -3048,10 +3050,6 @@ pub mod linking {
     /// spec/tir-codec.md), that makes the seed in the repository unreadable
     /// needs the seed refreshed in two steps (§6.57).
     pub const SEED_FORMAT: u64 = 3;
-
-    /// The format before [`SEED_FORMAT`], read while the seed is refreshed:
-    /// each file's tree in place of its declarations.
-    const SEED_FORMAT_TREES: u64 = 2;
 
     /// A seed, read and checked ([`Seed::read`]): the files of the
     /// selfhost project it was made from, each with its text and its
@@ -3141,7 +3139,7 @@ pub mod linking {
                 return Err("not a seed of the selfhost programs".into());
             }
             let format = r.uint().ok_or_else(bad)?;
-            if format != SEED_FORMAT && format != SEED_FORMAT_TREES {
+            if format != SEED_FORMAT {
                 return Err(format!("a seed of format {format}, not {SEED_FORMAT}"));
             }
             let n = r.len().ok_or_else(bad)?;
@@ -3152,18 +3150,10 @@ pub mod linking {
                 let len = r.len().ok_or_else(bad)?;
                 let bytes = r.bytes(len).ok_or_else(bad)?;
                 let damaged = || format!("the seed's declarations of {path} are damaged");
-                let decls = match (path.ends_with(".prom"), format) {
-                    (false, _) => vec![],
-                    (true, SEED_FORMAT) => {
-                        crate::decls::codec::decode(bytes).ok_or_else(damaged)?;
-                        bytes.to_vec()
-                    }
-                    (true, _) => {
-                        let (tree, _) =
-                            cache::ast_codec::decode(FileId(0), bytes).ok_or_else(damaged)?;
-                        crate::decls::codec::encode(&crate::runtime::tir::lower_decls(&tree))
-                    }
-                };
+                if path.ends_with(".prom") {
+                    crate::decls::codec::decode(bytes).ok_or_else(damaged)?;
+                }
+                let decls = bytes.to_vec();
                 files.push((path, text, decls));
             }
             let len = r.len().ok_or_else(bad)?;
