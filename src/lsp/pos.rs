@@ -1,8 +1,40 @@
 //! Positions: prom spans are byte offsets, LSP positions are a line and a
 //! column counted in UTF-16 code units.
 
-use lsp_types::{Position, Range};
 use std::borrow::Cow;
+
+/// A place in a file as the editor counts: a line and a column (in UTF-16
+/// units), both from 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    pub line: u32,
+    pub character: u32,
+}
+
+impl Position {
+    pub fn new(line: u32, character: u32) -> Position {
+        Position { line, character }
+    }
+}
+
+/// From one position to another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+impl Range {
+    pub fn new(start: Position, end: Position) -> Range {
+        Range { start, end }
+    }
+
+    /// The protocol's `Range`, as `lsp-types` wrote it.
+    pub fn json(&self) -> serde_json::Value {
+        let at = |p: Position| serde_json::json!({"line": p.line, "character": p.character});
+        serde_json::json!({"start": at(self.start), "end": at(self.end)})
+    }
+}
 
 /// Byte offsets where each line starts, to turn offsets into positions and back.
 pub struct LineIndex<'t> {

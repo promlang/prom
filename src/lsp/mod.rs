@@ -1,5 +1,13 @@
 //! `prom lsp`: a Language Server Protocol server over stdio.
 //!
+//! The protocol is spoken in prom (`selfhost/lsp_server.prom`, spec/typed.md
+//! §6.98): it reads the editor's messages from standard input (their
+//! `Content-Length` headers and JSON bodies), answers on standard output,
+//! waits for the editor to pause after an edit, and tells the editor the
+//! problems that changed. What a message asks is answered here, on a
+//! thread of the host's ([`Host`]): the open files, their projects and
+//! what was last found of them.
+//!
 //! Every open `.prom` file is checked as part of its project, with the
 //! editor's unsaved text in place of the file on disk. Without `prom.toml`
 //! the lone-file rule of spec §2.1 applies: a file is reported on together
@@ -10,10 +18,12 @@
 //! same as `prom check` prints, and trees from the prom parser. Go to
 //! definition, hover, document symbols and completion are worked out in
 //! prom too (`selfhost/lsp.prom`, run by [`answers`]), on the trees and
-//! tokens of the last check. This module keeps the protocol: the messages,
-//! the open files and their positions. The setting `"selfhost"` in the
-//! client's `initializationOptions`, which once chose the Rust front end
-//! with `false`, is ignored.
+//! tokens of the last check. This module keeps what is loaded and checked
+//! (which the project loader and the front end's session do in Rust),
+//! and turns byte offsets into the editor's lines and UTF-16 columns and
+//! back ([`pos`]). The setting `"selfhost"` in the client's
+//! `initializationOptions`, which once chose the Rust front end with
+//! `false`, is ignored.
 
 pub mod answers;
 pub mod pos;
@@ -23,113 +33,202 @@ use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
 use crate::selfhost::{self, Session};
 use crate::span::FileId;
-use crate::value::Value;
+use crate::value::{Channel, Received, Value};
 use answers::Target;
-use lsp_server::{Connection, Message, Notification, Request, Response};
-use lsp_types::notification::{
-    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
-    Notification as _, PublishDiagnostics,
-};
-use lsp_types::request::{
-    Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, Request as _,
-};
-use lsp_types::{
-    CompletionResponse, DiagnosticSeverity, DocumentSymbolResponse, GotoDefinitionResponse, Hover,
-    HoverContents, Location, NumberOrString, Position, PublishDiagnosticsParams, Range, Uri,
-};
-use pos::LineIndex;
-use serde_json::json;
+use pos::{LineIndex, Position, Range};
+use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-macro_rules! to_json {
-    ($v:expr) => {
-        serde_json::to_value($v).map_err(|e| e.to_string())
-    };
-}
-
-/// How long to wait after the last edit before checking again.
-const DEBOUNCE: Duration = Duration::from_millis(80);
-
-/// Run the server on stdin and stdout until the client says `exit`.
-pub fn run() -> Result<(), String> {
-    let (connection, io_threads) = Connection::stdio();
-    // The server runs on a thread with a large stack: the selfhost programs
-    // it runs for each check and each request run on it as they are.
-    selfhost::on_large_stack(|| serve(&connection).map_err(|e| e.to_string()))?;
-    drop(connection);
-    io_threads.join().map_err(|e| e.to_string())
-}
-
-/// What the server can do. Written as JSON rather than with `lsp_types`,
-/// which keeps the binary smaller.
-fn capabilities() -> serde_json::Value {
-    json!({
-        "textDocumentSync": {"openClose": true, "change": 1, "save": true},
-        "definitionProvider": true,
-        "hoverProvider": true,
-        "documentSymbolProvider": true,
-        "completionProvider": {"triggerCharacters": ["."]},
+/// Serves the editor on stdin and stdout until it says `exit`, or stdin
+/// ends; the exit code (1 when the messages were not as the protocol
+/// says, which `selfhost/lsp_server.prom` has said on stderr).
+pub fn run() -> Result<u8, String> {
+    // What the server written in prom asks, answered one at a time.
+    let asks = Channel::new(None);
+    let host_asks = asks.clone();
+    let host = selfhost::spawn_large("prom-lsp-host", move || {
+        Host::default().answer_all(&host_asks)
     })
+    .map_err(|e| format!("cannot start a thread: {e}"))?;
+    let given = selfhost::record(vec![
+        ("name", Value::text("prom")),
+        ("version", Value::text(env!("CARGO_PKG_VERSION"))),
+    ]);
+    let served = selfhost::lsp_server_run(
+        "serve",
+        vec![("given", given), ("asks", Value::Channel(asks.clone()))],
+    );
+    asks.close();
+    let _ = host.join();
+    match served? {
+        Value::Int(code) => Ok(u8::try_from(code).unwrap_or(1)),
+        _ => Ok(1),
+    }
 }
 
-fn serve(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let init = json!({
-        "capabilities": capabilities(),
-        "serverInfo": {"name": "prom", "version": env!("CARGO_PKG_VERSION")},
-    });
-    let (id, _params) = connection.initialize_start()?;
-    connection.initialize_finish(id, init)?;
-    let mut server = Server::default();
-    loop {
-        let msg = if server.dirty {
-            match connection.receiver.recv_timeout(DEBOUNCE) {
-                Ok(m) => m,
-                Err(crossbeam_timeout) if crossbeam_timeout.is_timeout() => {
-                    send_all(connection, server.recheck())?;
-                    continue;
+/// The host of the server written in prom: what it keeps, and what it
+/// answers each question with (`lsp_server.asked`, `lsp_server.answered`).
+#[derive(Default)]
+struct Host {
+    server: Server,
+}
+
+/// What the host answers.
+#[derive(Default)]
+struct Answered {
+    dirty: bool,
+    checked: Option<Vec<Published>>,
+    /// A request's answer; `null` when there is none.
+    result: Json,
+}
+
+impl Host {
+    /// Answers each question until the channel is closed.
+    fn answer_all(&mut self, asks: &Channel) {
+        loop {
+            // With a time limit, so that the run's watch does not count the
+            // host as waiting for one of its tasks.
+            let asked = match asks.receive("prom lsp", Some(Duration::from_secs(3600))) {
+                Ok(Received::Value(v)) => v,
+                Ok(Received::TimedOut) => continue,
+                Ok(Received::Closed) | Err(_) => return,
+            };
+            let Value::Record(r) = &asked else { continue };
+            let text = |name: &str| match r.get(name) {
+                Some(Value::Text(t)) => t.as_str().to_string(),
+                _ => String::new(),
+            };
+            let int = |name: &str| match r.get(name) {
+                Some(Value::Int(n)) => *n,
+                _ => 0,
+            };
+            let Some(Value::Channel(back)) = r.get("back") else {
+                continue;
+            };
+            let what = text("what");
+            if what == "stop" {
+                stop(int("line"));
+            }
+            let uri = text("uri");
+            let s = &mut self.server;
+            let answered = match what.as_str() {
+                "open" => Answered {
+                    checked: s.open(&uri, text("body")),
+                    ..Default::default()
+                },
+                "change" => Answered {
+                    dirty: s.change(&uri, text("body")),
+                    ..Default::default()
+                },
+                "save" => Answered {
+                    dirty: s.save(&uri),
+                    ..Default::default()
+                },
+                "close" => Answered {
+                    dirty: s.close(&uri),
+                    ..Default::default()
+                },
+                "check" => Answered {
+                    checked: Some(s.recheck()),
+                    ..Default::default()
+                },
+                _ => {
+                    let at = Position::new(int("line") as u32, int("character") as u32);
+                    let answer = catch_unwind(AssertUnwindSafe(|| s.answer(&what, &uri, at)));
+                    Answered {
+                        result: answer.unwrap_or_default(),
+                        ..Default::default()
+                    }
                 }
-                Err(_) => return Ok(()),
-            }
-        } else {
-            match connection.receiver.recv() {
-                Ok(m) => m,
-                Err(_) => return Ok(()),
-            }
-        };
-        match msg {
-            Message::Request(req) => {
-                if connection.handle_shutdown(&req)? {
-                    return Ok(());
-                }
-                let (resp, notes) = server.request(req);
-                send_all(connection, notes)?;
-                connection.sender.send(Message::Response(resp))?;
-            }
-            Message::Notification(n) => {
-                let notes = server.notification(n);
-                send_all(connection, notes)?;
-            }
-            Message::Response(_) => {}
+            };
+            let _ = back.send(answered.value(), "prom lsp");
         }
     }
 }
 
-fn send_all(
-    connection: &Connection,
-    notes: Vec<Notification>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for n in notes {
-        connection.sender.send(Message::Notification(n))?;
+/// Ends the process with exit code `code` at once: the server written in
+/// prom stops while its reader still waits for input, which cannot be
+/// stopped from prom yet. What is kept for the next command is kept
+/// first, as when a command ends.
+fn stop(code: i64) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    selfhost::wait_for_native_code();
+    crate::cache::gc::finish();
+    std::process::exit(i32::try_from(code).unwrap_or(1))
+}
+
+impl Answered {
+    /// As `selfhost/lsp_server.prom` takes it (`lsp_server.answered`).
+    fn value(&self) -> Value {
+        selfhost::record(vec![
+            ("dirty", Value::Bool(self.dirty)),
+            ("checked", Value::Bool(self.checked.is_some())),
+            (
+                "published",
+                Value::list(
+                    self.checked
+                        .iter()
+                        .flatten()
+                        .map(Published::value)
+                        .collect(),
+                ),
+            ),
+            ("result", Value::text(self.result.to_string())),
+        ])
     }
-    Ok(())
+}
+
+/// The problems of a file after a check (`lsp_server.published`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Published {
+    pub uri: String,
+    pub diagnostics: Vec<Problem>,
+}
+
+/// A problem as the editor shows it (`lsp_server.diagnostic`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub range: Range,
+    /// 1 for an error, 2 for a warning.
+    pub severity: i64,
+    pub code: String,
+    pub message: String,
+}
+
+impl Published {
+    /// As `selfhost/lsp_server.prom` takes it (`lsp_server.published`).
+    fn value(&self) -> Value {
+        let diagnostics: Vec<Json> = self.diagnostics.iter().map(Problem::json).collect();
+        selfhost::record(vec![
+            ("uri", Value::text(self.uri.as_str())),
+            (
+                "diagnostics",
+                Value::text(Json::from(diagnostics).to_string()),
+            ),
+        ])
+    }
+}
+
+impl Problem {
+    /// The protocol's `Diagnostic`, as `lsp-types` wrote it.
+    pub fn json(&self) -> Json {
+        json!({
+            "range": self.range.json(),
+            "severity": self.severity,
+            "code": self.code,
+            "source": "prom",
+            "message": self.message,
+        })
+    }
 }
 
 /// An open editor buffer.
 struct Doc {
-    uri: Uri,
+    uri: String,
     text: String,
 }
 
@@ -243,10 +342,6 @@ struct Server {
     docs: HashMap<PathBuf, Doc>,
     analyses: HashMap<Key, Analysis>,
     doc_key: HashMap<PathBuf, Key>,
-    /// What was last published, by URI.
-    published: HashMap<String, Vec<lsp_types::Diagnostic>>,
-    /// An edit came in since the last check.
-    dirty: bool,
     /// What the prom parser gave for the files read by the last check.
     session: Session,
     /// The path of each open file, by its URI.
@@ -254,46 +349,44 @@ struct Server {
 }
 
 impl Server {
-    fn notification(&mut self, n: Notification) -> Vec<Notification> {
-        let p = &n.params;
-        let Some(uri) = doc_uri(p) else {
-            return vec![];
+    /// A file opened: kept, and checked at once, not after a pause, with
+    /// every project with an open file (what each file's problems are
+    /// now); `None` when the URI is not a file's.
+    fn open(&mut self, uri: &str, text: String) -> Option<Vec<Published>> {
+        let path = uri_to_path(uri).map(|p| canonical(&p))?;
+        self.paths.insert(uri.to_string(), path.clone());
+        let uri = uri.to_string();
+        self.docs.insert(path, Doc { uri, text });
+        Some(self.recheck())
+    }
+
+    /// An open file changed: whether it is to be checked again.
+    fn change(&mut self, uri: &str, text: String) -> bool {
+        let Some(path) = uri_to_path(uri).map(|p| canonical(&p)) else {
+            return false;
         };
-        let Some(path) = uri_to_path(&uri).map(|p| canonical(&p)) else {
-            return vec![];
-        };
-        match n.method.as_str() {
-            DidOpenTextDocument::METHOD => {
-                let Some(text) = p["textDocument"]["text"].as_str() else {
-                    return vec![];
-                };
-                let text = text.to_string();
-                self.paths.insert(uri.as_str().to_string(), path.clone());
-                self.docs.insert(path, Doc { uri, text });
-                // A file just opened is checked at once, not after a pause.
-                return self.recheck();
+        match self.docs.get_mut(&path) {
+            Some(doc) => {
+                doc.text = text;
+                true
             }
-            DidChangeTextDocument::METHOD => {
-                // Full sync: the last change holds the whole text.
-                if let Some(text) = p["contentChanges"]
-                    .as_array()
-                    .and_then(|c| c.last())
-                    .and_then(|c| c["text"].as_str())
-                    && let Some(doc) = self.docs.get_mut(&path)
-                {
-                    doc.text = text.to_string();
-                    self.dirty = true;
-                }
-            }
-            DidSaveTextDocument::METHOD => self.dirty = true,
-            DidCloseTextDocument::METHOD => {
-                self.paths.remove(uri.as_str());
-                self.docs.remove(&path);
-                self.dirty = true;
-            }
-            _ => {}
+            None => false,
         }
-        vec![]
+    }
+
+    /// A file saved: whether it is to be checked again.
+    fn save(&mut self, uri: &str) -> bool {
+        uri_to_path(uri).is_some()
+    }
+
+    /// A file closed: whether the rest are to be checked again.
+    fn close(&mut self, uri: &str) -> bool {
+        let Some(path) = uri_to_path(uri).map(|p| canonical(&p)) else {
+            return false;
+        };
+        self.paths.remove(uri);
+        self.docs.remove(&path);
+        true
     }
 
     fn key_for(&self, path: &Path) -> Key {
@@ -307,17 +400,16 @@ impl Server {
         Key::Lone(path.to_path_buf())
     }
 
-    fn uri_for(&self, path: &Path) -> Option<Uri> {
+    fn uri_for(&self, path: &Path) -> String {
         match self.docs.get(path) {
-            Some(d) => Some(d.uri.clone()),
+            Some(d) => d.uri.clone(),
             None => path_to_uri(path),
         }
     }
 
-    /// Check every project with an open `.prom` file again, and say which
-    /// diagnostics changed.
-    fn recheck(&mut self) -> Vec<Notification> {
-        self.dirty = false;
+    /// Check every project with an open `.prom` file again: the problems
+    /// of every file reported on, by URI.
+    fn recheck(&mut self) -> Vec<Published> {
         let mut keys: Vec<(PathBuf, Key)> = self
             .docs
             .keys()
@@ -365,10 +457,12 @@ impl Server {
             .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text()))
             .collect();
         self.session.retain(|source| texts.contains(source));
-        self.publish()
+        self.published()
     }
 
-    fn publish(&mut self) -> Vec<Notification> {
+    /// The problems of every file reported on, by URI, in the order of
+    /// their URIs.
+    fn published(&self) -> Vec<Published> {
         // Which analysis reports on each file. A lone file's own check wins.
         let mut owner: HashMap<PathBuf, &Key> = HashMap::new();
         let mut order: Vec<&Key> = self.analyses.keys().collect();
@@ -384,11 +478,9 @@ impl Server {
             }
         }
 
-        let mut new: HashMap<String, (Uri, Vec<lsp_types::Diagnostic>)> = HashMap::new();
+        let mut new: HashMap<String, Vec<Problem>> = HashMap::new();
         for path in owner.keys() {
-            if let Some(uri) = self.uri_for(path) {
-                new.entry(uri.as_str().to_string()).or_insert((uri, vec![]));
-            }
+            new.entry(self.uri_for(path)).or_default();
         }
         for key in &order {
             let a = &self.analyses[*key];
@@ -418,129 +510,78 @@ impl Server {
                 if owner.get(&path).is_some_and(|o| o != key) {
                     continue;
                 }
-                let Some(uri) = self.uri_for(&path) else {
-                    continue;
-                };
-                new.entry(uri.as_str().to_string())
-                    .or_insert((uri, vec![]))
-                    .1
-                    .push(to_lsp(d, range));
+                new.entry(self.uri_for(&path))
+                    .or_default()
+                    .push(problem(d, range));
             }
         }
-
-        let mut out = vec![];
-        let mut published = HashMap::new();
-        for (key, (uri, diags)) in new {
-            if self.published.get(&key) != Some(&diags) {
-                out.push(publish_note(uri, diags.clone()));
-            }
-            published.insert(key, diags);
-        }
-        for (key, old) in &self.published {
-            if !published.contains_key(key)
-                && !old.is_empty()
-                && let Ok(uri) = key.parse::<Uri>()
-            {
-                out.push(publish_note(uri, vec![]));
-            }
-        }
-        self.published = published;
+        let mut out: Vec<Published> = new
+            .into_iter()
+            .map(|(uri, diagnostics)| Published { uri, diagnostics })
+            .collect();
+        out.sort_by(|a, b| a.uri.cmp(&b.uri));
         out
     }
 
-    fn request(&mut self, req: Request) -> (Response, Vec<Notification>) {
-        let notes = if self.dirty { self.recheck() } else { vec![] };
-        let id = req.id.clone();
-        if ![
-            GotoDefinition::METHOD,
-            HoverRequest::METHOD,
-            DocumentSymbolRequest::METHOD,
-            Completion::METHOD,
-        ]
-        .contains(&req.method.as_str())
-        {
-            let msg = format!("prom lsp does not handle `{}`", req.method);
-            let code = lsp_server::ErrorCode::MethodNotFound as i32;
-            return (Response::new_err(id, code, msg), notes);
-        }
-        let result = catch_unwind(AssertUnwindSafe(|| self.answer(req)));
-        let resp = match result {
-            Ok(Ok(v)) => Response::new_ok(id, v),
-            Ok(Err(msg)) => Response::new_err(id, lsp_server::ErrorCode::InternalError as i32, msg),
-            Err(_) => Response::new_ok(id, serde_json::Value::Null),
-        };
-        (resp, notes)
-    }
-
-    fn answer(&self, req: Request) -> Result<serde_json::Value, String> {
-        let null = serde_json::Value::Null;
-        let p = &req.params;
-        let (Some(uri), pos) = (doc_uri(p), position(p)) else {
-            return Ok(null);
-        };
-        let Some(at) = self.at(&uri, pos.unwrap_or_default()) else {
-            return Ok(null);
+    /// The answer to a request (`definition`, `hover`, `symbols` or
+    /// `completion`) at a position of a file.
+    fn answer(&self, what: &str, uri: &str, pos: Position) -> Json {
+        let Some(at) = self.at(uri, pos) else {
+            return Json::Null;
         };
         let a = at.analysis;
         // What `selfhost/lsp.prom` could not answer (never, but for a bug)
         // is answered with nothing.
         let failed = |e: String| {
-            eprintln!("prom lsp: {} failed: {e}", req.method);
-            Ok(serde_json::Value::Null)
+            eprintln!("prom lsp: {} failed: {e}", method_of(what));
+            Json::Null
         };
-        match req.method.as_str() {
-            GotoDefinition::METHOD => {
+        match what {
+            "definition" => {
                 let target = match answers::definition(a, at.module, at.offset) {
                     Ok(Some(t)) => t,
-                    Ok(None) => return Ok(null),
+                    Ok(None) => return Json::Null,
                     Err(e) => return failed(e),
                 };
-                let loc = match target {
+                let (uri, range) = match target {
                     Target::Place { module, start, end } => {
                         let file = a.project.sources.get(a.project.modules[module].file);
                         let li = a.line_index(module);
-                        self.uri_for(&file.path)
-                            .map(|uri| Location::new(uri, li.range(start, end)))
+                        (self.uri_for(&file.path), li.range(start, end))
                     }
-                    Target::File(path) => self
-                        .uri_for(&canonical(&path))
-                        .map(|uri| Location::new(uri, Range::default())),
+                    Target::File(path) => (self.uri_for(&canonical(&path)), Range::default()),
                 };
-                match loc {
-                    Some(l) => to_json!(GotoDefinitionResponse::Scalar(l)),
-                    None => Ok(null),
-                }
+                // The protocol's `Location`.
+                json!({"uri": uri, "range": range.json()})
             }
-            HoverRequest::METHOD => {
-                let (text, start, end) = match answers::hover(a, at.module, at.offset) {
-                    Ok(Some(h)) => h,
-                    Ok(None) => return Ok(null),
-                    Err(e) => return failed(e),
-                };
-                to_json!(Hover {
-                    contents: HoverContents::Markup(answers::markdown(text)),
-                    range: Some(at.ix.range(start, end)),
-                })
-            }
-            DocumentSymbolRequest::METHOD => match answers::symbols(a, at.module, &at.ix) {
-                Ok(symbols) => to_json!(DocumentSymbolResponse::Nested(symbols)),
+            "hover" => match answers::hover(a, at.module, at.offset) {
+                // The protocol's `Hover`, with markdown.
+                Ok(Some((text, start, end))) => json!({
+                    "contents": {"kind": "markdown", "value": text},
+                    "range": at.ix.range(start, end).json(),
+                }),
+                Ok(None) => Json::Null,
                 Err(e) => failed(e),
             },
-            Completion::METHOD => {
+            "symbols" => match answers::symbols(a, at.module, &at.ix) {
+                Ok(symbols) => symbols.iter().map(answers::Symbol::json).collect(),
+                Err(e) => failed(e),
+            },
+            "completion" => {
                 let before = at.ix.line_before(at.offset);
                 match answers::completion(a, at.module, at.offset, before) {
-                    Ok(items) => to_json!(CompletionResponse::Array(items)),
+                    Ok(items) => items.iter().map(answers::Item::json).collect(),
                     Err(e) => failed(e),
                 }
             }
-            _ => Ok(null),
+            _ => Json::Null,
         }
     }
 
     /// The module and byte offset of a position in an open file.
-    fn at(&self, uri: &Uri, pos: Position) -> Option<At<'_>> {
+    fn at(&self, uri: &str, pos: Position) -> Option<At<'_>> {
         // An open file's path is known; another's is found on the disk.
-        let path = match self.paths.get(uri.as_str()) {
+        let path = match self.paths.get(uri) {
             Some(p) => p.clone(),
             None => canonical(&uri_to_path(uri)?),
         };
@@ -555,6 +596,16 @@ impl Server {
             offset,
             ix,
         })
+    }
+}
+
+/// The method of a request the host answers, for a message.
+fn method_of(what: &str) -> &'static str {
+    match what {
+        "definition" => "textDocument/definition",
+        "hover" => "textDocument/hover",
+        "symbols" => "textDocument/documentSymbol",
+        _ => "textDocument/completion",
     }
 }
 
@@ -581,7 +632,7 @@ fn reported_files(a: &Analysis) -> Vec<PathBuf> {
     out
 }
 
-fn to_lsp(d: &diag::Diagnostic, range: Range) -> lsp_types::Diagnostic {
+fn problem(d: &diag::Diagnostic, range: Range) -> Problem {
     let mut message = d.message.clone();
     if let Some(l) = &d.label {
         message.push_str(&format!("\n{l}"));
@@ -589,47 +640,61 @@ fn to_lsp(d: &diag::Diagnostic, range: Range) -> lsp_types::Diagnostic {
     for n in &d.notes {
         message.push_str(&format!("\nnote: {n}"));
     }
-    lsp_types::Diagnostic {
+    Problem {
         range,
-        severity: Some(match d.severity {
-            Severity::Error => DiagnosticSeverity::ERROR,
-            Severity::Warning => DiagnosticSeverity::WARNING,
-        }),
-        code: Some(NumberOrString::String(d.code.to_string())),
-        source: Some("prom".into()),
+        severity: match d.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+        },
+        code: d.code.to_string(),
         message,
-        ..Default::default()
     }
 }
 
-fn publish_note(uri: Uri, diagnostics: Vec<lsp_types::Diagnostic>) -> Notification {
-    Notification::new(
-        PublishDiagnostics::METHOD.to_string(),
-        PublishDiagnosticsParams {
-            uri,
-            diagnostics,
-            version: None,
-        },
-    )
+/// Whether `uri` is made of what RFC 3986 allows in a URI: unreserved
+/// characters, `%` and two hex digits, the delimiters, at most one `#`,
+/// and `[` `]` only around the host. The editor's URIs were read by
+/// `lsp-types` (with `fluent-uri`) before prom 0.18, which turned away
+/// one that is not a URI; this turns away the same ones, without reading
+/// each part of the URI on its own.
+fn valid_uri(uri: &str) -> bool {
+    let bytes = uri.as_bytes();
+    let authority_end = uri
+        .strip_prefix("file://")
+        .map(|rest| 7 + rest.find(['/', '?', '#']).unwrap_or(rest.len()))
+        .unwrap_or(0);
+    let mut fragment = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let ok = match b {
+            b'%' => {
+                let hex = |k: usize| bytes.get(k).is_some_and(u8::is_ascii_hexdigit);
+                if !(hex(i + 1) && hex(i + 2)) {
+                    return false;
+                }
+                i += 2;
+                true
+            }
+            b'#' => !std::mem::replace(&mut fragment, true),
+            b'[' | b']' => i < authority_end,
+            _ => b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&b),
+        };
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    !uri.is_empty()
 }
 
-/// `params.textDocument.uri`
-fn doc_uri(params: &serde_json::Value) -> Option<Uri> {
-    params["textDocument"]["uri"].as_str()?.parse().ok()
-}
-
-/// `params.position`
-fn position(params: &serde_json::Value) -> Option<Position> {
-    let p = &params["position"];
-    Some(Position::new(
-        p["line"].as_u64()? as u32,
-        p["character"].as_u64()? as u32,
-    ))
-}
-
-/// The path of a `file:` URI.
-pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
-    let rest = uri.as_str().strip_prefix("file://")?;
+/// The path of a `file:` URI; `None` for another URI, or for a text that
+/// is not one.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    if !valid_uri(uri) {
+        return None;
+    }
+    let rest = uri.strip_prefix("file://")?;
     // `file://host/path`: only an empty host or `localhost` is local.
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let path = &rest[rest.find('/')?..];
@@ -658,7 +723,7 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
 }
 
 /// A `file:` URI for a path.
-pub fn path_to_uri(path: &Path) -> Option<Uri> {
+pub fn path_to_uri(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
     let mut out = String::from("file://");
     if !s.starts_with('/') {
@@ -671,7 +736,7 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
             out.push_str(&format!("%{b:02X}"));
         }
     }
-    out.parse().ok()
+    out
 }
 
 /// The path the project loader will use for a file: symbolic links resolved,

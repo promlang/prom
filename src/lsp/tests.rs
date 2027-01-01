@@ -2,6 +2,7 @@ use super::answers::{self, Target};
 use super::pos::LineIndex;
 use super::*;
 use crate::project;
+use serde_json::json;
 use std::path::PathBuf;
 
 fn repo() -> PathBuf {
@@ -404,14 +405,25 @@ fn symbols() {
 #[test]
 fn uris() {
     let path = Path::new("/tmp/a b/tiếng việt.prom");
-    let uri = path_to_uri(path).unwrap();
-    assert_eq!(
-        uri.as_str(),
-        "file:///tmp/a%20b/ti%E1%BA%BFng%20vi%E1%BB%87t.prom"
-    );
+    let uri = path_to_uri(path);
+    assert_eq!(uri, "file:///tmp/a%20b/ti%E1%BA%BFng%20vi%E1%BB%87t.prom");
     assert_eq!(uri_to_path(&uri).unwrap(), path);
-    let vscode: Uri = "file:///tmp/x%3Ay.prom".parse().unwrap();
-    assert_eq!(uri_to_path(&vscode).unwrap(), Path::new("/tmp/x:y.prom"));
+    let vscode = "file:///tmp/x%3Ay.prom";
+    assert_eq!(uri_to_path(vscode).unwrap(), Path::new("/tmp/x:y.prom"));
+    // What is not a URI names no file, as `lsp-types` turned it away.
+    for not_one in [
+        "file:///tmp/a b.prom",
+        "file:///tmp/tiếng.prom",
+        "file:///tmp/a%2.prom",
+        "file:///tmp/a%zz.prom",
+        "file:///tmp/a#b#c",
+        "file:///tmp/[a].prom",
+        "file:///tmp/a\\b.prom",
+        "",
+    ] {
+        assert_eq!(uri_to_path(not_one), None, "{not_one}");
+    }
+    assert!(uri_to_path("file://[::1]/tmp/a.prom").is_some());
 }
 
 /// Time to check the selfhost project again after an edit to
@@ -699,32 +711,51 @@ fn the_front_end_written_in_prom_sees_the_same() {
 
 /// What a server publishes for edits of the files of `dir`, one after the
 /// other, with `dir`'s address written `<dir>`.
+///
+/// What is published after each check is told apart from what was
+/// published before as `selfhost/lsp_server.prom` does (`publish`): the
+/// files whose problems changed, and those no longer reported on that had
+/// some (none now). Each is written as the parameters of
+/// `textDocument/publishDiagnostics`.
 fn published(dir: &Path, edits: &[(&str, &str)]) -> String {
     let mut server = Server::default();
     let mut out = vec![];
-    let uri = |name: &str| path_to_uri(&dir.join(name)).unwrap().as_str().to_string();
+    let uri = |name: &str| path_to_uri(&dir.join(name));
     let mut opened = HashSet::new();
+    let mut sent: HashMap<String, Vec<Problem>> = HashMap::new();
     for (name, text) in edits {
-        let notes = if opened.insert(*name) {
-            let params = json!({"textDocument": {"uri": uri(name), "languageId": "prom", "version": 1, "text": text}});
-            server.notification(Notification::new(
-                DidOpenTextDocument::METHOD.into(),
-                params,
-            ))
+        let now = if opened.insert(*name) {
+            server.open(&uri(name), text.to_string()).unwrap()
         } else {
-            let params = json!({"textDocument": {"uri": uri(name), "version": 2}, "contentChanges": [{"text": text}]});
-            let mut notes = server.notification(Notification::new(
-                DidChangeTextDocument::METHOD.into(),
-                params,
-            ));
-            notes.extend(server.recheck());
-            notes
+            assert!(server.change(&uri(name), text.to_string()));
+            server.recheck()
         };
-        let mut params: Vec<serde_json::Value> = notes.into_iter().map(|n| n.params).collect();
+        let mut notes = vec![];
+        let mut kept = HashMap::new();
+        for p in now {
+            if sent.get(&p.uri) != Some(&p.diagnostics) {
+                notes.push((p.uri.clone(), p.diagnostics.clone()));
+            }
+            kept.insert(p.uri, p.diagnostics);
+        }
+        for (u, before) in &sent {
+            if !kept.contains_key(u) && !before.is_empty() {
+                notes.push((u.clone(), vec![]));
+            }
+        }
+        sent = kept;
+        let mut params: Vec<serde_json::Value> = notes
+            .into_iter()
+            .map(|(uri, diagnostics)| {
+                let diagnostics: Vec<serde_json::Value> =
+                    diagnostics.iter().map(Problem::json).collect();
+                json!({"uri": uri, "diagnostics": diagnostics})
+            })
+            .collect();
         params.sort_by_key(|p| p["uri"].to_string());
         out.extend(params);
     }
-    let base = path_to_uri(dir).unwrap().as_str().to_string();
+    let base = path_to_uri(dir);
     serde_json::to_string_pretty(&out)
         .unwrap()
         .replace(&base, "<dir>")

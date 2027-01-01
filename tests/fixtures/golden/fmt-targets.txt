@@ -38,6 +38,7 @@ selfhost/kernel.prom	6c62272e07bb014262b821756295c58d
 selfhost/lexer.prom	6c62272e07bb014262b821756295c58d
 selfhost/lower.prom	6c62272e07bb014262b821756295c58d
 selfhost/lsp.prom	6c62272e07bb014262b821756295c58d
+selfhost/lsp_server.prom	6c62272e07bb014262b821756295c58d
 selfhost/offline.prom	6c62272e07bb014262b821756295c58d
 selfhost/output.prom	6c62272e07bb014262b821756295c58d
 selfhost/parser.prom	6c62272e07bb014262b821756295c58d

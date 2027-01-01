@@ -24,10 +24,7 @@ blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# `prom lsp` (src/lsp/). Not built for the browser playground.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-lsp-server = "0.10"
-lsp-types = "0.97"
 # The parts of the selfhost programs a native `prom` rarely reads (their
 # trees, the text of their sources, the TIR of their flows), kept packed
 # in the binary and unpacked when first needed (spec/typed.md §6.67).

@@ -1656,6 +1656,51 @@ things (typed.md §6.94 has the rest):
   limit. Before, only one waiting without a limit was woken, and one with
   a limit waited for all of it.
 
+*As built (S9b)*, the language server's framing, PROM-186 (typed.md §6.98
+has the rest):
+
+- **`prom lsp` speaks the protocol in prom** (`selfhost/lsp_server.prom`):
+  a task reads standard input (`read up to n bytes from standard input`,
+  64 KiB at a time) and frames each message by its `Content-Length`
+  header; the server takes them from a channel, one at a time, waits for
+  the editor to pause after an edit (`receive from c, waiting at most
+  80`), reads their JSON, keeps to the protocol's order, and writes each
+  answer and note on standard output, flushed at once. It reads and
+  writes what the Rust crates `lsp-server` and `lsp-types` did: the same
+  bytes for every answer and note, the same exit codes. What a message
+  asks (the open files, the check of their projects, the answers of
+  `lsp.prom` and the editor's UTF-16 positions) is the host's, asked on a
+  channel as `prom serve`'s runs are; both crates are gone.
+- **What stays in Rust, and why.** Besides what a message asks, the host
+  writes the JSON inside an answer (a hover, a place, the symbols of a
+  file, what can be written at a place) and the problems of each file,
+  with `serde_json`, and the server puts it in its message as it is:
+  building that much text (an outline of 2 000 symbols is 80 kB) is
+  several times slower in prom for now, and would have made `prom lsp`
+  slower than the Rust server was. The host also ends the process (the
+  last point below).
+- **Nothing new in the language.** JSON is read by a parser written in
+  prom on `bytes` (`position of` finds the end of a text and `split by`
+  reads its escapes a kind at a time, so a file's text, sent whole on
+  each edit, is not read a byte at a time). The loops that run for as long as the editor does are
+  `for each n from 1 to` a large number, not `repeat while`, whose rounds
+  are counted (core.md §5.11).
+- **The waits of §12 as the server uses them.** The reader waits on
+  standard input, which the deadlock watch does not count; the server's
+  own waits, for a message and for the host's answer, have a time limit
+  (an hour, taken again), so that a server whose reader has stopped is
+  never counted as every task waiting.
+- **Stopping a task that waits.** prom has no way to stop a task blocked
+  in a read, and a flow waits for its tasks as it finishes (§12.3). When
+  the server must end while the reader still waits for input (a message
+  other than `exit` after `shutdown`, no `exit` within 30 s, a message
+  other than `initialized` after `initialize`), it says why on standard
+  error and asks the host to end the process with exit code 1, as
+  `lsp-server`'s caller did by returning; every other end (`exit`, the
+  end of input, a message that cannot be read) waits for the reader,
+  which has stopped. `exit with code n` cannot do it: it is refused
+  outside a program (*As built (S6)*).
+
 ---
 
 ## 14. `unsafe`: raw memory and foreign calls
@@ -2179,6 +2224,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 | **S7** (built, PROM-180) | Handles and their checker rules (§11: E0410 to E0412) for every handle, records and lists that hold one, and flows that take one (S5 built them for streams alone, and open files); child processes (§10) | `provider.rs` (440) in prom; `build.rs`'s temporary folder and link step (400) and `built.rs`'s arguments (332) |
 | **S8** (built, PROM-182) | Tasks, channels, shared cells, `wait` (§12; E0415); deadlock detection | `handoff.rs` (81); the parallel parse of `project.rs`, the cache's `on_threads`; `prom serve`'s thread per run and its deadline; the language server's loop (receive with a timeout); `together` on the same pool |
 | **S9** (built, PROM-185) | Sockets (§13); HTTP/1.1 written in prom (`selfhost/serve.prom`); LSP framing in prom (moved to its own step, PROM-186) | `cli/serve.rs`'s server (892 → 631 lines: what stays is what a request runs); `lsp/mod.rs`'s framing (692) and the `lsp-server` and `lsp-types` crates with PROM-186 |
+| **S9b** (built, PROM-186) | The language server's framing, message loop and JSON in prom (`selfhost/lsp_server.prom`) | the `lsp-server` and `lsp-types` crates (and `crossbeam-channel`, `crossbeam-utils`, `fluent-uri`, `serde_repr` with them); `lsp/mod.rs` keeps the open files, their checks, the answers and their JSON |
 | **S10** | `unsafe` (§14): `[permissions] unsafe`, machine types, memory records, raw operations, atomics, foreign and exported flows, E0430 to E0433, on both engines; first user: `k_text_eq` in prom, compared with the Rust one | the way for S11 and S12 |
 | **S11** | The kernel in prom, one function per PR: the 33 `k_*` functions, `t_kernel_on`'s built-ins, `text_fn.rs`, `says.rs`, channels and cells; the kernel built from a seed (§14.4) | the kernel parts of `tvm/tnative.rs` and `tvm/kernel.rs`, `runtime/text_fn.rs`, `runtime/says.rs` |
 | **S12** | Memory in prom: the allocator, counts, text storage, frame chunks | `typed/mem.rs` (3,988, with the only hand-written foreign calls), `value/count.rs`, the storage of `value/text.rs` |
