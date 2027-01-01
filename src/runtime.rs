@@ -23,6 +23,7 @@ pub mod process;
 pub(crate) mod raw;
 pub(crate) mod says;
 pub mod sockets;
+pub mod stdin;
 pub mod system;
 mod tasks;
 mod text_fn;

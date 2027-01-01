@@ -1597,10 +1597,12 @@ things (typed.md §6.94 has the rest):
   each is the longest one wait may take: on a read or a write, each time
   the system is waited for (a line that arrives a byte a second is never
   late), not the whole phrase; on `accept from` and `connect to`, the
-  whole phrase. A limit is only for a connection: on a file or a
-  standard stream the phrase fails with kind `"not valid"` (`a time
-  limit is only for a connection's reads and writes`), as does `close
-  writing of` a stream that is not a connection. A read that timed out
+  whole phrase. A limit is for a connection, and for the reads of
+  standard input (since S9b, below): on a file, on standard output or
+  error, the phrase fails with kind `"not valid"` (`a time limit is only
+  for a connection's reads and writes, and for the reads of standard
+  input`), as does `close writing of` a stream that is not a
+  connection. A read that timed out
   fails with kind `"timed out"`, and what it had read of a line, or of
   all, is lost; `read up to n bytes` reads nothing then.
 - **Failures** have kinds that are the same on every system: `"timed
@@ -1660,46 +1662,52 @@ things (typed.md §6.94 has the rest):
 has the rest):
 
 - **`prom lsp` speaks the protocol in prom** (`selfhost/lsp_server.prom`):
-  a task reads standard input (`read up to n bytes from standard input`,
-  64 KiB at a time) and frames each message by its `Content-Length`
-  header; the server takes them from a channel, one at a time, waits for
-  the editor to pause after an edit (`receive from c, waiting at most
-  80`), reads their JSON, keeps to the protocol's order, and writes each
-  answer and note on standard output, flushed at once. It reads and
-  writes what the Rust crates `lsp-server` and `lsp-types` did: the same
-  bytes for every answer and note, the same exit codes. What a message
-  asks (the open files, the check of their projects, the answers of
-  `lsp.prom` and the editor's UTF-16 positions) is the host's, asked on a
-  channel as `prom serve`'s runs are; both crates are gone.
+  the server reads standard input itself (`read up to n bytes from
+  standard input`, 64 KiB at a time), frames each message by its
+  `Content-Length` header, reads its JSON, keeps to the protocol's order,
+  waits for the editor to pause after an edit (a read with `, waiting at
+  most` the 80 ms left), and writes each answer and note on standard
+  output, flushed at once. It reads and writes what the Rust crates
+  `lsp-server` and `lsp-types` did: the same bytes for every answer and
+  note, the same exit codes. What a message asks (the open files, the
+  check of their projects, the answers of `lsp.prom` and the editor's
+  UTF-16 positions) is the host's, asked on a channel as `prom serve`'s
+  runs are; both crates are gone.
 - **What stays in Rust, and why.** Besides what a message asks, the host
   writes the JSON inside an answer (a hover, a place, the symbols of a
   file, what can be written at a place) and the problems of each file,
   with `serde_json`, and the server puts it in its message as it is:
   building that much text (the outline of a file of 250 flows is 80 kB) is
   several times slower in prom for now, and would have made `prom lsp`
-  slower than the Rust server was. The host also ends the process (the
-  last point below).
+  slower than the Rust server was.
+- **Reads of standard input with a time limit.** `read up to n bytes
+  from standard input, waiting at most d`, and `read line from` and
+  `read all of` standard input with `, waiting at most d`, on both
+  engines and in executables. Unlike a connection's, the limit is for
+  the whole phrase, and a read that runs out of time keeps what came (a
+  line without its end, the input before its end) for the next read; it
+  fails with kind `"timed out"`. At the end of the input a read gives
+  nothing at once, as without a limit. Standard input has a buffer of
+  prom's own in front of it (`runtime/stdin.rs`), which every read of it
+  uses: on Unix a read with a limit waits with `poll` on it; on Windows
+  the first read with a limit starts a thread that reads standard input
+  from then on; WASI refuses a limit; the playground has no standard
+  input, as before. With it the server needs no task to read for it, and
+  no thread between the editor and itself; as first built it had one,
+  whose messages reached the server on a channel, and hover and
+  definition were 1.5 times main's time.
 - **Nothing new in the language.** JSON is read by a parser written in
   prom on `bytes` (`position of` finds the end of a text and `split by`
   reads its escapes a kind at a time, so a file's text, sent whole on
-  each edit, is not read a byte at a time). The loops that run for as long as the editor does are
-  `for each n from 1 to` a large number, not `repeat while`, whose rounds
-  are counted (core.md §5.11).
-- **The waits of §12 as the server uses them.** The reader waits on
-  standard input, which the deadlock watch does not count; the server's
-  own waits, for a message and for the host's answer, have a time limit
-  (an hour, taken again), so that a server whose reader has stopped is
-  never counted as every task waiting.
-- **Stopping a task that waits.** prom has no way to stop a task blocked
-  in a read, and a flow waits for its tasks as it finishes (§12.3). When
-  the server must end while the reader still waits for input (a message
-  other than `exit` after `shutdown`, no `exit` within 30 s, a message
-  other than `initialized` after `initialize`), it says why on standard
-  error and asks the host to end the process with exit code 1, as
-  `lsp-server`'s caller did by returning; every other end (`exit`, the
-  end of input, a message that cannot be read) waits for the reader,
-  which has stopped. `exit with code n` cannot do it: it is refused
-  outside a program (*As built (S6)*).
+  each edit, is not read a byte at a time). The loops that run for as
+  long as the editor does are `for each n from 1 to` a large number, not
+  `repeat while`, whose rounds are counted (core.md §5.11).
+- **The waits of §12 as the server uses them.** Its wait for the host's
+  answer has a time limit (an hour, taken again), so that the deadlock
+  watch does not count it; its waits on standard input are not counted.
+  Every end (`exit`, the end of input, a message that cannot be read, a
+  message other than `exit` after `shutdown`, no `exit` within 30 s) is
+  the flow finishing with its exit code, which `prom lsp` exits with.
 
 ---
 

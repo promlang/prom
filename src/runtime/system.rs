@@ -1685,10 +1685,12 @@ fn on_stream(
     if let StreamState::Socket(sock) = &mut *state {
         return Ok(on_socket(op, sock, data, wanted, limit.flatten(), &path));
     }
-    if limit.is_some() && !matches!(&*state, StreamState::Closed) {
+    let reads = matches!(op, Op::ReadLine | Op::ReadUpTo | Op::ReadAll);
+    let input = matches!(&*state, StreamState::Standard(Standard::Input));
+    if limit.is_some() && !matches!(&*state, StreamState::Closed) && !(input && reads) {
         return Ok(problem(
             "not valid",
-            "a time limit is only for a connection's reads and writes",
+            "a time limit is only for a connection's reads and writes, and for the reads of standard input",
         ));
     }
     if op == Op::CloseWriting && !matches!(&*state, StreamState::Closed) {
@@ -1698,7 +1700,7 @@ fn on_stream(
         ));
     }
     let done = match (&mut *state, op) {
-        (StreamState::Standard(which), _) => on_standard(*which, op, data, wanted),
+        (StreamState::Standard(which), _) => on_standard(*which, op, data, wanted, limit.flatten()),
         (StreamState::Socket(_), _) => unreachable!("a connection is on_socket's"),
         (StreamState::Closed, Op::Close) => Ok(Value::Missing),
         (StreamState::Closed, _) => problem("closed", "the stream is closed"),
@@ -1832,6 +1834,7 @@ fn on_standard(
     op: Op,
     data: Option<&[u8]>,
     wanted: usize,
+    limit: Option<std::time::Duration>,
 ) -> Result<Value, Problem> {
     let io = |e: std::io::Error| Problem {
         path: None,
@@ -1849,13 +1852,21 @@ fn on_standard(
             "the browser playground has no standard input",
         )),
         Standard::Input => {
-            let mut r = std::io::stdin().lock();
+            let mut r = crate::runtime::stdin::lock();
+            if let Some(d) = limit {
+                let end = std::time::Instant::now() + d;
+                let waited = r.wait(end, op == Op::ReadLine, op == Op::ReadAll);
+                if let crate::runtime::stdin::Waited::TimedOut = waited.map_err(io)? {
+                    return Err(Problem::bare("timed out", "it took too long"));
+                }
+            }
+            let r = &mut *r;
             match op {
-                Op::ReadLine => match read_line(&mut r).map_err(io)? {
+                Op::ReadLine => match read_line(r).map_err(io)? {
                     Some(v) => Ok(v),
                     None => Err(Problem::bare("not valid", "the line is not text in UTF-8")),
                 },
-                Op::ReadUpTo => read_up_to(&mut r, wanted).map_err(io),
+                Op::ReadUpTo => read_up_to(r, wanted).map_err(io),
                 _ => {
                     let mut all = vec![];
                     r.read_to_end(&mut all).map_err(io)?;

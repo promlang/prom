@@ -7,11 +7,12 @@
 # for every answer and note, and the same exit codes (spec/typed.md
 # §6.98).
 #
-# A task reads standard input (`reader`) and hands each message on, on a
-# channel; the server (`serve_messages`) takes them one at a time. After
-# an edit it waits for the editor to pause, 80 ms without a message,
-# before it checks again; a request checks first when an edit is waiting.
-# It tells the editor the problems of a file when they changed.
+# The server reads standard input itself (`next_message`) and takes the
+# messages one at a time (`serve_messages`). After an edit it waits for
+# the editor to pause, 80 ms without a whole message (a read of standard
+# input with a time limit), before it checks again; a request checks
+# first when an edit is waiting. It tells the editor the problems of a
+# file when they changed.
 #
 # What a message asks is the host's: prom (src/lsp/mod.rs) keeps the open
 # files, checks their projects with the front end written in prom, and
@@ -20,10 +21,7 @@
 # the JSON of the answer (a hover, a definition, the symbols of a file,
 # what can be written at a place) and of each file's problems, which this
 # file writes inside its messages: building that much text is several
-# times slower in prom than in Rust for now (spec/typed.md §6.98). The
-# host also ends the process when the server must stop while the reader
-# still waits for input (`stop_now`): a task waiting to read cannot be
-# stopped from prom yet.
+# times slower in prom than in Rust for now (spec/typed.md §6.98).
 
 
 # ----- what the server is given and asks -----
@@ -35,10 +33,10 @@ given has:
 
 # What the server asks the host.
 asked has:
-    what: text         "`open`, `change`, `save`, `close`, `check`, `definition`, `hover`, `symbols`, `completion`, or `stop`"
+    what: text         "`open`, `change`, `save`, `close`, `check`, `definition`, `hover`, `symbols` or `completion`"
     uri: text          "the file's URI"
     body: text         "the text of a file opened or changed"
-    line: integer      "a request's position: its line from 0; for `stop`, the exit code"
+    line: integer      "a request's position: its line from 0"
     character: integer "and its column from 0, in UTF-16 units"
     back: channel of answered
 
@@ -444,7 +442,7 @@ flow quoted t as text, gives text:
 
 # ----- reading the editor's messages -----
 
-# A message from the editor, as the reader hands it on.
+# A message from the editor, as `next_message` reads it.
 message has:
     kind: text     "`request`, `notification`, `response`, `ended` (standard input ended), `failed` (a message could not be read: `problem` says why), or `quiet` (none came in time)"
     id: text       "a request's id, as JSON writes it"
@@ -456,20 +454,79 @@ flow no_message kind as text and problem as text, gives message:
     set none to run json_null
     finish with message { kind: kind, id: "", method: "", params: none, problem: problem }
 
-# Reads messages from standard input and sends each to `incoming`, until
-# the editor says `exit`, standard input ends, or a message cannot be read
-# (the last message sent says which); then closes `incoming`. It reads as
-# `lsp-server` did: header lines end with `\r\n`, each `name: value`,
-# `Content-Length` (in any case) says how many bytes the body has, the
-# last one given counts, other headers are left alone; input that ends
-# between messages, or inside their headers, ends them; input that ends
-# inside a body is a failure.
-flow reader incoming as channel of message:
-    set buf to empty bytes
-    set at to 1
-    set size to -1
-    set in_body to no
+# What one read of standard input gave.
+input_read has:
+    data: bytes  "what was read: nothing at the end of the input"
+    kind: text   "empty, `timed out` when the deadline passed first, or `failed`"
+    why: text
+
+# Reads at most `wanted` bytes of standard input, waiting for them until
+# `deadline` (on `clock now`), or without a limit when it is 0.
+flow read_input wanted as integer and deadline as integer, gives input_read:
+    if deadline is 0:
+        set got to try read up to wanted bytes from standard input
+        when got is done:
+            finish with input_read { data: value of got, kind: "", why: "" }
+        when got is failed:
+            set timed_out to kind of problem of got is "timed out"
+            finish with run read_failed with timed_out: timed_out, why: message of problem of got
+    # Rounded up: the read never ends before the deadline.
+    set left to (deadline - clock now + 999999) div 1000000
+    if left is less than 0:
+        set left to 0
+    set got to try read up to wanted bytes from standard input, waiting at most left
+    when got is done:
+        finish with input_read { data: value of got, kind: "", why: "" }
+    when got is failed:
+        set timed_out to kind of problem of got is "timed out"
+        finish with run read_failed with timed_out: timed_out, why: message of problem of got
+
+flow read_failed timed_out as yes/no and why as text, gives input_read:
+    if timed_out:
+        finish with input_read { data: empty bytes, kind: "timed out", why: why }
+    finish with input_read { data: empty bytes, kind: "failed", why: why }
+
+# What has been read of standard input and not yet made a message.
+feed has:
+    buf: bytes        "what was read"
+    at: integer       "where the next message starts in `buf`"
+    size: integer     "the body's size, once a `Content-Length` was read; else -1"
+    in_body: yes/no   "the headers of the next message were all read"
+    done: yes/no      "the input ended, a message could not be read, or `exit` came: nothing more is read"
+
+# What `next_message` gives: the message and what is left to read.
+fed has:
+    m: message
+    f: feed
+
+flow new_feed, gives feed:
+    finish with feed { buf: empty bytes, at: 1, size: -1, in_body: no, done: no }
+
+flow fed_end f as feed and kind as text and problem as text, gives fed:
+    set m to run no_message with kind: kind, problem: problem
+    set ended to f with done: yes
+    finish with fed { m: m, f: ended }
+
+# The next message of standard input, read as `lsp-server` did: header
+# lines end with `\r\n`, each `name: value`, `Content-Length` (in any
+# case) says how many bytes the body has, the last one given counts,
+# other headers are left alone; input that ends between messages, or
+# inside their headers, ends them; input that ends inside a body is a
+# failure. With `limit` above 0, a message of kind `quiet` when no whole
+# message came within `limit` milliseconds; what came of one stays for
+# the next call. Standard input is read here, 64 KiB at most at a time,
+# and waited for with a time limit only when there is one.
+flow next_message f as feed and limit as integer, gives fed:
+    if done of f:
+        finish with run fed_end with f: f, kind: "ended", problem: ""
+    set buf to buf of f
+    set at to at of f
+    set size to size of f
+    set in_body to in_body of f
     set newline to "\n" as bytes
+    set deadline to 0
+    if limit is more than 0:
+        set deadline to clock now + limit * 1000000
     for each round from 1 to 4611686018427387903:
         set got_all to in_body and count of buf - at + 1 is at least size
         set nl to missing
@@ -477,14 +534,9 @@ flow reader incoming as channel of message:
             set nl to position of newline in buf from at
         if got_all:
             set body to bytes at to at + size - 1 of buf
-            set at to at + size
-            set in_body to no
-            set size to -1
             set m to run message_of with body: body
-            send m to incoming
-            if kind of m is "failed" or (kind of m is "notification" and method of m is "exit"):
-                close incoming
-                finish
+            set last to kind of m is "failed" or (kind of m is "notification" and method of m is "exit")
+            finish with fed { m: m, f: feed { buf: buf, at: at + size, size: -1, in_body: no, done: last } }
         else if nl is not missing:
             set line_end to nl otherwise 0
             set line to bytes at to line_end of buf
@@ -492,23 +544,14 @@ flow reader incoming as channel of message:
             set header to run header_of with line: line
             if header is "\r\n":
                 if size is -1:
-                    set ending to run no_message with kind: "failed", problem: "a message has no Content-Length"
-                    send ending to incoming
-                    close incoming
-                    finish
+                    finish with run fed_end with f: f, kind: "failed", problem: "a message has no Content-Length"
                 set in_body to yes
             else if header starts with "\r\n":
-                set ending to run no_message with kind: "failed", problem: characters 3 to (length of header) of header
-                send ending to incoming
-                close incoming
-                finish
+                finish with run fed_end with f: f, kind: "failed", problem: characters 3 to (length of header) of header
             else if header is not "":
                 set size to run content_length with value: header
                 if size is less than 0:
-                    set ending to run no_message with kind: "failed", problem: "the Content-Length is not a number: " + header
-                    send ending to incoming
-                    close incoming
-                    finish
+                    finish with run fed_end with f: f, kind: "failed", problem: "the Content-Length is not a number: " + header
         else:
             # Take what was read out of the buffer before it grows.
             if at is more than count of buf:
@@ -520,29 +563,23 @@ flow reader incoming as channel of message:
             set wanted to 65536
             if in_body and size - (count of buf - at + 1) is more than wanted:
                 set wanted to size - (count of buf - at + 1)
-            set got to try read up to wanted bytes from standard input
-            when got is failed:
-                set ending to run no_message with kind: "failed", problem: "standard input cannot be read: " + message of problem of got
-                send ending to incoming
-                close incoming
-                finish
-            when got is done:
-                set more to value of got
-                if count of more is 0:
-                    if in_body:
-                        set ending to run no_message with kind: "failed", problem: "the input ended inside a message"
-                        send ending to incoming
-                    else if at is at most count of buf:
-                        set rest to bytes at to count of buf of buf
-                        set shown to run shown_bytes with b: rest
-                        set ending to run no_message with kind: "failed", problem: "malformed header: " + shown
-                        send ending to incoming
-                    else:
-                        set ending to run no_message with kind: "ended", problem: ""
-                        send ending to incoming
-                    close incoming
-                    finish
-                add more to buf
+            set got to run read_input with wanted: wanted, deadline: deadline
+            if kind of got is "timed out":
+                set quiet to run no_message with kind: "quiet", problem: ""
+                finish with fed { m: quiet, f: feed { buf: buf, at: at, size: size, in_body: in_body, done: no } }
+            if kind of got is not "":
+                finish with run fed_end with f: f, kind: "failed", problem: "standard input cannot be read: " + why of got
+            set more to data of got
+            if count of more is 0:
+                if in_body:
+                    finish with run fed_end with f: f, kind: "failed", problem: "the input ended inside a message"
+                if at is at most count of buf:
+                    set left_over to bytes at to count of buf of buf
+                    set shown to run shown_bytes with b: left_over
+                    finish with run fed_end with f: f, kind: "failed", problem: "malformed header: " + shown
+                finish with run fed_end with f: f, kind: "ended", problem: ""
+            add more to buf
+    finish with run fed_end with f: f, kind: "ended", problem: ""
 
 # What a header line says: `\r\n` at the end of the headers, the value
 # of `Content-Length`, empty for another header, or `\r\n` and why the
@@ -684,29 +721,9 @@ flow write_note uri as text and shown as text:
 # Serves the editor until it says `exit`, or standard input ends: 0 then,
 # 1 when the messages were not as the protocol says.
 flow serve given as given and asks as channel of asked, gives integer:
-    set incoming to channel of message
-    start run reader with incoming: incoming
-    set code to run session with given: given, asks: asks, incoming: incoming
+    set f to run new_feed
+    set code to run session with given: given, asks: asks, f: f
     finish with code
-
-# The next message; with `limit` above 0, one of kind `quiet` when none
-# came within `limit` milliseconds. Waits with a time limit in any case,
-# so that the run does not count the server as waiting on the reader,
-# which waits for input.
-flow next_message incoming as channel of message and limit as integer, gives message:
-    set most to limit
-    if most is at most 0:
-        set most to 3600000
-    for each round from 1 to 4611686018427387903:
-        set got to try receive from incoming, waiting at most most
-        when got is done:
-            finish with value of got
-        when got is failed:
-            if kind of problem of got is not "timed out":
-                finish with run no_message with kind: "ended", problem: ""
-            if limit is more than 0:
-                finish with run no_message with kind: "quiet", problem: ""
-    finish with run no_message with kind: "ended", problem: ""
 
 # Asks the host and waits for its answer.
 flow ask_host asks as channel of asked and what as text and uri as text and body as text and line as integer and character as integer, gives answered:
@@ -721,14 +738,7 @@ flow ask_host asks as channel of asked and what as text and uri as text and body
                 stop with "the host of prom lsp stopped answering"
     stop with "the host of prom lsp stopped answering"
 
-# Says why the server stops, and has the host end the process with
-# exit code 1 at once: the reader still waits for input.
-flow stop_now asks as channel of asked and why as text, gives integer:
-    write "prom lsp: " + why + "\n" to standard error
-    set a to run ask_host with asks: asks, what: "stop", uri: "", body: "", line: 1, character: 0
-    finish with 1
-
-# Stops with exit code 1, saying why: the reader has stopped.
+# Stops with exit code 1, saying why.
 flow failed why as text, gives integer:
     write "prom lsp: " + why + "\n" to standard error
     finish with 1
@@ -736,10 +746,13 @@ flow failed why as text, gives integer:
 # What the messages before `initialize` (refused, or left alone) and the
 # one after it must be, as `lsp-server` had them; then each message, one
 # at a time (`serve_messages`).
-flow session given as given and asks as channel of asked and incoming as channel of message, gives integer:
+flow session given as given and asks as channel of asked and f as feed, gives integer:
     set init_id to ""
+    set rest to f
     repeat while init_id is "":
-        set m to run next_message with incoming: incoming, limit: 0
+        set next to run next_message with f: rest, limit: 0
+        set rest to f of next
+        set m to m of next
         set kind to kind of m
         if kind is "request" and method of m is "initialize":
             set init_id to id of m
@@ -752,10 +765,12 @@ flow session given as given and asks as channel of asked and incoming as channel
         else if kind is "notification" and method of m is "exit":
             finish with run failed with why: "expected initialize request, got the notification exit"
         else if kind is "response":
-            finish with run stop_now with asks: asks, why: "expected initialize request, got a response"
+            finish with run failed with why: "expected initialize request, got a response"
     set result to run initialized_result with given: given
     run write_result with id: init_id, result: result
-    set m to run next_message with incoming: incoming, limit: 0
+    set next to run next_message with f: rest, limit: 0
+    set rest to f of next
+    set m to m of next
     if kind of m is "ended":
         finish with run failed with why: "disconnected channel"
     if kind of m is "failed":
@@ -764,21 +779,22 @@ flow session given as given and asks as channel of asked and incoming as channel
         set got to kind of m + " " + method of m
         if kind of m is "response":
             set got to "a response"
-        if method of m is "exit":
-            finish with run failed with why: "expected initialized notification, got: " + got
-        finish with run stop_now with asks: asks, why: "expected initialized notification, got: " + got
-    set code to run serve_messages with asks: asks, incoming: incoming
+        finish with run failed with why: "expected initialized notification, got: " + got
+    set code to run serve_messages with asks: asks, f: rest
     finish with code
 
 # Each message after `initialized`, until `exit`.
-flow serve_messages asks as channel of asked and incoming as channel of message, gives integer:
+flow serve_messages asks as channel of asked and f as feed, gives integer:
     set dirty to no
     set sent to table of text
+    set rest to f
     for each round from 1 to 4611686018427387903:
         set limit to 0
         if dirty:
             set limit to 80
-        set m to run next_message with incoming: incoming, limit: limit
+        set next to run next_message with f: rest, limit: limit
+        set rest to f of next
+        set m to m of next
         set kind to kind of m
         set method to method of m
         if kind is "ended":
@@ -791,7 +807,8 @@ flow serve_messages asks as channel of asked and incoming as channel of message,
             set sent to run publish with a: a, sent: sent
         else if kind is "request" and method is "shutdown":
             run write_result with id: id of m, result: "null"
-            set after to run next_message with incoming: incoming, limit: 30000
+            set next to run next_message with f: rest, limit: 30000
+            set after to m of next
             if kind of after is "notification" and method of after is "exit":
                 finish with 0
             if kind of after is "ended":
@@ -799,8 +816,8 @@ flow serve_messages asks as channel of asked and incoming as channel of message,
             if kind of after is "failed":
                 finish with run failed with why: problem of after
             if kind of after is "quiet":
-                finish with run stop_now with asks: asks, why: "timed out waiting for exit notification"
-            finish with run stop_now with asks: asks, why: "unexpected message during shutdown: " + kind of after + " " + method of after
+                finish with run failed with why: "timed out waiting for exit notification"
+            finish with run failed with why: "unexpected message during shutdown: " + kind of after + " " + method of after
         else if kind is "request":
             if dirty:
                 set a to run ask_host with asks: asks, what: "check", uri: "", body: "", line: 0, character: 0

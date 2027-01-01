@@ -109,9 +109,6 @@ impl Host {
                 continue;
             };
             let what = text("what");
-            if what == "stop" {
-                stop(int("line"));
-            }
             let uri = text("uri");
             let s = &mut self.server;
             let answered = match what.as_str() {
@@ -147,18 +144,6 @@ impl Host {
             let _ = back.send(answered.value(), "prom lsp");
         }
     }
-}
-
-/// Ends the process with exit code `code` at once: the server written in
-/// prom stops while its reader still waits for input, which cannot be
-/// stopped from prom yet. What is kept for the next command is kept
-/// first, as when a command ends.
-fn stop(code: i64) -> ! {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    selfhost::wait_for_native_code();
-    crate::cache::gc::finish();
-    std::process::exit(i32::try_from(code).unwrap_or(1))
 }
 
 impl Answered {
