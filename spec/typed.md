@@ -17038,7 +17038,7 @@ What stays in Rust of lowering, and why:
   carry the trees in its codec, and the project cache keeps them so.
   Removing it means keying lowering's results by module, declaration and
   node number instead, and the declarations coming from the prom checker:
-  PROM-192.
+  PROM-192 (done: §6.97).
 
 Without it, `prom` (release, aarch64 macOS) is 15,383,408 bytes, 256 kB
 less than on main (15,639,872), and the playground's module 2,389,185
@@ -17068,6 +17068,134 @@ parallel share `.prom-traces` and one's trace is replaced by another's
 of that folder differ once: the last line of `serve`'s request log,
 not yet written when the server was stopped; the answers are the
 same.
+
+### 6.97. The Rust syntax tree deleted (PROM-192)
+
+After §6.96 nothing lowered the Rust syntax tree (`src/ast.rs`), yet every
+project was still read into it: the prom parser's tree of each file was
+read back into it (`ast_read.rs`), kept in the project's cache and in
+`selfhost.ast` in its own codec (`cache/ast_codec.rs`), and carried by the
+seed. Five things still read it (§6.96, *What stays in Rust*). Each now
+reads something else, and the tree, its reader and its codec are gone.
+
+**Lowering's results by module and declaration.** `prom_types::decode`
+walked the Rust tree beside lower.prom's bytes (spec/tir-codec.md §9) to
+key each value's type, each `ask`'s answer and each flow by the address of
+its node. The bytes already name each flow by its module and the place of
+its declaration, so `Types` is now keyed that way (`types::FlowAt`), and it
+keeps of a flow only what the runtime reads: its inputs, what it gives,
+its variables, whether it is unsound, how many of its reads may find no
+value, and its TIR. The per-node maps are gone, so the default path no
+longer fills a hash map entry for every value of every flow. The values'
+types, by number, are kept only when `prom fmt` asks for them
+(`decode_values`). The typed engines (`Runtime::tir`, the bridges' shapes,
+`PROM_TYPED_STATS`, `PROM_TYPES_DUMP`), `--estimate` and
+`selfhost::all_lowered` find flows through the module's declarations.
+
+**Declarations from the prom parser's tree.** `decls_read::read` makes a
+module's declarations (`decls::ModuleDecls`, §6.78) from the tree
+`parser.read_of` gives: `use` lines, record types and choices with their
+fields and options, knowledge, each flow's inputs, what it gives and the
+names of its questions, and the tests with their inputs, pretended answers
+and expectations. It reads only the declarations, not the flows' bodies,
+and needs neither tokens nor places, which the Rust tree needed (§6.60).
+It replaces `ast_read` (1,087 lines), `token.rs` (255) and `lower_decls`
+(179). For all 633 `.prom` files of the repository and of v0.9.0, v0.12.0
+and v0.15.0 (broken ones included), its declarations are the ones
+`lower_decls` made on main, byte for byte in `decls::codec`. They were
+written in Rust, not in prom, for two reasons: they are a small reader of
+a tree that is already in memory, and moving them into `lower.prom` would
+have changed the bytes every flow already crosses while PROM-191 was
+changing `lower.prom`. Writing them in prom is left for later: PROM-193.
+
+A project's module holds its declarations (`project::Declared`), not a
+tree. The parse cache keeps declarations and problems (entries `decls`
+and `decls-all`, in place of `ast` and `asts`), and `prom run` and `prom
+test` keep the project's declarations (`prom-decls`, in place of
+`prom-asts`). Entries written by an older prom are in kinds this one never
+reads, and the store's sweep removes them; a damaged entry is refused by
+the codec's checks and written again (`tests/cache.rs`).
+
+**`prom fmt`** numbered the values of a flow on the Rust tree to find the
+lists among them (`fmt::list_places`, the rare pass for values the checker
+left `unknown`). It now numbers them on the prom parser's tree
+(`fmt::numbered`), in the order `lower.prom` numbers them (`number_stmt`).
+`fmt_read`, which read a text into the Rust tree for fmt's tests, goes
+with its golden file.
+
+**The seed, format 3.** Format 2 held each file's tree in the codec of
+`ast_codec`; format 3 holds its declarations (`decls::codec`), and
+`selfhost.ast` becomes `selfhost.decls`, with per file the hash of its
+text and its declarations. As §6.57 asks, it took two commits: the first
+read both formats, reading a tree of format 2 through `ast_codec` and
+`lower_decls` into declarations, wrote format 3 and refreshed the seed;
+the second reads format 3 only and deletes the tree. The seed goes from
+4,845,106 bytes to 2,980,456 (fixed point checked), and `selfhost.image`,
+made from the same declarations, is main's byte for byte.
+
+The playground's highlighting took its tokens' ends from `ast_read`
+(`spanned`); they come from `spanned.rs` (162 lines), which measures them
+on the source as before.
+
+Deleted: `ast.rs` (497 lines), `ast_read.rs` (1,087), `cache/ast_codec.rs`
+(965), `tir/lower_decls.rs` (179), `tir/walk.rs` (95) and `token.rs` (255),
+with what only they used; added `decls_read.rs` (311) and `spanned.rs`
+(162). Prom's Rust goes from 103,127 lines on main to 100,479 (`src/` from
+84,046 to 81,425).
+
+What stays in Rust that reads the prom parser's trees: `decls_read.rs`
+(above), `fmt::numbered` (the rare `prom fmt` pass), `spanned.rs` (the
+playground's highlighting), and tests that read a flow's questions as
+written (`estimate.rs`, `tests/run.rs`).
+
+**Sizes, speed and build time** (release, aarch64 macOS; main is
+7410ffe). `prom` is 14,143,312 bytes, 1,240,096 less than on main
+(15,383,408): the seed and `selfhost.decls` (617,778 bytes) are smaller
+than the seed and `selfhost.ast` (1,617,697) were. The playground's
+module is 2,326,832 bytes (801,794 brotli), 2.0% less than main's
+(2,389,185; 817,941 brotli).
+
+| Command (empty caches, random order) | main | this | runs |
+|---|---|---|---|
+| `run lexer.prom` on a copy of `selfhost/` | 241.9 ms (CPU 445) | 166.9 ms (CPU 257) | 41 |
+| the same, later, at a higher load | 326.9 ms (CPU 603) | 226.6 ms (CPU 349) | 31 |
+| `test --offline` of `examples/shop` | 10.5 ms | 10.5 ms | 61 |
+| the same, later | 12.3 ms (CPU 13.2) | 12.5 ms (CPU 13.1) | 121 |
+| `prom --version` | 4.8 ms | 4.8 ms | 61 |
+| `run` of a one-line flow | 8.9 ms | 8.7 ms | 61 |
+
+The machine was shared (load 14 to 46 over the runs). A first run of a
+large project is about 30% faster, in wall time and in CPU, because its
+files are no longer read back into Rust trees nor those trees written to
+the cache, and lowering's bytes are no longer matched against them. The
+first change alone (the keys) runs as main does (322.0 against 326.9 ms
+on the lexer, 17.1 against 16.7 ms on the shop's tests, in the same
+runs). A small project runs as on main. A clean debug build of prom
+takes as long (74.7, 80.9 and 109.5 s on main; 81.2, 73.6 and 85.5 s
+with this), one after a selfhost source changes is a little shorter
+(13.6 and 12.0 s; 11.0 and 10.6 s), one after a Rust source changes too
+(12.2 and 12.0 s; 10.7 and 11.6 s), and the build folder is 1.4 GB
+against 1.5 GB.
+
+**The output is the same.** Declarations: those of all 633 `.prom` files
+of the repository and of v0.9.0, v0.12.0 and v0.15.0, byte for byte
+(above). `selfhost.image` is main's byte for byte. Main's prom and this
+one ran the same 29,380 commands on that corpus (`check`, `test` offline,
+with a pretending provider and `--estimate`, `run` of every test with its
+trace, `prom trace` and `prom replay` of 3,454 traces, `serve`), on both
+engines, plain and with every value `dyn`: 206 differ, all `run` with a
+trace, in folders whose runs in parallel share `.prom-traces` (one's
+trace is taken by another, §6.96). Run one at a time, the 6,604 commands
+of `examples/`, `tests/fixtures/offline/` and `tests/fixtures/typed/`
+(where all 206 were) differ once: a socket test that waits on the
+network (`half_closed`, on `vm` with every value `dyn`), which gives
+main's result on each of 8 runs again. `prom build` of each of those
+580 files with each prom: 91 executables built, the same messages, and
+each run with no input gives the same output; one differed once under
+load and was the same when built again. The playground's answers are
+main's: `check`, `test`, `flows`, `run` and `tokens` of the 204 `.prom`
+files of the repository give the same JSON (1,020 calls), and
+`scripts/wasm-vm.sh` passes.
 
 ## 7. Migration
 

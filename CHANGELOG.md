@@ -242,6 +242,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `scripts/refresh-seed.sh --check` checks lowering's fixed point too. The
   seed is 3.5% smaller (4.85 MB); `selfhost.image`, `selfhost.code` and
   `selfhost.text` are unchanged.
+- The Rust syntax tree is deleted (PROM-192, PROM-156; spec/typed.md
+  §6.97): `src/ast.rs`, its reader from the prom parser's trees
+  (`ast_read.rs`) and its codec (`cache/ast_codec.rs`), with
+  `lower_decls.rs`, `walk.rs` and `token.rs` (about 3,000 lines; 470
+  added). Lowering's results are keyed by module and declaration, a
+  module's declarations are read from the prom parser's tree, and `prom
+  fmt` numbers values on that tree. The seed (format 3) and the project
+  cache hold declarations in place of trees: the seed is 38% smaller
+  (2.98 MB), `prom` 1.2 MB smaller and the playground 2.0% smaller
+  (brotli), and a first `prom run` of a large project is faster (the
+  selfhost lexer: 242 to 167 ms). The cache entries `ast`, `asts` and
+  `prom-asts` of older versions are no longer read; `prom-decls` replaces
+  the last. Every program gives the same output as before.
 - `selfhost/lower.prom` lowers the flows that run tasks, channels, shared
   cells and sockets, and the flows that run with every value `dyn`, which were
   still lowered in Rust (PROM-184, PROM-156 step 9; spec/typed.md §6.93).
