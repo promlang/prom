@@ -735,11 +735,13 @@ lowered:
 ```
 
 **Numbers.** A flow's values and statements are numbered from 0 in the
-order a walk of its body meets them (`tir::walk_stmts`): a statement, then
-its values (each value before the values in it, a call's flow before its
-inputs), then the statements in it. The parser written in prom and the
-Rust tree read from its trees have the same nodes in the same order, so
-both sides count alike; the bytes need no number from the parser.
+order a walk of its body in the parser's tree meets them (`number_stmt`
+in `selfhost/lower.prom`): a statement, then its values (each value
+before the values in it, a call's flow before its inputs), then the
+statements in it. A flow is named by its module and the place of its
+declaration among the module's declarations; Rust reads none of the
+numbers but those of values, and only for `prom fmt` (`fmt::numbered`
+walks the same tree in the same order).
 
 **What reading it checks.** The magic and version, the table as §4 checks
 it and against the project's declarations, one flow for each flow of the
@@ -748,7 +750,7 @@ a `run` being one the flow makes, and that every byte is used. Rust keeps
 of a flow only its inputs, what it gives, its variables, whether it is
 unsound and how many of its reads may find no value; the numbers of
 values, statements, answers and `run`s are read past (spec/typed.md
-§6.97: they were checked against the Rust tree's nodes), and only
+§6.97: they were checked against the Rust tree, which is gone), and only
 `prom fmt` keeps each value's type. A refusal stops the command
 with `prom: lower.prom: <why>` and exit code 101: these bytes come
 from prom's own code, so a refusal is a bug, never a user's error.

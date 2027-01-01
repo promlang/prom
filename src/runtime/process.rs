@@ -34,7 +34,7 @@ pub fn command_schema() -> Schema {
             FieldSchema::new("folder", text(), true, None),
             FieldSchema::new(
                 "environment",
-                Schema::Table(Box::new(text()), crate::ast::Keys::Text),
+                Schema::Table(Box::new(text()), crate::types::Keys::Text),
                 true,
                 None,
             ),

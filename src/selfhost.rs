@@ -151,12 +151,12 @@ fn text_of(at: usize) -> &'static str {
     sources()[at].1
 }
 
-/// The trees and syntax errors of the `.prom` files of [`sources`], read
-/// by `build.rs` when prom was built, each with the text it was read from,
-/// packed in a native build (spec/typed.md §6.67): [`prebuilt`] unpacks
-/// them.
+/// The declarations of the `.prom` files of [`sources`], read by
+/// `build.rs` when prom was built, each with the text it was read from,
+/// then what `selfhost/lower.prom` made of them, packed in a native build
+/// (spec/typed.md §6.67, §6.97): [`prebuilt`] unpacks them.
 #[cfg(not(target_arch = "wasm32"))]
-static PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
+static PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.decls"));
 
 /// [`PREBUILT`] unpacked, the first time they are needed: by [`whole`],
 /// which only a run that leaves the typed engines and tests need.
@@ -165,7 +165,7 @@ fn prebuilt() -> &'static [u8] {
     static TREES: OnceLock<&'static [u8]> = OnceLock::new();
     TREES.get_or_init(|| {
         cache::pack::unpacked(PREBUILT)
-            .expect("the trees of the selfhost sources linked into prom are whole")
+            .expect("the declarations of the selfhost sources linked into prom are whole")
     })
 }
 
@@ -288,18 +288,16 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
 
 /// What `selfhost/lower.prom` gave of the selfhost programs when prom was
 /// built: the types lowering takes and the TIR of every flow (spec/tir-codec.md
-/// §9, spec/typed.md §6.96), after their trees in `trees`
+/// §9, spec/typed.md §6.96), after their declarations in `all`
 /// ([`linking::build`] writes them).
 #[cfg(not(target_arch = "wasm32"))]
-fn prebuilt_lowered(trees: &'static [u8]) -> Option<&'static [u8]> {
-    let mut r = cache::bytes::Reader::new(trees);
+fn prebuilt_lowered(all: &'static [u8]) -> Option<&'static [u8]> {
+    let mut r = cache::bytes::Reader::new(all);
     for _ in 0..r.len()? {
         let n = r.len()?;
         r.bytes(n)?;
-        for _ in 0..r.len()? {
-            let n = r.len()?;
-            r.bytes(n)?;
-        }
+        let n = r.len()?;
+        r.bytes(n)?;
     }
     let n = r.len()?;
     let lowered = r.bytes(n)?;
@@ -551,18 +549,16 @@ fn load_selfhost() -> Selfhost {
                     })
                     .collect(),
             );
-            let (mut p, problems) = project::from_memory_trees(
+            let (mut p, problems) = project::from_memory_decls(
                 files,
                 &|path, _| {
                     let at = PATHS.iter().position(|p| *p == path)?;
                     let (bytes, path) = (*i.decls.get(at)?, PATHS[at]);
                     Some((
-                        project::Ast::lazy_decls(move || {
-                            match crate::decls::codec::decode(bytes) {
-                                Some(decls) => decls,
-                                None => {
-                                    panic!("the declarations linked into prom are whole ({path})")
-                                }
+                        project::Declared::lazy(move || match crate::decls::codec::decode(bytes) {
+                            Some(decls) => decls,
+                            None => {
+                                panic!("the declarations linked into prom are whole ({path})")
                             }
                         }),
                         vec![],
@@ -690,13 +686,13 @@ fn load_selfhost() -> Selfhost {
         .first()
         .filter(|(p, _)| *p == project::CONFIG_FILE)
         .map(|(_, t)| project::config_of(t));
-    let (p, problems) = project::from_memory_trees(
+    let (p, problems) = project::from_memory_decls(
         files,
         &|path, _| {
             let at = files.iter().position(|(p, _)| *p == path)?;
             let bytes = *i.decls.get(at)?;
             Some((
-                project::Ast::lazy_decls(move || match crate::decls::codec::decode(bytes) {
+                project::Declared::lazy(move || match crate::decls::codec::decode(bytes) {
                     Some(decls) => decls,
                     None => panic!("the declarations linked into the playground are whole"),
                 }),
@@ -787,10 +783,9 @@ pub fn load_memory(files: &[(&str, &str)]) -> (Project, Result<Json, String>) {
         if reads.len() != project.modules.len() {
             return Err("the prom parser read fewer files than the project has".into());
         }
-        let sources = &project.sources;
         for (m, read) in project.modules.iter_mut().zip(&reads) {
-            match tree_of(sources.get(m.file), m.file, read) {
-                Ok(tree) => m.ast = Arc::new(tree).into(),
+            match decls_of(read) {
+                Ok(decls) => m.declared = decls.into(),
                 // As in `load_typed_then`: a file with syntax errors is
                 // never run.
                 Err(_) if errors > 0 => {}
@@ -811,16 +806,16 @@ pub fn load_memory(files: &[(&str, &str)]) -> (Project, Result<Json, String>) {
 }
 
 /// The tokens of `source` as the prom lexer reads it (`lexer.tokens_of`),
-/// each with its place in the text ([`crate::ast_read::spanned`]): what the
+/// each with its place in the text ([`crate::spanned::spanned`]): what the
 /// browser playground colors a file by (spec/typed.md §6.59).
-pub fn tokens(source: &str) -> Result<Vec<crate::ast_read::Spanned>, String> {
+pub fn tokens(source: &str) -> Result<Vec<crate::spanned::Spanned>, String> {
     let out = run_once(
         selfhost().lexer,
         "tokens_of",
         vec![("source", Value::text(source))],
     )?;
     let file = SourceFile::new(Default::default(), source.to_string());
-    crate::ast_read::spanned(&file, &out)
+    crate::spanned::spanned(&file, &out)
 }
 
 /// Runs the flow `flow` of the selfhost module `m` once, on this thread
@@ -2226,21 +2221,21 @@ pub fn load_typed_showing<T: Send + 'static>(
         Ok((made, doc))
     };
     let (mut project, out) = front_end(target, shown_root, use_cache, true, loaded, None, then);
-    let doc = out.and_then(|((made, doc), trees, typing)| {
+    let doc = out.and_then(|((made, doc), decls, typing)| {
         let errors = doc["errors"].as_u64().unwrap_or(0);
-        for (m, tree) in project.modules.iter_mut().zip(trees) {
-            match tree {
-                Ok(tree) => m.ast = std::sync::Arc::new(tree).into(),
-                // A file with syntax errors may have a tree that cannot be
-                // read back; it is never run.
+        for (m, decls) in project.modules.iter_mut().zip(decls) {
+            match decls {
+                Ok(decls) => m.declared = decls.into(),
+                // A file with syntax errors may have a tree whose
+                // declarations cannot be read; it is never run.
                 Err(_) if errors > 0 => {}
                 Err(e) => {
                     return Err(format!("cannot read the tree of {}: {e}", m.path.display()));
                 }
             }
         }
-        // The types lowering takes are the prom checker's, on the new
-        // trees (spec/typed.md §6.56): what the check gave of them, read
+        // The types lowering takes are the prom checker's, for the new
+        // declarations (spec/typed.md §6.56): what the check gave of them, read
         // when a flow is first lowered; when it gave none, worked out by
         // the prom checker then.
         project.shapes.clear_types();
@@ -2517,9 +2512,9 @@ fn no_types(e: &str) {
     }
 }
 
-/// The tree of each module of a project, in order.
+/// The declarations of each module of a project, in order.
 #[cfg(not(target_arch = "wasm32"))]
-type Trees = Vec<Result<crate::ast::File, String>>;
+type Decls = Vec<Result<crate::decls::ModuleDecls, String>>;
 
 /// What a check is to print (`output.check_shown`, spec/typed.md §6.71):
 /// the files of the project (`output.shown_file`), in terminal colors or
@@ -2538,38 +2533,39 @@ type Shown = (std::path::PathBuf, bool, bool);
 
 /// What [`front_end`] gives of a project: what its caller made of the
 /// checker's report and the document of `prom check --json` (`Json::Null`
-/// when it was not made), the trees of its modules, and what the check
-/// gave of the types lowering takes, when it was asked for them.
+/// when it was not made), the declarations of its modules, and what the
+/// check gave of the types lowering takes, when it was asked for them.
 #[cfg(not(target_arch = "wasm32"))]
-type Checked<T> = ((T, Json), Trees, Option<Value>);
+type Checked<T> = ((T, Json), Decls, Option<Value>);
 
 /// What the thread that loads the project hands to the one that checks
 /// it ([`front_end`]): the project, the problems found loading it, how its
 /// folder is shown, what it read for the check, and whether the check is
-/// to give back what the prom parser read of each file (the trees of the
-/// project were wanted and not found in its cache, [`KeptTrees`]), and
-/// whether it is to give the types lowering takes (spec/typed.md §6.56).
+/// to give back what the prom parser read of each file (the declarations
+/// of the project were wanted and not found in its cache, [`KeptDecls`]),
+/// and whether it is to give the types lowering takes (spec/typed.md
+/// §6.56).
 #[cfg(not(target_arch = "wasm32"))]
 type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool, bool);
 
-/// The trees the prom parser gives for the files of a project, read back
-/// into Rust trees ([`tree_of`]), kept in the project's cache in one entry
-/// for exactly these texts in this order (`.prom-cache/<build>/prom-asts/`,
-/// spec/typed.md §6.55): a run whose files did not change takes its trees
-/// from there, encoded as the parse cache encodes trees
-/// ([`cache::ast_codec`]), and the prom checker checks the project as for
-/// `prom check`, from what the cache keeps typed, giving nothing back but
-/// its report. The key has the hash of the selfhost sources, so a tree is
-/// only ever the prom parser's.
+/// The declarations of the files of a project, read from the trees the
+/// prom parser gives ([`decls_of`]), kept in the project's cache in one
+/// entry for exactly these texts in this order
+/// (`.prom-cache/<build>/prom-decls/`, spec/typed.md §6.55, §6.97): a run
+/// whose files did not change takes them from there, encoded as
+/// `decls::codec` encodes them, and the prom checker checks the project as
+/// for `prom check`, from what the cache keeps typed, giving nothing back
+/// but its report. The key has the hash of the selfhost sources, so they
+/// are only ever read from the prom parser's trees.
 #[cfg(not(target_arch = "wasm32"))]
-struct KeptTrees {
+struct KeptDecls {
     path: std::path::PathBuf,
     key: String,
     all: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl KeptTrees {
+impl KeptDecls {
     fn new(p: &Project) -> Self {
         let mut all = String::new();
         for m in &p.modules {
@@ -2578,10 +2574,10 @@ impl KeptTrees {
             all.push('\n');
             all.push_str(t);
         }
-        let key = format!("{} prom trees {:016x}", cache::build_key(), sources_hash());
+        let key = format!("{} prom decls {:016x}", cache::build_key(), sources_hash());
         cache::gc::used_by(&p.root);
-        let path = cache::entry_path("prom-asts", &key, &all);
-        KeptTrees { path, key, all }
+        let path = cache::entry_path("prom-decls", &key, &all);
+        KeptDecls { path, key, all }
     }
 
     /// The entry's payload, if there is one for these texts.
@@ -2589,34 +2585,29 @@ impl KeptTrees {
         cache::read_entry(&self.path, &self.key, &self.all)
     }
 
-    /// The trees of the modules whose files are `files`, in order, from
-    /// `payload` ([`KeptTrees::read`]): how many, then each tree after its
-    /// length. `None` unless whole.
-    fn decode(files: &[FileId], payload: &[u8]) -> Option<Trees> {
+    /// The declarations of `modules` modules, in order, from `payload`
+    /// ([`KeptDecls::read`]): how many, then each module's. `None` unless
+    /// whole.
+    fn decode(modules: usize, payload: &[u8]) -> Option<Decls> {
         let mut r = cache::bytes::Reader::new(payload);
-        if r.len()? != files.len() {
+        if r.len()? != modules {
             return None;
         }
-        let mut out = Vec::with_capacity(files.len());
-        for &f in files {
-            let n = r.len()?;
-            let (tree, _) = cache::ast_codec::decode(f, r.bytes(n)?)?;
-            out.push(Ok(tree));
+        let mut out = Vec::with_capacity(modules);
+        for _ in 0..modules {
+            out.push(Ok(crate::decls::codec::read(&mut r)?));
         }
         r.at_end().then_some(out)
     }
 
-    /// Keeps `trees`, the trees of `p`'s modules, when every one was read.
-    fn write(&self, p: &Project, trees: &Trees) {
+    /// Keeps `decls`, the declarations of `p`'s modules, when every one was
+    /// read.
+    fn write(&self, decls: &Decls) {
         let mut w = cache::bytes::Writer::default();
-        w.len(trees.len());
-        for (m, tree) in p.modules.iter().zip(trees) {
-            let Ok(tree) = tree else { return };
-            let Some(payload) = cache::ast_codec::encode(m.file, tree, &[]) else {
-                return;
-            };
-            w.len(payload.len());
-            w.buf.extend_from_slice(&payload);
+        w.len(decls.len());
+        for d in decls {
+            let Ok(d) = d else { return };
+            crate::decls::codec::write(&mut w, d);
         }
         cache::write_entry(&self.path, &self.key, &self.all, &w.buf);
     }
@@ -2630,18 +2621,18 @@ const LOWER_ASIDE_BYTES: usize = 64 << 10;
 
 /// Load the project of `target` (listing its files, not reading them), and
 /// check it with the prom lexer, parser and checker,
-/// on a thread with a large stack; with `trees`, also the prom parser's
-/// tree of every module as the Rust tree: from the project's cache when
-/// it keeps them for these texts ([`KeptTrees`], decoded on this thread
-/// while the project is checked), else read back from what the check
-/// gives ([`tree_of`]), and then kept there. `loaded` is called with the
+/// on a thread with a large stack; with `decls`, also the declarations of
+/// every module: from the project's cache when it keeps them for these
+/// texts ([`KeptDecls`], decoded on this thread while the project is
+/// checked), else read from the trees the check gives back
+/// ([`decls_of`]), and then kept there. `loaded` is called with the
 /// project once it is loaded, on this thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn front_end<T: Send + 'static>(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
-    trees: bool,
+    decls: bool,
     loaded: impl FnOnce(&Project) -> bool,
     show: Option<Shown>,
     then: impl FnOnce(&Project, Value, Option<Value>) -> Result<(T, Json), String> + Send + 'static,
@@ -2656,8 +2647,8 @@ fn front_end<T: Send + 'static>(
     // What the cache keeps typed of the project's files, for a check that
     // loads them (`Session::keeps_typed`): told each file's text as it is
     // read, then read and loaded on this thread and the checker's
-    // (`EntriesAhead`, spec/typed.md §6.53). With `trees`, used when the
-    // trees are kept too ([`KeptTrees`]).
+    // (`EntriesAhead`, spec/typed.md §6.53). With `decls`, used when the
+    // declarations are kept too ([`KeptDecls`]).
     let typed = use_cache && engine().takes_typed();
     let ahead = typed.then(|| Arc::new(EntriesAhead::default()));
     let guess = ahead.clone();
@@ -2690,7 +2681,7 @@ fn front_end<T: Send + 'static>(
         let (project, earlier, root, read, reads, typing): Given = given.take();
         // Lowering's types and TIR are worked out in prom from the trees
         // the check gives back, on a thread of their own while this one
-        // reads the trees into Rust's (spec/typed.md §6.91); in the check
+        // reads their declarations (spec/typed.md §6.91); in the check
         // itself when it gives none back, or for a small project, where
         // starting that thread takes longer than lowering it.
         if typing {
@@ -2726,12 +2717,7 @@ fn front_end<T: Send + 'static>(
                 if aside && let Some(typing) = &typing {
                     crate::prom_types::lower_aside(&project, &reads, typing);
                 }
-                let read: Trees = project
-                    .modules
-                    .iter()
-                    .zip(&reads)
-                    .map(|(m, r)| tree_of(project.sources.get(m.file), m.file, r))
-                    .collect();
+                let read: Decls = reads.iter().map(decls_of).collect();
                 let made = then(&project, report, printed)?;
                 Ok((made, read, typing))
             });
@@ -2742,12 +2728,12 @@ fn front_end<T: Send + 'static>(
     let (project, earlier, all) = project::load_apart_listing(target, &ParseCache::unread(), tell);
     let root = shown_root(&project);
     let files = all.iter().map(|f| file_value(&project.root, f)).collect();
-    // The trees kept for these texts, when they are wanted: the check then
-    // gives back nothing but its report.
-    let kept = (trees && typed && !project.in_memory).then(|| KeptTrees::new(&project));
-    let found = kept.as_ref().and_then(KeptTrees::read);
-    let reads = trees && found.is_none();
-    let ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
+    // The declarations kept for these texts, when they are wanted: the
+    // check then gives back nothing but its report.
+    let kept = (decls && typed && !project.in_memory).then(|| KeptDecls::new(&project));
+    let found = kept.as_ref().and_then(KeptDecls::read);
+    let reads = decls && found.is_none();
+    let modules = project.modules.len();
     let typing = loaded(&project);
     project_given.give((
         project,
@@ -2764,7 +2750,7 @@ fn front_end<T: Send + 'static>(
         a.all_told();
         a.work();
     }
-    let decoded = found.map(|payload| KeptTrees::decode(&ids, &payload));
+    let decoded = found.map(|payload| KeptDecls::decode(modules, &payload));
     let (project, out) = match run.take() {
         Ok(out) => out,
         Err(e) => std::panic::resume_unwind(e),
@@ -2772,20 +2758,20 @@ fn front_end<T: Send + 'static>(
     let out = out.and_then(|(doc, read, typing)| {
         let read = match decoded {
             // Not given back by the check: kept.
-            Some(Some(trees)) => trees,
+            Some(Some(decls)) => decls,
             // Kept, but not whole (never, but for a damaged cache): read
             // again, and kept again.
             Some(None) => {
-                let trees = read_trees(&project)?;
+                let decls = read_decls(&project)?;
                 if let Some(k) = &kept {
-                    k.write(&project, &trees);
+                    k.write(&decls);
                 }
-                trees
+                decls
             }
-            // Given back by the check (or no trees wanted): kept.
+            // Given back by the check (or no declarations wanted): kept.
             None => {
                 if let Some(k) = &kept {
-                    k.write(&project, &read);
+                    k.write(&read);
                 }
                 read
             }
@@ -2795,18 +2781,17 @@ fn front_end<T: Send + 'static>(
     (project, out)
 }
 
-/// The prom parser's tree of every module of `p`, read again, without a
-/// cache: when the trees kept for its texts were found damaged.
+/// The declarations of every module of `p`, read again by the prom parser,
+/// without a cache: when those kept for its texts were found damaged.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_trees(p: &Project) -> Result<Trees, String> {
+fn read_decls(p: &Project) -> Result<Decls, String> {
     on_large_stack(|| {
         let mut s = Session::once();
         p.modules
             .iter()
             .map(|m| {
-                let source = p.sources.get(m.file);
-                let read = s.read(source.text())?;
-                Ok(tree_of(source, m.file, &read))
+                let read = s.read(p.sources.get(m.file).text())?;
+                Ok(decls_of(&read))
             })
             .collect()
     })
@@ -2851,66 +2836,20 @@ pub fn lenient_read_once(source: &str) -> Result<Value, String> {
     on_large_stack(|| Session::once().run(selfhost().parser, "lenient_read_of", inputs))
 }
 
-/// What `prom fmt` took of `text`, the file `id`, from the lexer and
-/// parser written in prom until it was written in prom itself
-/// (spec/typed.md §6.61, §6.65), which `tests/fmt.rs` still compares with
-/// what the Rust lexer and parser read: its tokens as Rust
-/// [`crate::token::Token`]s ([`crate::ast_read::tokens`]), its tree, and its errors, the
-/// lexer's and the parser's. With `lenient`, read as
-/// [`lenient_read_once`] reads it. A text the parser cannot read, or
-/// whose tokens cannot be read back (never, but for a bug), has no tokens
-/// and no tree, and one error.
-pub fn fmt_read(
-    id: FileId,
-    text: &str,
-    lenient: bool,
-) -> (Vec<crate::token::Token>, crate::ast::File, Vec<Diagnostic>) {
-    let read = match lenient {
-        true => lenient_read_once(text),
-        false => read_once(text),
-    };
-    let source = SourceFile::new(std::path::PathBuf::new(), text.to_string());
-    let failed = |e: String| {
-        let d = Diagnostic::error(
-            "E0000",
-            Span::new(id, 0, 0),
-            format!("the parser written in prom failed: {e}"),
-        );
-        (vec![], crate::ast::File::default(), vec![d])
-    };
-    let read = match read {
-        Ok(read) => read,
-        Err(e) => return failed(e),
-    };
-    let field = |name: &str| match &read {
-        Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
-        _ => Value::Missing,
-    };
-    let (tokens, tree) =
-        match crate::ast_read::read_with_tokens(&source, id, &field("tokens"), &field("tree")) {
-            Ok(both) => both,
-            Err(e) => return failed(e),
-        };
-    // As [`parse`]: a tree that cannot be read back is empty, its syntax
-    // errors still given.
-    let tree = tree.unwrap_or_default();
-    (tokens, tree, problems(&source, id, &read))
-}
-
-/// The tree and syntax errors of `text`, the file `id`, as the lexer and
-/// parser written in prom read it, without a cache: what
-/// [`cache::parse`] gives (spec/typed.md §6.60). A file whose tree cannot
-/// be read back has an empty one, its syntax errors still given.
-pub fn parse(id: FileId, text: &str) -> (crate::ast::File, Vec<Diagnostic>) {
+/// The declarations and syntax errors of `text`, the file `id`, as the
+/// lexer and parser written in prom read it, without a cache: what
+/// [`cache::parse`] gives (spec/typed.md §6.60). A file whose tree's
+/// declarations cannot be read declares nothing, its syntax errors still
+/// given.
+pub fn parse(id: FileId, text: &str) -> (crate::decls::ModuleDecls, Vec<Diagnostic>) {
     let source = SourceFile::new(std::path::PathBuf::new(), text.to_string());
     match read_once(text) {
         Ok(read) => {
             let diags = problems(&source, id, &read);
-            let tree = tree_of(&source, id, &read).unwrap_or_default();
-            (tree, diags)
+            (decls_of(&read).unwrap_or_default(), diags)
         }
         Err(e) => (
-            crate::ast::File::default(),
+            Default::default(),
             vec![Diagnostic::error(
                 "E0000",
                 Span::new(id, 0, 0),
@@ -2961,14 +2900,16 @@ pub fn problems(source: &SourceFile, id: FileId, read: &Value) -> Vec<Diagnostic
         .collect()
 }
 
-/// The tree of a file from what `parser.read_of` gives for it, as the Rust
-/// tree, with its spans in the file `id`.
-pub fn tree_of(source: &SourceFile, id: FileId, read: &Value) -> Result<crate::ast::File, String> {
-    let field = |name: &str| match read {
-        Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
-        _ => Value::Missing,
-    };
-    crate::ast_read::read(source, id, &field("tokens"), &field("tree"))
+/// The declarations of a file, read from the tree in what `parser.read_of`
+/// gives for it ([`crate::decls_read`]).
+pub fn decls_of(read: &Value) -> Result<crate::decls::ModuleDecls, String> {
+    match read {
+        Value::Record(r) => match r.get("tree") {
+            Some(tree) => crate::decls_read::read(tree),
+            None => Err("the parser gave no tree".into()),
+        },
+        _ => Err("the parser gave no tree".into()),
+    }
 }
 
 /// The diagnostics of a document, turned back into [`Diagnostic`]s with
@@ -3093,26 +3034,32 @@ fn diagnostics_of(doc: &Json) -> Vec<String> {
 #[doc(hidden)]
 pub mod linking {
     use super::*;
-    use crate::ast::File;
+    use crate::decls::ModuleDecls;
 
     /// What a seed starts with.
     const SEED_MAGIC: &str = "prom selfhost seed";
 
-    /// The version of the seed's format ([`write_seed`]): 2 holds what
-    /// `selfhost/lower.prom` made of the selfhost programs (their types and
-    /// TIR, spec/typed.md §6.96) where 1 held what the checker gave of
-    /// their types, lowered in Rust. A change to the format, or to the encodings it holds
-    /// (`ast_codec`, the flow types and TIR of spec/tir-codec.md), that
-    /// makes the seed in the repository unreadable needs the seed refreshed
-    /// in two steps (§6.57).
-    pub const SEED_FORMAT: u64 = 2;
+    /// The version of the seed's format ([`write_seed`]): 3 holds each
+    /// file's declarations (spec/typed.md §6.97) where 2 held its tree; 2
+    /// holds what `selfhost/lower.prom` made of the selfhost programs
+    /// (their types and TIR, §6.96) where 1 held what the checker gave of
+    /// their types, lowered in Rust. A change to the format, or to the
+    /// encodings it holds (`decls::codec`, the flow types and TIR of
+    /// spec/tir-codec.md), that makes the seed in the repository unreadable
+    /// needs the seed refreshed in two steps (§6.57).
+    pub const SEED_FORMAT: u64 = 3;
+
+    /// The format before [`SEED_FORMAT`], read while the seed is refreshed:
+    /// each file's tree in place of its declarations.
+    const SEED_FORMAT_TREES: u64 = 2;
 
     /// A seed, read and checked ([`Seed::read`]): the files of the
-    /// selfhost project it was made from, each with its text and the bytes
-    /// of its tree (`ast_codec`, empty for a file that is not a `.prom`
-    /// one), and what `selfhost/lower.prom` made of that project: the
-    /// types lowering takes and the TIR of every flow (the flow types of
-    /// spec/tir-codec.md §9, spec/typed.md §6.96).
+    /// selfhost project it was made from, each with its text and its
+    /// declarations (`decls::codec`, empty for a file that is not a
+    /// `.prom` one), and what
+    /// `selfhost/lower.prom` made of that project: the types lowering takes
+    /// and the TIR of every flow (the flow types of spec/tir-codec.md §9,
+    /// spec/typed.md §6.96).
     pub struct Seed {
         files: Vec<(String, String, Vec<u8>)>,
         lowered: Vec<u8>,
@@ -3137,8 +3084,9 @@ pub mod linking {
     /// in prom ([`read_sources`]), and `lowered`, what `selfhost/lower.prom`
     /// made of it (spec/typed.md §6.57, §6.96): the magic text and the
     /// format, the files of [`sources`] in order, each as its path, its
-    /// text and its tree (`ast_codec`, its spans without their file), the
-    /// flow types and TIR as lower.prom wrote them (spec/tir-codec.md §9),
+    /// text and its declarations (`decls::codec`, spec/tir-codec.md §5;
+    /// nothing for a file that is not a `.prom` one), the flow types and
+    /// TIR as lower.prom wrote them (spec/tir-codec.md §9),
     /// and a checksum of everything before it ([`cache::bytes::sum`], eight
     /// bytes, least significant first). Numbers are LEB128 and texts UTF-8,
     /// so the seed is the same bytes on every machine.
@@ -3151,16 +3099,12 @@ pub mod linking {
         for (at, (path, text)) in sources().iter().enumerate() {
             w.str(path);
             w.str(text);
-            let tree = match path.ends_with(".prom") {
-                true => {
-                    let m = module_of(p, sources(), at)?;
-                    cache::ast_codec::encode(m.file, &m.ast, &[])
-                        .ok_or_else(|| format!("the tree of {path} cannot be encoded"))?
-                }
+            let decls = match path.ends_with(".prom") {
+                true => crate::decls::codec::encode(module_of(p, sources(), at)?.decls()),
                 false => vec![],
             };
-            w.len(tree.len());
-            w.buf.extend_from_slice(&tree);
+            w.len(decls.len());
+            w.buf.extend_from_slice(&decls);
         }
         w.len(lowered.len());
         w.buf.extend_from_slice(lowered);
@@ -3196,9 +3140,9 @@ pub mod linking {
             if r.str() != Some(SEED_MAGIC) {
                 return Err("not a seed of the selfhost programs".into());
             }
-            match r.uint().ok_or_else(bad)? {
-                SEED_FORMAT => {}
-                n => return Err(format!("a seed of format {n}, not {SEED_FORMAT}")),
+            let format = r.uint().ok_or_else(bad)?;
+            if format != SEED_FORMAT && format != SEED_FORMAT_TREES {
+                return Err(format!("a seed of format {format}, not {SEED_FORMAT}"));
             }
             let n = r.len().ok_or_else(bad)?;
             let mut files = Vec::with_capacity(n.min(64));
@@ -3206,8 +3150,21 @@ pub mod linking {
                 let path = r.string().ok_or_else(bad)?;
                 let text = r.string().ok_or_else(bad)?;
                 let len = r.len().ok_or_else(bad)?;
-                let tree = r.bytes(len).ok_or_else(bad)?.to_vec();
-                files.push((path, text, tree));
+                let bytes = r.bytes(len).ok_or_else(bad)?;
+                let damaged = || format!("the seed's declarations of {path} are damaged");
+                let decls = match (path.ends_with(".prom"), format) {
+                    (false, _) => vec![],
+                    (true, SEED_FORMAT) => {
+                        crate::decls::codec::decode(bytes).ok_or_else(damaged)?;
+                        bytes.to_vec()
+                    }
+                    (true, _) => {
+                        let (tree, _) =
+                            cache::ast_codec::decode(FileId(0), bytes).ok_or_else(damaged)?;
+                        crate::decls::codec::encode(&crate::runtime::tir::lower_decls(&tree))
+                    }
+                };
+                files.push((path, text, decls));
             }
             let len = r.len().ok_or_else(bad)?;
             let lowered = r.bytes(len).ok_or_else(bad)?.to_vec();
@@ -3217,8 +3174,9 @@ pub mod linking {
             Ok(Seed { files, lowered })
         }
 
-        /// The selfhost project the seed was made from, with every tree and
-        /// the types and TIR `selfhost/lower.prom` made of it (spec/typed.md
+        /// The selfhost project the seed was made from, with every
+        /// declaration and the types and TIR `selfhost/lower.prom` made of
+        /// it (spec/typed.md
         /// §6.96), which its flows run on. Kept for the rest of
         /// the process: what the selfhost programs run on while prom is
         /// built.
@@ -3231,26 +3189,16 @@ pub mod linking {
                 })
                 .collect();
             let files: &'static [(&'static str, &'static str)] = Box::leak(files.into());
-            let failed = std::sync::Mutex::new(None);
-            let trees = |path: &str, id: FileId| {
+            let given = |path: &str, _: FileId| {
                 let (_, _, bytes) = self.files.iter().find(|(p, _, _)| p == path)?;
-                match cache::ast_codec::decode(id, bytes) {
-                    Some((tree, diags)) => Some((Arc::new(tree).into(), diags)),
-                    None => {
-                        *failed.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(format!("the seed's tree of {path} is damaged"));
-                        Some((Arc::new(File { decls: vec![] }).into(), vec![]))
-                    }
-                }
+                let decls = crate::decls::codec::decode(bytes)?;
+                Some((decls.into(), vec![]))
             };
             let config = files
                 .first()
                 .filter(|(p, _)| *p == project::CONFIG_FILE)
                 .map(|(_, t)| project::config_of(t));
-            let (p, problems) = project::from_memory_trees(files, &trees, config);
-            if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
-                return Err(e);
-            }
+            let (p, problems) = project::from_memory_decls(files, &given, config);
             if !problems.is_empty() {
                 return Err(format!("the seed's project has problems: {problems:?}"));
             }
@@ -3345,10 +3293,8 @@ pub mod linking {
         if reads.len() != p.modules.len() {
             return Err("the prom parser read fewer files than the project has".into());
         }
-        let sources = &p.sources;
         for (m, read) in p.modules.iter_mut().zip(&reads) {
-            let tree = tree_of(sources.get(m.file), m.file, read)?;
-            m.ast = Arc::new(tree).into();
+            m.declared = decls_of(read)?.into();
         }
         Ok((p, typing))
     }
@@ -3454,8 +3400,9 @@ pub mod linking {
             .collect()
     }
 
-    /// What is linked into prom: the trees of the selfhost programs
-    /// (`selfhost.ast`), the image ([`IMAGE`]), and the machine code with
+    /// What is linked into prom: the declarations of the selfhost programs
+    /// and their types and TIR (`selfhost.decls`), the image ([`IMAGE`]),
+    /// and the machine code with
     /// the alignment it needs, when there is code; with why there is no
     /// code (or no image) when there is not. And the seed of the selfhost
     /// sources as they are now ([`write_seed`]), which the next build may
@@ -3465,7 +3412,7 @@ pub mod linking {
     /// image (spec/typed.md §6.63); else nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub struct Built {
-        pub trees: Vec<u8>,
+        pub decls: Vec<u8>,
         /// The path and text of each selfhost source ([`write_texts`]).
         pub texts: Vec<u8>,
         pub image: Vec<u8>,
@@ -3552,36 +3499,33 @@ pub mod linking {
 
     /// The declarations of a file as the typed engines need them when
     /// they run the program linked into prom (`decls::codec`, spec/typed.md
-    /// §6.79): lowered from a copy of its tree with the flows' names and
-    /// the names of their inputs, the records and choices without what
-    /// their fields and options are for. What the program says instead
-    /// (the flows' bodies and types) is left out. Empty if they cannot be
-    /// kept (never), and the file is then read when prom runs.
+    /// §6.79): the flows' names and the names of their inputs, the records
+    /// and choices without what their fields and options are for. What the
+    /// program says instead (the questions the flows ask, their types) is
+    /// left out.
     ///
     /// At run time they are decoded the first time the module's
-    /// declarations are read ([`crate::project::Module::decls`]); the
-    /// project has no tree.
+    /// declarations are read ([`crate::project::Module::decls`]).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn declarations(file: FileId, tree: &File) -> Vec<u8> {
-        // A copy of the tree, through its bytes.
-        let Some((mut tree, _)) = cache::ast_codec::encode(file, tree, &[])
-            .and_then(|bytes| cache::ast_codec::decode(file, &bytes))
-        else {
+    pub(crate) fn declarations(decls: &ModuleDecls) -> Vec<u8> {
+        use crate::decls::{Decl, TypeName, codec};
+        // A copy of them, through their bytes.
+        let Some(mut decls) = codec::decode(&codec::encode(decls)) else {
             return vec![];
         };
-        for d in &mut tree.decls {
+        for d in &mut decls.decls {
             match d {
-                crate::ast::Decl::Flow(f) => {
-                    f.body.clear();
+                Decl::Flow(f) => {
+                    f.asks.clear();
                     f.gives = None;
                     for i in &mut f.inputs {
-                        i.ty = None;
+                        i.ty = TypeName::Named(vec![i.name.clone()]);
                     }
                 }
                 // What fields and options are for is said to the AI, which
                 // the selfhost programs never ask (spec/typed.md §6.51).
-                crate::ast::Decl::Record(r) => r.fields.iter_mut().for_each(|f| f.desc = None),
-                crate::ast::Decl::Choice(c) => {
+                Decl::Record(r) => r.fields.iter_mut().for_each(|f| f.desc = None),
+                Decl::Choice(c) => {
                     for o in &mut c.options {
                         o.desc = None;
                         o.fields.iter_mut().flatten().for_each(|f| f.desc = None);
@@ -3590,21 +3534,21 @@ pub mod linking {
                 _ => {}
             }
         }
-        crate::decls::codec::encode(&crate::runtime::tir::lower_decls(&tree))
+        codec::encode(&decls)
     }
 
-    /// The flows and records of `tree`, in the order of its declarations:
-    /// how many, then for each its kind ([`DeclKind`]), its place among the
-    /// declarations and its name ([`Selfhost::decl_of`]).
+    /// The flows and records of `decls`, in order: how many, then for each
+    /// its kind ([`DeclKind`]), its place among the declarations and its
+    /// name ([`Selfhost::decl_of`]).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn names(tree: &File) -> Vec<u8> {
-        let named: Vec<(DeclKind, usize, &str)> = tree
+    pub(crate) fn names(decls: &ModuleDecls) -> Vec<u8> {
+        let named: Vec<(DeclKind, usize, &str)> = decls
             .decls
             .iter()
             .enumerate()
             .filter_map(|(k, d)| match d {
-                crate::ast::Decl::Flow(f) => Some((DeclKind::Flow, k, f.name.name.as_str())),
-                crate::ast::Decl::Record(r) => Some((DeclKind::Record, k, r.name.name.as_str())),
+                crate::decls::Decl::Flow(f) => Some((DeclKind::Flow, k, f.name.as_str())),
+                crate::decls::Decl::Record(r) => Some((DeclKind::Record, k, r.name.as_str())),
                 _ => None,
             })
             .collect();
@@ -3618,14 +3562,13 @@ pub mod linking {
         w.buf
     }
 
-    /// The trees of the `.prom` files of `p` (the selfhost project, read by
-    /// the prom parser), in the format of [`ParseCache::prebuilt`]: for
-    /// each file, a hash of its text (`cache::hash128`) and the bytes of its
-    /// tree in parts of about 16 KB (`ast_codec::encode_parts`), decoded on
-    /// threads; then what `selfhost/lower.prom` made of the project, its
-    /// types and TIR ([`prebuilt_lowered`]).
+    /// The declarations of the `.prom` files of `p` (the selfhost project,
+    /// read by the prom parser), in the format of [`ParseCache::prebuilt`]:
+    /// for each file, a hash of its text (`cache::hash128`) and its
+    /// declarations (`decls::codec`); then what `selfhost/lower.prom` made
+    /// of the project, its types and TIR ([`prebuilt_lowered`]).
     #[cfg(not(target_arch = "wasm32"))]
-    fn trees(p: &Project, lowered: &[u8]) -> Vec<u8> {
+    fn all_decls(p: &Project, lowered: &[u8]) -> Vec<u8> {
         let mut entries = vec![];
         for (at, (path, text)) in sources().iter().enumerate() {
             if !path.ends_with(".prom") {
@@ -3636,21 +3579,16 @@ pub mod linking {
             let Ok(m) = module_of(p, sources(), at) else {
                 continue;
             };
-            if let Some(parts) = cache::ast_codec::encode_parts(m.file, &m.ast, &[], 16 << 10) {
-                entries.push((*text, parts));
-            }
+            entries.push((*text, crate::decls::codec::encode(m.decls())));
         }
         let mut w = cache::bytes::Writer::default();
         w.len(entries.len());
-        for (text, parts) in &entries {
+        for (text, decls) in &entries {
             let hash = cache::hash128(&[text.as_bytes()]).to_le_bytes();
             w.len(hash.len());
             w.buf.extend_from_slice(&hash);
-            w.len(parts.len());
-            for part in parts {
-                w.len(part.len());
-                w.buf.extend_from_slice(part);
-            }
+            w.len(decls.len());
+            w.buf.extend_from_slice(decls);
         }
         // Then what `selfhost/lower.prom` made of them (spec/typed.md
         // §6.96): what [`whole`] is lowered with.
@@ -3761,7 +3699,7 @@ pub mod linking {
                 lowered.len()
             ));
         }
-        let all_trees = trees(&whole, &lowered);
+        let all = all_decls(&whole, &lowered);
         // Lowered by `selfhost/lower.prom` (the seed's), not in Rust
         // (spec/typed.md §6.96).
         let types = crate::prom_types::decode(&whole, &lowered)
@@ -3769,8 +3707,8 @@ pub mod linking {
         all_lowered(&whole, &types)?;
         drop(lowered);
         whole.shapes.set_checked(types);
-        let none = |trees: Vec<u8>, seed: Vec<u8>, notes: Vec<String>| Built {
-            trees,
+        let none = |decls: Vec<u8>, seed: Vec<u8>, notes: Vec<String>| Built {
+            decls,
             texts: write_texts(),
             image: vec![],
             code: None,
@@ -3796,7 +3734,7 @@ pub mod linking {
                  they first run",
                 target.triple
             ));
-            return Ok(none(all_trees, next, notes));
+            return Ok(none(all, next, notes));
         }
         let native = match target.native {
             false => None,
@@ -3858,7 +3796,7 @@ pub mod linking {
         };
         let Some(built) = crate::runtime::build_linked(&whole, native, linking) else {
             notes.push("the selfhost programs' typed program is not one to link".into());
-            return Ok(none(all_trees, next, notes));
+            return Ok(none(all, next, notes));
         };
         let crate::runtime::LinkedBuilt {
             program,
@@ -3893,13 +3831,13 @@ pub mod linking {
         // The declarations, without what only the flows' bodies say, when
         // the program never needs the bodies.
         for (at, (path, _)) in files.iter().enumerate() {
-            let (tree, names) = match (all_typed && path.ends_with(".prom"))
+            let (decls, names) = match (all_typed && path.ends_with(".prom"))
                 .then(|| module_of(&whole, &files, at))
             {
-                Some(Ok(m)) => (declarations(m.file, &m.ast), names(&m.ast)),
+                Some(Ok(m)) => (declarations(m.decls()), names(m.decls())),
                 _ => (vec![], vec![]),
             };
-            for part in [tree, names] {
+            for part in [decls, names] {
                 w.len(part.len());
                 w.buf.extend_from_slice(&part);
             }
@@ -3917,7 +3855,7 @@ pub mod linking {
         }
         w.bool(all_typed);
         Ok(Built {
-            trees: all_trees,
+            decls: all,
             texts: write_texts(),
             image: w.buf,
             code,
@@ -3936,11 +3874,12 @@ pub mod linking {
 mod tests {
     use super::*;
 
-    /// Every `.prom` file of the selfhost project has its tree built into
-    /// prom, and it is the tree the parser written in prom gives for it now
-    /// (`cache::parse`).
+    /// Every `.prom` file of the selfhost project has its declarations
+    /// built into prom, and they are those the parser written in prom gives
+    /// for it now (`cache::parse`).
     #[test]
-    fn the_prebuilt_trees_are_the_parsers() {
+    fn the_prebuilt_declarations_are_the_parsers() {
+        use crate::decls::codec::encode;
         let cache = ParseCache::prebuilt(prebuilt());
         let (project, problems) = project::from_memory_cached(sources(), &cache, Path::new(""));
         assert!(problems.is_empty(), "{problems:?}");
@@ -3951,17 +3890,11 @@ mod tests {
         assert_eq!(cache.stats(), (files, 0), "a file was read again");
         for m in &project.modules {
             let text = &project.sources.get(m.file).text();
-            let (tree, diags) = cache::parse(m.file, text);
+            let (decls, diags) = cache::parse(m.file, text);
             assert!(diags.is_empty());
-            assert!(cache::same_tree(m.file, &tree, &m.ast), "{}", m.rel);
-            // Its parts, most files have several, decoded one after the
-            // other give the same tree.
-            let parts = cache.prebuilt_parts(text).expect("built into prom");
-            assert!(parts.len() > 1 || text.len() < 20_000, "{}", m.rel);
-            let (one, _) = cache.parse(Path::new(""), m.file, text);
-            assert!(cache::same_tree(m.file, &tree, &one), "{}", m.rel);
+            assert!(encode(&decls) == encode(m.decls()), "{}", m.rel);
+            assert!(!m.decls().decls.is_empty(), "{}", m.rel);
         }
-        assert_eq!(cache.stats(), (2 * files, 0), "a file was read again");
     }
 
     /// The declarations linked into prom have no syntax errors (they are
@@ -4058,12 +3991,12 @@ mod tests {
         assert_eq!(sources_hash(), cache::hash128(&parts) as u64);
     }
 
-    /// A text the trees were not read from has none: only the selfhost
-    /// programs are read from trees built into prom, and no parser is run
-    /// for another text (spec/typed.md §6.60).
+    /// A text the declarations built into prom were not read from has
+    /// none: only the selfhost programs are read from them, and no parser
+    /// is run for another text (spec/typed.md §6.60).
     #[test]
-    #[should_panic(expected = "a text without a tree built into prom")]
-    fn another_text_has_no_tree() {
+    #[should_panic(expected = "a text without declarations built into prom")]
+    fn another_text_has_no_declarations() {
         let cache = ParseCache::prebuilt(prebuilt());
         let _ = cache.parse(Path::new(""), FileId(3), "flow main\n  finish 1\n");
     }

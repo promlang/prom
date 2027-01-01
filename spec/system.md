@@ -1878,7 +1878,7 @@ Why `target/` grows, and what prom does instead:
 ```
 
 - What is keyed only by content moves to the store: what `.prom-cache/`
-  calls `selfhost`, `selfhost-typed`, `selfhost-project`, `prom-asts`,
+  calls `selfhost`, `selfhost-typed`, `selfhost-project`, `prom-decls`,
   `typed` and `native`, and the compiled kernel and runtime when they are
   in prom (§17 C2). `PROM_CACHE_DIR` names the store's folder, and empty
   keeps none, as it does for the user's cache today.
@@ -2098,7 +2098,7 @@ a PR of its own after the step, compared byte for byte as the front end and
 |---|---|---|
 | **S1** (built, PROM-159) | Character codes and positions (§3): `character code of`, `character codes of` (fused in `for each`), `position of ... in ...` | `utf8_size` in `selfhost/lsp.prom` becomes one comparison; UTF-16 positions in prom move `src/lsp/pos.rs` (118 lines) into `lsp.prom`; the lowering in prom (PROM-156 step 7) reads names by code |
 | **S2** (built, PROM-159) | Integers as bits (§4) | FNV-1a, `hash128` and the 4-lane checksum in prom (`cache/bytes.rs` `fnv`, `sum`; `cache/mod.rs` `hash128`), compared with Rust on every cache entry of the test corpus |
-| **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) goes with PROM-156 step 9 |
+| **S3** (built, PROM-163) | `bytes` (§5): the type and its layout, conversions, slices, `add` in place, fixed-width integers, `as hex`, `digest of` (BLAKE3 in the kernel) | PROM-156 step 6: the lowered TIR's codec written in prom and handed to Rust as one `bytes` instead of a list of integers (one of that plan's three blockers); the cache's codec `cache/bytes.rs` (243), `value_codec.rs` (304) and the image formats can move; `ast_codec.rs` (949) went with PROM-192 (spec/typed.md §6.97) |
 | **S4** (built, PROM-168) | Outcomes, `try`, `or stop` (§6); `[permissions]` read from `prom.toml`, permissions found by the checker, E0401, E0403, E0420, system flows in `prom check`'s summary; first operations: `read text of file`, `read bytes of file`, `file p exists` | every later step's failures and permissions; `read file` gains granted folders |
 | **S5** (built, PROM-171) | Files and folders (§8.1 to §8.4), and open files (§8.5) with §11.2's rules for streams, brought forward from S7; `time now`, `clock now`, `random bytes`, `user cache folder`, `temporary folder` (§9.3, §9.5) | moves `cache/mod.rs`'s disk layer (paths, write then rename, read, 1,126 lines), `cache/gc.rs` (452), `cache/answers.rs` (326), the trace files' writing (`trace.rs`), folder walking and root finding in `project.rs`, `fmt_cli.rs`'s writes |
 | **C1** (built, PROM-175) | The user store (§15, as built §15.7) written in prom on S3 and S5: kinds keyed by content move to it, `prom cache size --store`, the targets of §15.5 for what exists then | the per-build folders of `.prom-cache/` for those kinds; the Rust sweep |

@@ -11,13 +11,13 @@
 //! The selfhost programs are compiled by themselves, never by the Rust
 //! lexer, parser and checker (§6.57), nor lowered in Rust (§6.96): the seed
 //! (`stage0/seed/selfhost.seed`, or the file `PROM_SEED` names) holds their
-//! trees and what `selfhost/lower.prom` made of them (their types and the TIR
-//! of every flow) as an earlier build read them; its program runs on the
-//! typed VM over the selfhost sources as they are now, reading, checking and
-//! lowering them (`lower.check_sources`), and what it makes gives their trees
-//! (`selfhost.ast`, in the format of the parse cache, decoded instead of
-//! parsing 7,000 lines when the whole project is needed, see
-//! `ParseCache::prebuilt`, with lower.prom's types and TIR after them);
+//! declarations and what `selfhost/lower.prom` made of them (their types and
+//! the TIR of every flow) as an earlier build read them; its program runs on
+//! the typed VM over the selfhost sources as they are now, reading, checking
+//! and lowering them (`lower.check_sources`), and what it makes gives their
+//! declarations (`selfhost.decls`, decoded instead of parsing 30,000 lines
+//! when the whole project is needed, see `ParseCache::prebuilt`, with
+//! lower.prom's types and TIR after them);
 //! their typed program, made by ownership from that TIR (`selfhost.image`); for the
 //! native engine, their machine code, compiled by Cranelift for the target
 //! and put in `prom`'s text by a `global_asm!` (`selfhost.code`,
@@ -32,7 +32,7 @@
 //! the selfhost sources (`selfhost.files`), and no machine code; a build
 //! that could not make it links that seed instead, which the playground
 //! lowers and runs (spec/typed.md §6.59, §6.63). In a native build the
-//! trees, the texts of the selfhost sources (`selfhost.text`) and, with
+//! declarations, the texts of the selfhost sources (`selfhost.text`) and, with
 //! machine code, the TIR in the image are packed (`cache::pack`): `prom`
 //! reads them only off its usual paths (§6.67).
 
@@ -193,7 +193,7 @@ fn link_selfhost(root: &Path) {
         // sources as they are now, which it lowers when each flow first
         // runs. Nothing else of the selfhost programs is in the module.
         let linked = !built.files.is_empty();
-        write("selfhost.ast", &[0]);
+        write("selfhost.decls", &[0]);
         write("selfhost.text", &[]);
         write("selfhost.image", if linked { &built.image } else { &[] });
         write("selfhost.files", &built.files);
@@ -201,10 +201,10 @@ fn link_selfhost(root: &Path) {
         write("selfhost_code.rs", NO_CODE.as_bytes());
         return;
     }
-    // The trees and the texts, which a native `prom` reads only off its
-    // usual paths, packed (spec/typed.md §6.67).
+    // The declarations and the texts, which a native `prom` reads only off
+    // its usual paths, packed (spec/typed.md §6.67).
     let pack = prom_stage0::cache::pack::pack;
-    write("selfhost.ast", &pack(&built.trees));
+    write("selfhost.decls", &pack(&built.decls));
     write("selfhost.text", &pack(&built.texts));
     write("selfhost.image", &built.image);
     write("selfhost.seed", &built.seed);

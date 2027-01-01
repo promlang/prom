@@ -418,10 +418,10 @@ impl fmt::Debug for Entries {
 
 /// A key of a table read from JSON or a record: for a table keyed by
 /// integers, an integer written as prom writes one.
-fn table_key(k: &str, keys: crate::ast::Keys) -> Result<Text, String> {
+fn table_key(k: &str, keys: crate::types::Keys) -> Result<Text, String> {
     match keys {
-        crate::ast::Keys::Text => Ok(Text::from(k)),
-        crate::ast::Keys::Integer => match Entries::parse_int_key(k) {
+        crate::types::Keys::Text => Ok(Text::from(k)),
+        crate::types::Keys::Integer => match Entries::parse_int_key(k) {
             Some(n) => Ok(Entries::int_key(n)),
             None => Err(format!("the key `{k}` is not an integer")),
         },
@@ -1628,7 +1628,7 @@ pub enum Schema {
     List(Box<Schema>),
     /// `table of T`: a JSON object whose values all have the shape T; for
     /// `table of T by integer`, whose keys are integers too.
-    Table(Box<Schema>, crate::ast::Keys),
+    Table(Box<Schema>, crate::types::Keys),
     Choice {
         name: Option<String>,
         options: Vec<(String, Option<String>)>,
@@ -2005,7 +2005,7 @@ impl Schema {
                         .map(|v| (k, v))
                 })
                 .collect::<Result<Entries, _>>()
-                .map(|e| Value::table_of(e.keyed(*keys == crate::ast::Keys::Integer))),
+                .map(|e| Value::table_of(e.keyed(*keys == crate::types::Keys::Integer))),
             (Schema::Table(inner, keys), Value::Table(r)) => r
                 .iter()
                 .map(|(k, v)| {
@@ -2016,7 +2016,7 @@ impl Schema {
                         .map(|v| (k, v))
                 })
                 .collect::<Result<Entries, _>>()
-                .map(|e| Value::table_of(e.keyed(*keys == crate::ast::Keys::Integer))),
+                .map(|e| Value::table_of(e.keyed(*keys == crate::types::Keys::Integer))),
             (Schema::Record { name, fields, .. }, Value::Record(r)) => {
                 conform_fields(name, fields, r.to_fields()).map(Value::from_fields)
             }
@@ -2129,7 +2129,7 @@ impl Schema {
             }
             (Schema::Table(inner, keys), Value::Table(t)) => {
                 let key = inner.key();
-                t.is_ints() == (*keys == crate::ast::Keys::Integer)
+                t.is_ints() == (*keys == crate::types::Keys::Integer)
                     && t.values_unordered().all(|v| inner.fits_keyed(key, v))
             }
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
@@ -2174,8 +2174,8 @@ impl Schema {
             | Schema::Variant { id, .. }
             | Schema::AgainVariant { id, .. } => base(*id),
             Schema::List(inner) => wrap(inner, 1),
-            Schema::Table(inner, crate::ast::Keys::Text) => wrap(inner, 2),
-            Schema::Table(inner, crate::ast::Keys::Integer) => wrap(inner, 3),
+            Schema::Table(inner, crate::types::Keys::Text) => wrap(inner, 2),
+            Schema::Table(inner, crate::types::Keys::Integer) => wrap(inner, 3),
             Schema::Choice { .. } | Schema::Any => None,
         }
     }
@@ -2218,7 +2218,7 @@ impl Schema {
                         .map(|v| (k, v))
                 })
                 .collect::<Result<Entries, _>>()
-                .map(|e| Value::table_of(e.keyed(*keys == crate::ast::Keys::Integer))),
+                .map(|e| Value::table_of(e.keyed(*keys == crate::types::Keys::Integer))),
             (Schema::Choice { options, .. }, Json::String(s)) => {
                 if options.iter().any(|(n, _)| n == s) {
                     Ok(Value::Choice(s.as_str().into()))
@@ -2294,8 +2294,8 @@ impl Schema {
             Schema::Bool => "yes/no".into(),
             Schema::Bytes => "bytes".into(),
             Schema::List(i) => format!("list of {}", i.describe()),
-            Schema::Table(i, crate::ast::Keys::Text) => format!("table of {}", i.describe()),
-            Schema::Table(i, crate::ast::Keys::Integer) => {
+            Schema::Table(i, crate::types::Keys::Text) => format!("table of {}", i.describe()),
+            Schema::Table(i, crate::types::Keys::Integer) => {
                 format!("table of {} by integer", i.describe())
             }
             Schema::Choice { name: Some(n), .. } => n.clone(),
@@ -2666,7 +2666,7 @@ pub(crate) mod tests {
     fn tables_are_json_objects() {
         let s = Schema::Table(
             Box::new(Schema::List(Box::new(Schema::Integer))),
-            crate::ast::Keys::Text,
+            crate::types::Keys::Text,
         );
         assert_eq!(
             s.to_json_schema(),
@@ -3042,7 +3042,7 @@ pub(crate) mod tests {
         changed.insert(Text::from("a"), Value::Int(2));
         assert_ne!(t, Value::table_of(changed));
         // Read from JSON, whatever the order of the object.
-        let schema = Schema::Table(Box::new(Schema::Integer), crate::ast::Keys::Text);
+        let schema = Schema::Table(Box::new(Schema::Integer), crate::types::Keys::Text);
         let j: Json = serde_json::from_str(r#"{"b": 1, "a": 2, "é": 3, "A": 4}"#).unwrap();
         let read = schema.read(&j).unwrap();
         let Value::Table(r) = &read else { panic!() };

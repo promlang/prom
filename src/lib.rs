@@ -12,13 +12,13 @@ pub(crate) mod test_temp {
     pub use super::test_common::TempDir;
 }
 
-pub mod ast;
-pub mod ast_read;
+mod ast;
 pub mod cache;
 pub mod check_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 pub mod decls;
+pub mod decls_read;
 pub mod diag;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod estimate;
@@ -36,8 +36,8 @@ pub mod provider;
 pub mod runtime;
 pub mod selfhost;
 pub mod span;
+pub mod spanned;
 pub mod testing;
-pub mod token;
 pub mod trace;
 pub mod typed;
 pub mod types;

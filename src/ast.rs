@@ -1,7 +1,7 @@
-//! Syntax tree of a `.prom` file (spec 0.1).
-//!
-//! The tree only describes the *structure*. Prompt bodies are kept as opaque
-//! text plus the span they came from; nothing here interprets them.
+//! Syntax tree of a `.prom` file (spec 0.1), as a seed of format 2 holds
+//! it: read only while the seed is refreshed to format 3, which holds each
+//! file's declarations (spec/typed.md §6.97).
+#![allow(dead_code)]
 
 use crate::span::Span;
 

@@ -3,8 +3,8 @@
 //! Loading reads the *structure* of every `.prom` file so names can be found
 //! without imports. Prompt bodies are kept as text and never interpreted here.
 
-use crate::ast::File;
 use crate::cache::ParseCache;
+use crate::decls::ModuleDecls;
 use crate::diag::Diagnostic;
 use crate::span::{FileId, SourceMap, Span};
 use std::borrow::Cow;
@@ -71,112 +71,66 @@ pub struct Module {
     pub rel: String,
     /// `billing` (with `-` written as `_`, so it can be used as a name)
     pub short: String,
-    /// Shared with the parse cache (`crate::cache`), which may give the
-    /// same tree to the next load of an unchanged file.
-    pub ast: Ast,
+    /// Its declarations ([`Module::decls`]), shared with the parse cache
+    /// (`crate::cache`), which may give the same ones to the next load of
+    /// an unchanged file.
+    pub declared: Declared,
 }
 
 impl Module {
     /// The module's declarations as run time reads them
-    /// ([`crate::decls`]): lowered from its tree the first time they are
-    /// read, and made again when the tree is replaced.
+    /// ([`crate::decls`]): read from the prom parser's tree, or made the
+    /// first time they are read.
     #[inline]
-    pub fn decls(&self) -> &crate::decls::ModuleDecls {
-        self.ast.decls()
+    pub fn decls(&self) -> &ModuleDecls {
+        self.declared.get()
     }
 }
 
-/// The tree of a module: made when the project is, or decoded the first
-/// time something reads it (spec/typed.md §6.52). Reads as the [`File`].
-/// And its declarations ([`Module::decls`]): lowered from the tree, or
-/// given without one, for a module whose project runs a program lowered
-/// already (the selfhost programs' declarations linked into prom, an
-/// executable made by `prom build`, spec/typed.md §6.79): such a module
-/// has no tree, and reading one is a mistake that stops the process.
-pub struct Ast {
-    tree: std::sync::OnceLock<Arc<File>>,
-    make: Option<Box<dyn Fn() -> File + Send + Sync>>,
-    /// The declarations ([`Module::decls`]).
-    decls: std::sync::OnceLock<crate::decls::ModuleDecls>,
-    /// How they are made without a tree, when they are not lowered from
-    /// it.
-    make_decls: Option<Box<dyn Fn() -> crate::decls::ModuleDecls + Send + Sync>>,
+/// The declarations of a module ([`Module::decls`]): read from the tree
+/// the prom parser gives (`crate::decls_read`) when the project is, or
+/// decoded the first time something reads them: those of the selfhost
+/// programs linked into prom, of an executable made by `prom build`
+/// (spec/typed.md §6.79), or kept in a cache. A module has no syntax tree
+/// (§6.97).
+pub struct Declared {
+    decls: std::sync::OnceLock<Arc<ModuleDecls>>,
+    make: Option<Box<dyn Fn() -> ModuleDecls + Send + Sync>>,
 }
 
-impl Ast {
-    /// The tree `make` gives, made the first time it is read.
-    pub fn lazy(make: impl Fn() -> File + Send + Sync + 'static) -> Ast {
-        Ast {
-            tree: std::sync::OnceLock::new(),
+impl Declared {
+    /// The declarations `make` gives, made the first time they are read.
+    pub fn lazy(make: impl Fn() -> ModuleDecls + Send + Sync + 'static) -> Declared {
+        Declared {
+            decls: std::sync::OnceLock::new(),
             make: Some(Box::new(make)),
-            decls: std::sync::OnceLock::new(),
-            make_decls: None,
         }
     }
 
-    /// No tree: only the declarations `make` gives, made the first time
-    /// they are read.
-    pub fn lazy_decls(make: impl Fn() -> crate::decls::ModuleDecls + Send + Sync + 'static) -> Ast {
-        Ast {
-            tree: std::sync::OnceLock::new(),
-            make: None,
-            decls: std::sync::OnceLock::new(),
-            make_decls: Some(Box::new(make)),
-        }
+    /// The declarations, made now if they were not.
+    #[inline]
+    pub fn get(&self) -> &ModuleDecls {
+        self.decls.get_or_init(|| {
+            Arc::new(match &self.make {
+                Some(make) => make(),
+                None => ModuleDecls::default(),
+            })
+        })
     }
+}
 
-    /// No tree: only the declarations `decls`.
-    pub fn decls_only(decls: crate::decls::ModuleDecls) -> Ast {
-        Ast {
-            tree: std::sync::OnceLock::new(),
-            make: None,
+impl From<Arc<ModuleDecls>> for Declared {
+    fn from(decls: Arc<ModuleDecls>) -> Declared {
+        Declared {
             decls: std::sync::OnceLock::from(decls),
-            make_decls: None,
-        }
-    }
-
-    /// The declarations: given, or lowered from the tree the first time
-    /// they are read.
-    #[inline]
-    pub fn decls(&self) -> &crate::decls::ModuleDecls {
-        self.decls.get_or_init(|| match &self.make_decls {
-            Some(make) => make(),
-            None => crate::runtime::tir::lower_decls(self.arc()),
-        })
-    }
-
-    /// The tree, made now if it was not.
-    pub fn arc(&self) -> &Arc<File> {
-        self.tree.get_or_init(|| match &self.make {
-            Some(make) => Arc::new(make()),
-            None => panic!("a module given its declarations without a tree has no tree to read"),
-        })
-    }
-}
-
-impl From<Arc<File>> for Ast {
-    fn from(tree: Arc<File>) -> Ast {
-        Ast {
-            tree: std::sync::OnceLock::from(tree),
             make: None,
-            decls: std::sync::OnceLock::new(),
-            make_decls: None,
         }
     }
 }
 
-impl std::ops::Deref for Ast {
-    type Target = File;
-
-    #[inline]
-    fn deref(&self) -> &File {
-        self.arc()
-    }
-}
-
-impl std::fmt::Debug for Ast {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        (**self.arc()).fmt(f)
+impl From<ModuleDecls> for Declared {
+    fn from(decls: ModuleDecls) -> Declared {
+        Arc::new(decls).into()
     }
 }
 
@@ -268,7 +222,7 @@ pub fn load_apart(target: &Path) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) 
     load_parts(target, &|_| None, &ParseCache::off(), None, None)
 }
 
-/// [`load_apart`], with the trees of files taken from `cache` when it has
+/// [`load_apart`], with the declarations of files taken from `cache` when it has
 /// them (see `crate::cache`). The project is the same either way.
 pub fn load_apart_cached(
     target: &Path,
@@ -347,7 +301,7 @@ pub fn load_with(
     load_cached(target, overlay, &ParseCache::off())
 }
 
-/// [`load_with`], with the trees of files taken from `cache` when it has
+/// [`load_with`], with the declarations of files taken from `cache` when it has
 /// them (see `crate::cache`). The project is the same either way.
 pub fn load_cached(
     target: &Path,
@@ -459,7 +413,7 @@ fn load_parts(
     // §6.60).
     knowledge.sort_by(|a, b| Path::new(&a.rel).cmp(Path::new(&b.rel)));
 
-    // Every file read first, then their trees found or made together
+    // Every file read first, then their declarations found or made together
     // (from one entry of the cache when none changed).
     let mut read_files = vec![];
     for path in files {
@@ -487,7 +441,7 @@ fn load_parts(
 
     let mut modules = vec![];
     let mut entry = None;
-    for ((path, rel_path, file), (ast, mut sd)) in read_files.into_iter().zip(parsed) {
+    for ((path, rel_path, file), (decls, mut sd)) in read_files.into_iter().zip(parsed) {
         syntax.append(&mut sd);
 
         let stemmed = rel_path.with_extension("");
@@ -509,7 +463,7 @@ fn load_parts(
             path,
             rel,
             short,
-            ast: ast.into(),
+            declared: decls.into(),
         });
     }
 
@@ -808,7 +762,7 @@ pub fn from_memory(files: &[(&str, &str)]) -> (Project, Vec<Diagnostic>) {
     from_memory_cached(files, &ParseCache::off(), Path::new(""))
 }
 
-/// [`from_memory`], with the trees of files taken from `cache` when it has
+/// [`from_memory`], with the declarations of files taken from `cache` when it has
 /// them, as if the project's folder were `cache_root` (used only to find a
 /// cache on disk). The project is the same either way.
 pub fn from_memory_cached(
@@ -824,34 +778,33 @@ fn owned(text: &str) -> Cow<'static, str> {
     Cow::Owned(text.to_string())
 }
 
-/// The `prom.toml` of a project in memory as [`from_memory_trees`] reads
+/// The `prom.toml` of a project in memory as [`from_memory_decls`] reads
 /// it, file id 0, and the problems found in it: read ahead
 /// ([`config_of`]).
 pub type ConfigRead = (Config, Vec<Diagnostic>);
 
 /// The `prom.toml` `text` of a project in memory, read as
-/// [`from_memory_trees`] reads it (the first file of the project).
+/// [`from_memory_decls`] reads it (the first file of the project).
 pub fn config_of(text: &str) -> ConfigRead {
     let mut diags = vec![];
     let config = parse_config(FileId(0), text, &mut diags);
     (config, diags)
 }
 
-/// The tree and syntax errors of a `.prom` file of a project in memory,
-/// by its path, given the id the file gets ([`from_memory_trees`]).
-pub type Trees<'t> = &'t (dyn Fn(&str, FileId) -> Option<(Ast, Vec<Diagnostic>)> + Sync);
+/// The declarations and syntax errors of a `.prom` file of a project in
+/// memory, by its path, given the id the file gets ([`from_memory_decls`]).
+pub type Decls<'t> = &'t (dyn Fn(&str, FileId) -> Option<(Declared, Vec<Diagnostic>)> + Sync);
 
-/// [`from_memory`], with the tree of each `.prom` file `trees` gives
-/// instead of reading it (a file it gives none for is read), on this
-/// thread: for trees that take less time to decode than threads take to
-/// start (the selfhost programs' declarations, `crate::selfhost`).
+/// [`from_memory`], with the declarations of each `.prom` file `decls`
+/// gives instead of reading it (a file it gives none for is read), on this
+/// thread (the selfhost programs' declarations, `crate::selfhost`).
 ///
 /// The files' texts are the project's as they are, not copied (the
 /// selfhost programs' are in the binary), and its `prom.toml` is `config`
 /// when it was read ahead ([`config_of`]).
-pub fn from_memory_trees(
+pub fn from_memory_decls(
     files: &'static [(&'static str, &'static str)],
-    trees: Trees,
+    decls: Decls,
     config: Option<ConfigRead>,
 ) -> (Project, Vec<Diagnostic>) {
     from_memory_parts(
@@ -859,7 +812,7 @@ pub fn from_memory_trees(
         &ParseCache::off(),
         Path::new(""),
         None,
-        Some(trees),
+        Some(decls),
         Cow::Borrowed,
         config,
     )
@@ -880,33 +833,31 @@ pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, 
     )
 }
 
-/// [`from_memory_with_entry`], with the tree of each `.prom` file `trees`
-/// gives instead of reading it (a file it gives none for is read): the
-/// project of an executable made by `prom build`, which carries the trees
-/// the front end written in prom read (spec/typed.md §6.58).
-pub fn from_memory_with_entry_trees(
+/// [`from_memory_with_entry`], with the declarations of each `.prom` file
+/// `decls` gives instead of reading it (a file it gives none for is read):
+/// the project of an executable made by `prom build`, which carries them
+/// (spec/typed.md §6.79).
+pub fn from_memory_with_entry_decls(
     files: &[(&str, &str)],
     entry: &str,
-    trees: Trees,
+    decls: Decls,
 ) -> (Project, Vec<Diagnostic>) {
     from_memory_parts(
         files,
         &ParseCache::off(),
         Path::new(""),
         Some(entry),
-        Some(trees),
+        Some(decls),
         owned,
         None,
     )
 }
 
-/// The tree and syntax errors of each of `files` (its id and its text), in
-/// order, from `cache`; and what `meanwhile` gives, run on this thread
-/// while the files are read. When they are several and long (more than 64
-/// KB in all), where there are threads, they are read on up to 8 threads,
-/// the longest work first: a file's tree built into prom
-/// ([`ParseCache::prebuilt_parts`]) decoded part by part, any other file
-/// read whole.
+/// The declarations and syntax errors of each of `files` (its id and its
+/// text), in order, from `cache`; and what `meanwhile` gives, run on this
+/// thread while the files are read. When they are several and long (more
+/// than 64 KB in all), where there are threads, they are read on up to 8
+/// threads, the longest first.
 fn parse_all<R>(
     cache: &ParseCache,
     root: &Path,
@@ -924,49 +875,26 @@ fn parse_all<R>(
     }
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    type Decoded = Option<(File, Vec<Diagnostic>)>;
-    let parts: Vec<Option<Vec<&'static [u8]>>> =
-        files.iter().map(|(_, t)| cache.prebuilt_parts(t)).collect();
-    let decoded: Vec<Vec<OnceLock<Decoded>>> = parts
-        .iter()
-        .map(|p| p.iter().flatten().map(|_| OnceLock::new()).collect())
-        .collect();
-    let whole: Vec<OnceLock<crate::cache::Parsed>> =
-        files.iter().map(|_| OnceLock::new()).collect();
-    // Each piece of work: a part of file `i` (`Some(k)`), or file `i`
-    // read whole; with its length.
-    let mut work: Vec<(usize, Option<usize>, usize)> = vec![];
-    for (i, p) in parts.iter().enumerate() {
-        match p {
-            Some(p) => work.extend(p.iter().enumerate().map(|(k, b)| (i, Some(k), b.len()))),
-            None => work.push((i, None, files[i].1.len())),
-        }
-    }
-    work.sort_by_key(|w| std::cmp::Reverse(w.2));
+    let done: Vec<OnceLock<crate::cache::Parsed>> = files.iter().map(|_| OnceLock::new()).collect();
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(files[i].1.len()));
     let next = AtomicUsize::new(0);
     let run = || {
-        while let Some(&(i, part, _)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
+        while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
             let (f, text) = files[i];
-            match (part, &parts[i]) {
-                (Some(k), Some(p)) => {
-                    let _ = decoded[i][k].set(crate::cache::decode_part(f, p[k]));
-                }
-                _ => {
-                    let _ = whole[i].set(cache.parse(root, f, text));
-                }
-            }
+            let _ = done[i].set(cache.parse(root, f, text));
         }
     };
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(8)
-        .min(work.len());
+        .min(files.len());
     let r = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 std::thread::Builder::new()
                     .name("prom-parse".into())
-                    // Reading and decoding recurse as deep as the tree.
+                    // Reading recurses as deep as the tree.
                     .stack_size(64 << 20)
                     .spawn_scoped(scope, run)
             })
@@ -983,22 +911,9 @@ fn parse_all<R>(
     });
     // What no thread did (none could be started) is done here.
     run();
-    let parsed = files
-        .iter()
-        .zip(decoded.into_iter().zip(whole))
-        .enumerate()
-        .map(|(i, (&(f, text), (decoded, whole)))| {
-            let done = match &parts[i] {
-                Some(_) => {
-                    let d = decoded.into_iter().map(|d| d.into_inner().flatten());
-                    cache.joined(d.collect())
-                }
-                None => whole.into_inner(),
-            };
-            // A part that was not whole (never, for trees built into prom):
-            // the text is read.
-            done.unwrap_or_else(|| cache.parse(root, f, text))
-        })
+    let parsed = done
+        .into_iter()
+        .map(|d| d.into_inner().expect("every file is read"))
         .collect();
     (parsed, r)
 }
@@ -1010,7 +925,7 @@ fn from_memory_parts<'f>(
     cache: &ParseCache,
     cache_root: &Path,
     entry_file: Option<&str>,
-    trees: Option<Trees>,
+    given: Option<Decls>,
     keep: fn(&'f str) -> Cow<'static, str>,
     config: Option<ConfigRead>,
 ) -> (Project, Vec<Diagnostic>) {
@@ -1041,9 +956,8 @@ fn from_memory_parts<'f>(
     });
 
     // Each file gets its id in order; the `.prom` files are read (on
-    // threads when they are many and long: the selfhost programs, whose
-    // trees are decoded from those built into prom) while the files are
-    // added, with those ids.
+    // threads when they are many and long) while the files are added,
+    // with those ids.
     let mut next = sources.files().count() as u32;
     type Listed<'f> = (&'f str, PathBuf, Option<(FileId, &'f str)>);
     let files: Vec<Listed> = sorted
@@ -1073,25 +987,25 @@ fn from_memory_parts<'f>(
             }
         }
     };
-    let parsed = match trees {
-        Some(trees) => {
+    let parsed = match given {
+        Some(given) => {
             add();
             files
                 .iter()
                 .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
                 .filter_map(|(path, _, f)| Some((*path, (*f)?)))
                 .map(|(path, (id, text))| {
-                    trees(path, id).unwrap_or_else(|| {
-                        let (ast, diags) = cache.parse(cache_root, id, text);
-                        (ast.into(), diags)
+                    given(path, id).unwrap_or_else(|| {
+                        let (decls, diags) = cache.parse(cache_root, id, text);
+                        (decls.into(), diags)
                     })
                 })
-                .collect::<Vec<(Ast, Vec<Diagnostic>)>>()
+                .collect::<Vec<(Declared, Vec<Diagnostic>)>>()
         }
         None => parse_all(cache, cache_root, &prom, add)
             .0
             .into_iter()
-            .map(|(ast, diags)| (ast.into(), diags))
+            .map(|(decls, diags)| (decls.into(), diags))
             .collect(),
     };
     let mut parsed = parsed.into_iter();
@@ -1101,7 +1015,7 @@ fn from_memory_parts<'f>(
         match rel_path.extension().and_then(|e| e.to_str()) {
             Some("prom") => {
                 check_file_name(file, &rel_path, &mut diags);
-                let (ast, mut sd) = parsed.next().expect("each `.prom` file is read");
+                let (declared, mut sd) = parsed.next().expect("each `.prom` file is read");
                 diags.append(&mut sd);
                 let stemmed = rel_path.with_extension("");
                 let rel: String = stemmed
@@ -1122,7 +1036,7 @@ fn from_memory_parts<'f>(
                     path: rel_path,
                     rel,
                     short,
-                    ast,
+                    declared,
                 });
             }
             Some("md" | "txt") => {

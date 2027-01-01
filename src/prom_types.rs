@@ -11,36 +11,9 @@
 //!
 //! Internal: nothing here is part of the language or of `stability.md`.
 
-use crate::ast::*;
 use crate::project::Project;
 use crate::types::{TypeId, Types};
 use crate::value::Value;
-
-/// The kind of a value, as the prom checker writes it with how it typed it
-/// (`kind_code` in `selfhost/values.prom`): a value and the one it holds
-/// may start and end at the same place (`c is not a mark`).
-pub(crate) fn kind_code(e: &Expr) -> u8 {
-    match &e.kind {
-        ExprKind::Int(_) => 1,
-        ExprKind::Float(_) => 2,
-        ExprKind::Str(_) => 3,
-        ExprKind::Bool(_) => 4,
-        ExprKind::Missing => 5,
-        ExprKind::Var(_) => 6,
-        ExprKind::Field(..) => 7,
-        ExprKind::Index(..) => 8,
-        ExprKind::Call(..) => 9,
-        ExprKind::Run(_) => 10,
-        ExprKind::Unary(..) => 11,
-        ExprKind::Binary(..) => 12,
-        ExprKind::OneOf { .. } => 13,
-        ExprKind::List(_) => 14,
-        ExprKind::NewTable(..) => 15,
-        ExprKind::Has(..) => 16,
-        ExprKind::Record { .. } => 17,
-        ExprKind::Update(..) => 18,
-    }
-}
 
 /// `PROM_LOWER`, read once: lowering is `selfhost/lower.prom`'s alone
 /// (spec/typed.md §6.96), so it is `prom` or empty, as when it is not set.

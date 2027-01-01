@@ -428,8 +428,8 @@ fn example(schema: &Schema) -> Json {
             options.first().map(|(n, _)| json!(n)).unwrap_or(json!(""))
         }
         Schema::List(inner) => json!([example(inner)]),
-        Schema::Table(inner, prom::ast::Keys::Text) => json!({"key": example(inner)}),
-        Schema::Table(inner, prom::ast::Keys::Integer) => json!({"1": example(inner)}),
+        Schema::Table(inner, prom::types::Keys::Text) => json!({"key": example(inner)}),
+        Schema::Table(inner, prom::types::Keys::Integer) => json!({"1": example(inner)}),
         Schema::Record { fields, .. } => Json::Object(
             fields
                 .iter()

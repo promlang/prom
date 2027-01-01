@@ -16,7 +16,7 @@ fn main() {
     println!("cargo:rustc-cfg=prom_stage0");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
     // No trees, no linked program, no linked code, no seed.
-    std::fs::write(out.join("selfhost.ast"), [0u8]).expect("cannot write selfhost.ast");
+    std::fs::write(out.join("selfhost.decls"), [0u8]).expect("cannot write selfhost.decls");
     std::fs::write(out.join("selfhost.image"), []).expect("cannot write selfhost.image");
     std::fs::write(out.join("selfhost.text"), []).expect("cannot write selfhost.text");
     std::fs::write(out.join("selfhost.seed"), []).expect("cannot write selfhost.seed");

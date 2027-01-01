@@ -441,7 +441,7 @@ fn number(v: &Value, name: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Decl, Stmt};
+    use crate::decls::Decl;
     use crate::runtime::{AskRequest, Runtime};
     use std::path::{Path, PathBuf};
 
@@ -463,27 +463,31 @@ mod tests {
         out
     }
 
-    /// Every `ask` of `stmts`, in every branch.
-    fn asks_in<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a crate::ast::AskStmt>) {
+    /// Every `ask` of `stmts` (lines of the prom parser's tree), in every
+    /// branch.
+    fn asks_in<'a>(stmts: &'a [Value], out: &mut Vec<&'a Value>) {
+        let block = |s: &'a Value, name: &str, out: &mut Vec<&'a Value>| {
+            if let Value::List(b) = field(s, name) {
+                asks_in(b, out);
+            }
+        };
         for s in stmts {
-            match s {
-                Stmt::Ask(a) => out.push(a),
-                Stmt::If {
-                    then, otherwise, ..
-                } => {
-                    asks_in(then, out);
-                    asks_in(otherwise.as_deref().unwrap_or_default(), out);
+            match text(s, "kind") {
+                "ask" => out.push(s),
+                "if" => {
+                    block(s, "body", out);
+                    block(s, "else_body", out);
                 }
-                Stmt::When(g) => {
-                    for arm in &g.arms {
-                        asks_in(&arm.body, out);
+                "when" => {
+                    if let Value::List(arms) = field(s, "arms") {
+                        for arm in arms.iter() {
+                            block(arm, "body", out);
+                        }
                     }
-                    asks_in(g.otherwise.as_deref().unwrap_or_default(), out);
+                    block(s, "otherwise_body", out);
                 }
-                Stmt::ForEach { body, .. }
-                | Stmt::ForRange { body, .. }
-                | Stmt::RepeatWhile { body, .. } => asks_in(body, out),
-                Stmt::Together { branches, .. } => asks_in(branches, out),
+                "for_each" | "for_range" | "repeat_while" => block(s, "body", out),
+                "together" => block(s, "branches", out),
                 _ => {}
             }
         }
@@ -628,11 +632,11 @@ model = "m2"
             let inputs = HashMap::new();
             let mut starts = vec![];
             for (m, module) in p.modules.iter().enumerate() {
-                for d in &module.ast.decls {
+                for d in &module.decls().decls {
                     if let Decl::Flow(f) = d {
                         starts.push(Start {
                             module: m,
-                            flow: &f.name.name,
+                            flow: &f.name,
                             inputs: &inputs,
                             pretended: vec![],
                         });
@@ -646,36 +650,44 @@ model = "m2"
                 continue;
             };
             for (s, planned) in starts.iter().zip(&groups) {
-                // The questions as written: this test reads the tree.
-                let flow = p.modules[s.module]
-                    .ast
-                    .decls
+                // The questions as written: this test reads the prom
+                // parser's tree.
+                let source = p.sources.get(p.modules[s.module].file).text();
+                let read = selfhost::read_once(source).unwrap();
+                let Value::List(decls) = field(field(&read, "tree"), "declarations") else {
+                    panic!("a tree");
+                };
+                let flow = decls
                     .iter()
-                    .find_map(|d| match d {
-                        Decl::Flow(f) if f.name.name == s.flow => Some(f),
-                        _ => None,
-                    })
+                    .find(|d| text(d, "kind") == "flow" && text(d, "name") == s.flow)
                     .unwrap();
+                let Value::List(body) = field(flow, "body") else {
+                    panic!("a body");
+                };
                 let mut asks = vec![];
-                asks_in(&flow.body, &mut asks);
+                asks_in(body, &mut asks);
                 // Those whose model prom.toml has, in order.
                 asks.retain(|x| {
-                    let model = x.using.as_ref().map_or("default", |u| u.name.as_str());
+                    let model = match field(x, "using") {
+                        Value::Missing => "default",
+                        _ => text(x, "using"),
+                    };
                     p.config.models.contains_key(model)
                 });
                 assert_eq!(asks.len(), planned.len(), "{} {}", dir.display(), s.flow);
                 for (a, ask) in planned.iter().zip(asks) {
-                    assert_eq!(text(a, "step"), ask.name.name);
+                    assert_eq!(text(a, "step"), text(ask, "name"));
                     let key = StepKey {
                         module: s.module,
                         flow: s.flow.to_string(),
-                        step: ask.name.name.clone(),
+                        step: text(ask, "name").to_string(),
                     };
-                    let schema = rt.schema(s.module, &crate::runtime::tir::type_name(&ask.answer));
+                    let answer = crate::decls_read::type_name(field(ask, "answer")).unwrap();
+                    let schema = rt.schema(s.module, &answer);
                     let model = p.config.models.values().next().unwrap();
                     let req = AskRequest {
                         key: &key,
-                        prompt: &ask.prompt,
+                        prompt: text(ask, "prompt"),
                         schema: &schema,
                         documents: vec![],
                         values: vec![],
@@ -692,7 +704,7 @@ model = "m2"
                         dir.display(),
                         key.step
                     );
-                    assert_eq!(text(a, "prompt"), ask.prompt);
+                    assert_eq!(text(a, "prompt"), text(ask, "prompt"));
                     compared += 1;
                 }
             }

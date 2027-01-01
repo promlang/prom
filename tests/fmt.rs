@@ -230,36 +230,3 @@ fn every_folder_and_file_is_formatted_as_kept() {
     let failures = common::golden_hashes("fmt-targets.txt", &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
-
-/// What `prom fmt` reads of a text with the front end written in prom
-/// (`selfhost::fmt_read`: tokens, tree, errors), strictly and leniently, is
-/// what the Rust lexer and parser read (strictly, and leniently as
-/// `parse_lenient` did), span for span, on every `.prom` file of the repository and on the old
-/// programs.
-#[test]
-fn the_prom_front_end_reads_what_fmt_takes_as_kept() {
-    use prom::span::FileId;
-    let id = FileId(3);
-    let mut cases = vec![];
-    let mut lenient_differs = 0;
-    for (name, text) in texts() {
-        for lenient in [false, true] {
-            let (tokens, tree, diags) = prom::selfhost::fmt_read(id, &text, lenient);
-            let mut errors: Vec<String> = diags.iter().map(|d| format!("{d:?}")).collect();
-            errors.sort();
-            cases.push((
-                format!("{name} (lenient: {lenient})"),
-                format!("{tokens:?}\n{tree:#?}\n{errors:#?}\n"),
-            ));
-            if lenient {
-                let strict = prom::selfhost::fmt_read(id, &text, false);
-                lenient_differs += usize::from(format!("{:?}", strict.1) != format!("{tree:?}"));
-            }
-        }
-    }
-    let failures = common::golden_hashes("fmt-reads.txt", &cases);
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    // The old programs with a `run` inside a value read differently
-    // leniently.
-    assert!(lenient_differs >= 3, "{lenient_differs}");
-}

@@ -15,8 +15,8 @@
 //! after `as`, `gives`, `answer is`, `list of`, and in `field: type` lines;
 //! `list of` itself too.
 
-use prom::ast_read::Spanned as Token;
 use prom::selfhost;
+use prom::spanned::Spanned as Token;
 
 /// What a token is, for coloring: its kind as the prom lexer gives it
 /// (`spec/tokens.md`), with the word or symbol where it matters.

@@ -18,10 +18,10 @@
 //! second pass needs types waits after its first (`waiting`), until the
 //! project, as the first pass left every file of it, is checked, and then
 //! has its second pass with the types the checker gave its own flows
-//! (`fmt.phrased_of`). Lowering's types fill in, on the Rust trees, a few
-//! the checker left `unknown` (`Types::finish_flow`); a file whose second
-//! pass asks about such a value waits once more, for those
-//! ([`list_places`], `fmt.phrased_with`), as it did when this was Rust.
+//! (`fmt.phrased_of`). Lowering's types (`selfhost/lower.prom`) fill in a
+//! few the checker left `unknown`; a file whose second pass asks about such
+//! a value waits once more, for those ([`list_places`],
+//! `fmt.phrased_with`).
 
 use crate::cache::ParseCache;
 use crate::value::Value;
@@ -177,56 +177,242 @@ fn phrase_with(first: &str, lists: Vec<Value>) -> Formatted {
 }
 
 /// The types of `p`'s values as lowering takes them, worked out by
-/// `selfhost/lower.prom` ([`crate::prom_types::from_prom`]): the checker's
-/// (`typing`), and those worked out where it said `unknown`. `p` has its
-/// trees: read for this, when a file's second pass asks about a value whose
-/// type the checker left `unknown` (`fmt.doubtful`), which is rare.
+/// `selfhost/lower.prom` ([`crate::prom_types::from_prom_values`]): the
+/// checker's (`typing`), and those worked out where it said `unknown`. Read
+/// for this when a file's second pass asks about a value whose type the
+/// checker left `unknown` (`fmt.doubtful`), which is rare.
 fn refined(p: &crate::project::Project, typing: Option<&Value>) -> Option<crate::types::Types> {
     crate::prom_types::from_prom_values(p, typing?).ok()
 }
 
 /// Where each value of a flow of module `m` of `p` whose type is a list
 /// (an optional one too) starts and ends, and its kind, as `fmt.is_list`
-/// looks them up: `<line>:<col>:<end line>:<end col>:<kind>`.
+/// looks them up: `<line>:<col>:<end line>:<end col>:<kind>`. The values
+/// are those of the tree the prom parser gives for the module's text,
+/// numbered as lowering numbers them ([`numbered`]).
 fn list_places(
     p: &crate::project::Project,
-    m: &crate::project::Module,
+    m: usize,
     types: Option<&crate::types::Types>,
 ) -> Vec<Value> {
     use crate::types::Type;
     let Some(types) = types else { return vec![] };
-    let source = p.sources.get(m.file);
-    let Some(k) = p.modules.iter().position(|n| std::ptr::eq(n, m)) else {
+    let Ok(read) = crate::selfhost::read_once(p.sources.get(p.modules[m].file).text()) else {
         return vec![];
     };
     let mut out = vec![];
-    for (d, decl) in m.ast.decls.iter().enumerate() {
-        let crate::ast::Decl::Flow(f) = decl else {
+    for (d, decl) in nodes(&read, &["tree", "declarations"]).iter().enumerate() {
+        if text_of(decl, "kind") != Some("flow") {
             continue;
-        };
-        let typed = types.values((k, d));
-        let mut at = 0u32;
-        crate::runtime::tir::walk_stmts(&f.body, &mut |_| {}, &mut |e| {
-            let n = at;
-            at += 1;
-            let Ok(i) = typed.binary_search_by_key(&n, |(v, _)| *v) else {
-                return;
-            };
-            let mut t = types.get(typed[i].1);
+        }
+        let typed = types.values((m, d));
+        if typed.is_empty() {
+            continue;
+        }
+        let mut places = vec![];
+        numbered(nodes(decl, &["body"]), &mut places);
+        for &(at, t) in typed {
+            let mut t = types.get(t);
             while let Type::Optional(inner) = t {
                 t = types.get(*inner);
             }
-            if matches!(t, Type::List(_)) {
-                let (line, col) = source.line_col(e.span.start as usize);
-                let (end_line, end_col) = source.line_col(e.span.end as usize);
-                let kind = crate::prom_types::kind_code(e);
-                out.push(Value::text(format!(
-                    "{line}:{col}:{end_line}:{end_col}:{kind}"
-                )));
+            if matches!(t, Type::List(_))
+                && let Some(place) = places.get(at as usize)
+            {
+                out.push(Value::text(place.as_str()));
             }
-        });
+        }
     }
     out
+}
+
+/// The field `path` of `v`, field after field, as a list: empty when it
+/// is none.
+fn nodes<'v>(v: &'v Value, path: &[&str]) -> &'v [Value] {
+    let mut at = v;
+    for name in path {
+        match at {
+            Value::Record(r) => match r.get(name) {
+                Some(next) => at = next,
+                None => return &[],
+            },
+            _ => return &[],
+        }
+    }
+    match at {
+        Value::List(items) => &items[..],
+        _ => &[],
+    }
+}
+
+/// The field `name` of `v`, a node of the prom parser's tree.
+fn field<'v>(v: &'v Value, name: &str) -> Option<&'v Value> {
+    match v {
+        Value::Record(r) => r.get(name),
+        _ => None,
+    }
+}
+
+fn text_of<'v>(v: &'v Value, name: &str) -> Option<&'v str> {
+    match field(v, name)? {
+        Value::Text(t) | Value::Choice(t) => Some(t.as_str()),
+        _ => None,
+    }
+}
+
+/// The place and kind of every value of the lines `body` (a flow's, in
+/// the prom parser's tree), in the order lowering numbers them
+/// (spec/tir-codec.md §9, `number_stmt` in `selfhost/lower.prom`): a
+/// line, then its values, then the lines in it; a value before the values
+/// in it.
+fn numbered(body: &[Value], out: &mut Vec<String>) {
+    for s in body {
+        let value = |name: &str, out: &mut Vec<String>| {
+            if let Some(e) = field(s, name).filter(|e| !matches!(e, Value::Missing)) {
+                numbered_value(e, out);
+            }
+        };
+        let values = |name: &str, out: &mut Vec<String>| {
+            nodes(s, &[name])
+                .iter()
+                .for_each(|e| numbered_value(e, out));
+        };
+        let block = |name: &str, out: &mut Vec<String>| numbered(nodes(s, &[name]), out);
+        match text_of(s, "kind").unwrap_or_default() {
+            "set" | "expression" | "finish" | "add" => value("value", out),
+            "if" => {
+                value("condition", out);
+                block("body", out);
+                block("else_body", out);
+            }
+            "for_each" => {
+                value("in", out);
+                block("body", out);
+            }
+            "when" => {
+                value("subject", out);
+                for arm in nodes(s, &["arms"]) {
+                    nodes(arm, &["values"])
+                        .iter()
+                        .for_each(|v| numbered_value(v, out));
+                    numbered(nodes(arm, &["body"]), out);
+                }
+                block("otherwise_body", out);
+            }
+            "set_entry" => {
+                value("key", out);
+                value("value", out);
+            }
+            "remove" => value("key", out),
+            "for_range" => {
+                value("from", out);
+                value("to", out);
+                block("body", out);
+            }
+            "repeat_while" => {
+                value("condition", out);
+                block("body", out);
+            }
+            "stop" => value("message", out),
+            "hand_over" => {
+                for a in nodes(s, &["arguments"]) {
+                    if let Some(v) = field(a, "value") {
+                        numbered_value(v, out);
+                    }
+                }
+            }
+            "together" => block("branches", out),
+            "ask" => values("about", out),
+            _ => {}
+        }
+    }
+}
+
+/// [`numbered`] of the value `e` and the values in it.
+fn numbered_value(e: &Value, out: &mut Vec<String>) {
+    let kind = text_of(e, "kind").unwrap_or_default();
+    // `values.kind_code`.
+    let code = match kind {
+        "integer" => 1,
+        "number" => 2,
+        "text" => 3,
+        "yes_no" => 4,
+        "missing" => 5,
+        "name" => 6,
+        "field" => 7,
+        "index" => 8,
+        "call" => 9,
+        "run" => 10,
+        "unary" => 11,
+        "binary" => 12,
+        "one_of" => 13,
+        "list" => 14,
+        "new_table" => 15,
+        "has" => 16,
+        "record" => 17,
+        "update" => 18,
+        // Every kind of value is above.
+        _ => return,
+    };
+    let int = |name: &str| match field(e, name) {
+        Some(Value::Int(n)) => *n,
+        _ => 0,
+    };
+    out.push(format!(
+        "{}:{}:{}:{}:{code}",
+        int("line"),
+        int("col"),
+        int("end_line"),
+        int("end_col")
+    ));
+    let one = |name: &str, out: &mut Vec<String>| {
+        if let Some(v) = field(e, name) {
+            numbered_value(v, out);
+        }
+    };
+    let each = |name: &str, out: &mut Vec<String>| {
+        nodes(e, &[name])
+            .iter()
+            .for_each(|v| numbered_value(v, out));
+    };
+    let each_named = |name: &str, out: &mut Vec<String>| {
+        for f in nodes(e, &[name]) {
+            if let Some(v) = field(f, "value") {
+                numbered_value(v, out);
+            }
+        }
+    };
+    match kind {
+        "field" | "unary" => one("value", out),
+        "call" => {
+            one("function", out);
+            each("arguments", out);
+        }
+        "binary" => {
+            one("left", out);
+            one("right", out);
+        }
+        "run" => each_named("arguments", out),
+        "index" => {
+            one("value", out);
+            one("index", out);
+        }
+        "has" => {
+            one("value", out);
+            one("key", out);
+        }
+        "one_of" => {
+            one("value", out);
+            each("items", out);
+        }
+        "list" => each("items", out),
+        "record" => each_named("fields", out),
+        "update" => {
+            one("value", out);
+            each_named("fields", out);
+        }
+        _ => {}
+    }
 }
 
 /// Whether the checker's types can be had where prom runs: not in the
@@ -357,7 +543,7 @@ pub fn format_target(target: &Path) -> Result<Outcome, String> {
             done[*i].left = p.left;
         }
         if !doubtful.is_empty() {
-            // The types as lowering takes them, on the project's trees.
+            // The types as lowering takes them.
             let (project, _) = crate::project::load_cached(target, &overlay, &ParseCache::memory());
             let types = refined(&project, typing.as_ref());
             let modules: HashMap<PathBuf, usize> = project
@@ -370,7 +556,7 @@ pub fn format_target(target: &Path) -> Result<Outcome, String> {
                 .iter()
                 .map(|&i| {
                     let lists = match modules.get(&canonical(&files[i].0)) {
-                        Some(&k) => list_places(&project, &project.modules[k], types.as_ref()),
+                        Some(&k) => list_places(&project, k, types.as_ref()),
                         None => vec![],
                     };
                     (i, lists)
@@ -480,11 +666,11 @@ pub fn format_text_typed(text: &str) -> (String, Vec<String>) {
             .unwrap_or_default();
         let mut p = phrase_one(&one.first, flows);
         if p.waiting {
-            // The types as lowering takes them, on the project's tree.
+            // The types as lowering takes them.
             let (project, _) =
                 crate::project::from_memory_cached(&files, &ParseCache::memory(), Path::new(""));
             let types = refined(&project, typing.as_ref());
-            let lists = list_places(&project, &project.modules[0], types.as_ref());
+            let lists = list_places(&project, 0, types.as_ref());
             p = phrase_with(&one.first, lists);
         }
         one.text = p.text;

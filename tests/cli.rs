@@ -176,7 +176,13 @@ fn cache_kinds(dir: &Path) -> Vec<String> {
             .flatten()
             .flatten()
         {
-            let front = ["ast", "asts", "selfhost", "selfhost-typed", "prom-asts"];
+            let front = [
+                "decls",
+                "decls-all",
+                "selfhost",
+                "selfhost-typed",
+                "prom-decls",
+            ];
             if kind.path().is_dir() && front.contains(&&*kind.file_name().to_string_lossy()) {
                 kinds.push(kind.file_name().to_string_lossy().into_owned());
             }
@@ -189,7 +195,7 @@ fn cache_kinds(dir: &Path) -> Vec<String> {
 
 /// What the front end written in prom keeps in the store
 /// (spec/typed.md §6.55): what its parser read (`selfhost-typed`; for a
-/// run, its trees too, `prom-asts`), whatever the engine, and in a binary
+/// run, the declarations read from its trees too, `prom-decls`), whatever the engine, and in a binary
 /// without the selfhost programs' machine code linked into it too, on the
 /// typed virtual machine (spec/typed.md §6.60). `PROM_FRONTEND`, which
 /// once chose the Rust front end, changes nothing.
@@ -215,12 +221,12 @@ fn the_front_end_written_in_prom_is_the_only_one() {
         (
             &["run", "helper.prom", "hi", "--no-trace"],
             &[],
-            &["prom-asts", "selfhost"],
+            &["prom-decls", "selfhost"],
         ),
         (
             &["test", "main.prom", "--offline"],
             &[],
-            &["prom-asts", "selfhost"],
+            &["prom-decls", "selfhost"],
         ),
         (
             &["check", "main.prom"],
@@ -837,7 +843,7 @@ fn build_with_the_front_end_written_in_prom() {
         let mut all = vec!["build", "shout.prom", "-o", "program"];
         all.extend(args);
         let (out, stdout, stderr) = prom_with(&dir, &all, &[("PROM_RT_LIB", &rt.path)]);
-        // An executable carries its trees, calls and types, and runs no
+        // An executable carries its declarations, calls and types, and runs no
         // checker at start (spec/typed.md §6.58, §6.60).
         let strict: &[(&str, &str)] = &[("PROM_TYPES_STRICT", "1")];
         let run = |more: &[&str]| {

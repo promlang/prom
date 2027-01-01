@@ -38,13 +38,11 @@ mod lift;
 mod lower_decls;
 pub(crate) mod lowered;
 mod regs;
-mod walk;
 /// A conversion that fails whatever the value: the flow runs with every
 /// value `dyn` (`tvm::NEVER_FITS`).
 pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
 pub(crate) use lower_decls::lower_decls;
 pub use lower_decls::type_name;
-pub(crate) use walk::walk_stmts;
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -1164,7 +1162,7 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 Gives::MaybeText => find(Type::Optional(text))?,
                 Gives::Stream | Gives::Process | Gives::Dyn => find(Type::Dyn)?,
                 Gives::Finished => find(Type::Builtin(crate::types::Builtin::Finished))?,
-                Gives::TextTable => find(Type::Table(text, crate::ast::Keys::Text))?,
+                Gives::TextTable => find(Type::Table(text, crate::types::Keys::Text))?,
                 Gives::Nothing => find(Type::Nothing)?,
             };
             if tried {

@@ -1,10 +1,12 @@
-//! Caching what the lexer and the parser give for a file, by its content.
+//! Caching what the lexer and the parser give for a file, by its content:
+//! its declarations as run time reads them ([`crate::decls`]) and its
+//! syntax errors.
 //!
-//! - In memory ([`ParseCache::memory`]), for `prom lsp`: the tree of every
-//!   file whose text has not changed since the last check is used again,
-//!   shared, without reading it again.
-//! - On disk ([`ParseCache::disk`]), for `prom check`, `run` and `test`: in
-//!   `.prom-cache/ast/` under the project root, one file per source text.
+//! - In memory ([`ParseCache::memory`]), for `prom fmt`: the declarations
+//!   of every file whose text has not changed since the last read are used
+//!   again, shared, without reading it again.
+//! - On disk ([`ParseCache::disk`]): in `.prom-cache/<build>/decls/` under
+//!   the project root, one file per source text.
 //!   `prom check --selfhost` also keeps there what the prom parser gives
 //!   for each file (`.prom-cache/selfhost/`, see [`SelfhostCache`]; on the
 //!   typed engines `.prom-cache/selfhost-typed/`, typed images that load
@@ -32,6 +34,7 @@
 //! Tokens are not kept: nothing reads them after the parser has.
 
 pub mod answers;
+// Read only to read a seed of format 2 (spec/typed.md §6.97).
 pub(crate) mod ast_codec;
 pub(crate) mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,9 +46,9 @@ pub mod store;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) mod value_codec;
 
-use crate::ast::File;
-use crate::diag::Diagnostic;
-use crate::span::FileId;
+use crate::decls::ModuleDecls;
+use crate::diag::{Diagnostic, Severity};
+use crate::span::{FileId, Span};
 use bytes::{FNV_START, fnv, sum};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -65,12 +68,12 @@ pub fn build_key() -> String {
     )
 }
 
-/// The tree of a file and its syntax errors (lexer, then parser).
-pub type Parsed = (Arc<File>, Vec<Diagnostic>);
+/// The declarations of a file and its syntax errors (lexer, then parser).
+pub type Parsed = (Arc<ModuleDecls>, Vec<Diagnostic>);
 
 /// Read a file with the lexer and the parser written in prom, without a
 /// cache (spec/typed.md §6.60), the browser playground included (§6.59).
-pub fn parse(file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
+pub fn parse(file: FileId, text: &str) -> (ModuleDecls, Vec<Diagnostic>) {
     crate::selfhost::parse(file, text)
 }
 
@@ -82,7 +85,8 @@ enum Mode {
     Prebuilt(&'static [u8]),
 }
 
-/// Where the trees of files are kept between reads; see the module.
+/// Where the declarations of files are kept between reads; see the
+/// module.
 pub struct ParseCache {
     mode: Mode,
     /// The key of entries on disk; [`build_key`] but in tests.
@@ -121,17 +125,18 @@ impl ParseCache {
         ParseCache::new(Mode::Off)
     }
 
-    /// No file is read: every tree is empty, with no syntax errors. For
-    /// `--selfhost`, where the trees come from the parser written in prom.
+    /// No file is read: every file declares nothing and has no syntax
+    /// errors. For the front end written in prom, which reads the files
+    /// itself.
     pub fn unread() -> Self {
         ParseCache::new(Mode::Unread)
     }
 
-    /// Trees read when prom was built (`selfhost.ast`, written by
-    /// `build.rs`): each tree is used for exactly the text it was read
-    /// from (found by a hash of it); there is no other text.
-    pub fn prebuilt(trees: &'static [u8]) -> Self {
-        ParseCache::new(Mode::Prebuilt(trees))
+    /// Declarations read when prom was built (`selfhost.decls`, written by
+    /// `build.rs`): each file's are used for exactly the text they were
+    /// read from (found by a hash of it); there is no other text.
+    pub fn prebuilt(decls: &'static [u8]) -> Self {
+        ParseCache::new(Mode::Prebuilt(decls))
     }
 
     /// Kept in this process (`prom lsp`).
@@ -165,63 +170,38 @@ impl ParseCache {
         )
     }
 
-    /// The tree and syntax errors of `text`, the file `file` of the project
+    /// The declarations and syntax errors of `text`, the file `file` of the project
     /// at `_root`, from the cache when it has them (on disk, in the store,
     /// whatever the project).
     pub fn parse(&self, _root: &Path, file: FileId, text: &str) -> Parsed {
         match self.mode {
             Mode::Off => {
-                let (ast, diags) = parse(file, text);
-                (Arc::new(ast), diags)
+                let (decls, diags) = parse(file, text);
+                (Arc::new(decls), diags)
             }
             Mode::Memory => self.in_memory(file, text),
             Mode::Disk => self.on_disk(file, text),
-            Mode::Unread => (Arc::new(File::default()), vec![]),
-            Mode::Prebuilt(trees) => {
-                let parts = prebuilt_parts(trees, text).unwrap_or_default();
-                let decoded: Option<Vec<_>> =
-                    parts.iter().map(|p| ast_codec::decode(file, p)).collect();
-                if let Some(decoded) = decoded.filter(|d| !d.is_empty()) {
+            Mode::Unread => (Arc::new(ModuleDecls::default()), vec![]),
+            Mode::Prebuilt(all) => {
+                if let Some(decls) = prebuilt_of(all, text).and_then(crate::decls::codec::decode) {
                     self.hits.fetch_add(1, Ordering::Relaxed);
-                    let (ast, diags) = joined(decoded);
-                    return (Arc::new(ast), diags);
+                    return (Arc::new(decls), vec![]);
                 }
-                // Only the selfhost programs are read from trees built into
-                // prom, every one of their texts with its tree: a text
-                // without one is a broken build.
+                // Only the selfhost programs are read from declarations
+                // built into prom, every one of their texts with its own: a
+                // text without them is a broken build.
                 panic!(
-                    "a text without a tree built into prom ({} bytes)",
+                    "a text without declarations built into prom ({} bytes)",
                     text.len()
                 )
             }
         }
     }
 
-    /// For a cache of trees built into prom ([`ParseCache::prebuilt`]):
-    /// the parts of the tree of `text` ([`ast_codec::encode_parts`]), to
-    /// be decoded on threads ([`ast_codec::decode`]) and joined
-    /// ([`ParseCache::joined`]); `None` when it has none (then
-    /// [`ParseCache::parse`] reads the text).
-    pub fn prebuilt_parts(&self, text: &str) -> Option<Vec<&'static [u8]>> {
-        match self.mode {
-            Mode::Prebuilt(trees) => prebuilt_parts(trees, text).filter(|p| !p.is_empty()),
-            _ => None,
-        }
-    }
-
-    /// The tree and syntax errors of a file of [`ParseCache::prebuilt_parts`]
-    /// from its parts decoded, in order: a hit. `None` when one was not
-    /// whole (then [`ParseCache::parse`] reads the text).
-    pub fn joined(&self, parts: Vec<Option<(File, Vec<Diagnostic>)>>) -> Option<Parsed> {
-        let parts: Vec<_> = parts.into_iter().collect::<Option<_>>()?;
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = joined(parts);
-        Some((Arc::new(ast), diags))
-    }
-
     fn in_memory(&self, file: FileId, text: &str) -> Parsed {
-        // The tree holds the file's id in its spans, so the id is part of
-        // the key: in a project whose files did not change, it is the same.
+        // The syntax errors hold the file's id in their spans, so the id is
+        // part of the key: in a project whose files did not change, it is
+        // the same.
         let key = (fnv(FNV_START, text.as_bytes()), file);
         let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = memory.get_mut(&key)
@@ -233,8 +213,8 @@ impl ParseCache {
         }
         drop(memory);
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = parse(file, text);
-        let parsed = (Arc::new(ast), diags);
+        let (decls, diags) = parse(file, text);
+        let parsed = (Arc::new(decls), diags);
         let entry = MemoryEntry {
             text: text.to_string(),
             parsed: (parsed.0.clone(), parsed.1.clone()),
@@ -250,7 +230,7 @@ impl ParseCache {
     /// Keep `parsed` as what this cache's parser gives for `text`, the file
     /// `file`, when the cache is kept in memory ([`ParseCache::memory`]):
     /// `prom fmt` reads each file before it loads the project, and its
-    /// project then takes those trees rather than reading the files again
+    /// project then takes them rather than reading the files again
     /// (spec/typed.md §6.61). Other caches keep nothing.
     pub fn keep(&self, file: FileId, text: &str, parsed: Parsed) {
         if !matches!(self.mode, Mode::Memory) {
@@ -275,7 +255,7 @@ impl ParseCache {
         memory.retain(|_, e| std::mem::take(&mut e.used));
     }
 
-    /// How many trees are kept in memory.
+    /// How many files' declarations are kept in memory.
     pub fn len(&self) -> usize {
         self.memory.lock().map(|m| m.len()).unwrap_or(0)
     }
@@ -285,8 +265,8 @@ impl ParseCache {
     }
 
     /// [`ParseCache::parse`] of each of `files` (each with its text), in
-    /// order. On disk, the trees of all of them are kept in one entry as
-    /// well (`asts`, for exactly these texts in this order), so that a
+    /// order. On disk, the declarations of all of them are kept in one entry
+    /// as well (`decls-all`, for exactly these texts in this order), so that a
     /// project none of whose files changed is read from one file rather
     /// than from one per file: opening a file is most of what reading a
     /// small entry costs (spec/typed.md §6.36). A miss reads each file as
@@ -303,7 +283,7 @@ impl ParseCache {
             all.push('\n');
             all.push_str(t);
         }
-        let path = entry_path("asts", &self.key, &all);
+        let path = entry_path("decls-all", &self.key, &all);
         if let Some(payload) = read_entry(&path, &self.key, &all)
             && let Some(parsed) = decode_all(files, &payload)
         {
@@ -313,8 +293,8 @@ impl ParseCache {
         let parsed: Vec<Parsed> = each();
         let mut w = bytes::Writer::default();
         w.len(files.len());
-        for ((f, _), (ast, diags)) in files.iter().zip(&parsed) {
-            let Some(payload) = ast_codec::encode(*f, ast, diags) else {
+        for ((f, _), (decls, diags)) in files.iter().zip(&parsed) {
+            let Some(payload) = encode_parsed(*f, decls, diags) else {
                 return parsed;
             };
             w.len(payload.len());
@@ -325,25 +305,25 @@ impl ParseCache {
     }
 
     fn on_disk(&self, file: FileId, text: &str) -> Parsed {
-        let path = entry_path("ast", &self.key, text);
+        let path = entry_path("decls", &self.key, text);
         if let Some(payload) = read_entry(&path, &self.key, text)
-            && let Some((ast, diags)) = ast_codec::decode(file, &payload)
+            && let Some((decls, diags)) = decode_parsed(file, &payload)
         {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return (Arc::new(ast), diags);
+            return (Arc::new(decls), diags);
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = parse(file, text);
-        if let Some(payload) = ast_codec::encode(file, &ast, &diags) {
+        let (decls, diags) = parse(file, text);
+        if let Some(payload) = encode_parsed(file, &decls, &diags) {
             write_entry(&path, &self.key, text, &payload);
         }
-        (Arc::new(ast), diags)
+        (Arc::new(decls), diags)
     }
 }
 
-/// The trees of `files` from the payload of their `asts` entry
-/// ([`ParseCache::parse_all`]): how many, then each file's tree as its own
-/// entry holds it, after its length. `None` unless it is whole.
+/// The declarations of `files` from the payload of their `decls-all`
+/// entry ([`ParseCache::parse_all`]): how many, then each file's as its
+/// own entry holds them, after its length. `None` unless it is whole.
 fn decode_all(files: &[(FileId, &str)], payload: &[u8]) -> Option<Vec<Parsed>> {
     let mut r = bytes::Reader::new(payload);
     if r.len()? != files.len() {
@@ -352,62 +332,122 @@ fn decode_all(files: &[(FileId, &str)], payload: &[u8]) -> Option<Vec<Parsed>> {
     let mut out = Vec::with_capacity(files.len());
     for &(f, _) in files {
         let n = r.len()?;
-        let (ast, diags) = ast_codec::decode(f, r.bytes(n)?)?;
-        out.push((Arc::new(ast), diags));
+        let (decls, diags) = decode_parsed(f, r.bytes(n)?)?;
+        out.push((Arc::new(decls), diags));
     }
     r.at_end().then_some(out)
 }
 
-/// The parts of the tree of `text` in `trees` (see `build.rs`: the number
-/// of files, then for each a hash of its text, the number of its parts and
-/// each part), if it has one.
-fn prebuilt_parts<'a>(trees: &'a [u8], text: &str) -> Option<Vec<&'a [u8]>> {
-    let mut r = bytes::Reader::new(trees);
+/// The declarations of `text` in `all` (see `build.rs`: the number of
+/// files, then for each a hash of its text and its declarations), if it
+/// has them.
+fn prebuilt_of<'a>(all: &'a [u8], text: &str) -> Option<&'a [u8]> {
+    let mut r = bytes::Reader::new(all);
     let hash = hash128(&[text.as_bytes()]).to_le_bytes();
     for _ in 0..r.len()? {
         let n = r.len()?;
         let same = r.bytes(n)? == hash;
-        let mut parts = vec![];
-        for _ in 0..r.len()? {
-            let n = r.len()?;
-            parts.push(r.bytes(n)?);
-        }
+        let n = r.len()?;
+        let decls = r.bytes(n)?;
         if same {
-            return Some(parts);
+            return Some(decls);
         }
     }
     None
 }
 
-/// The file of `parts` decoded in order ([`ast_codec::encode_parts`]):
-/// their declarations one after the other, and their syntax errors.
-fn joined(parts: Vec<(File, Vec<Diagnostic>)>) -> (File, Vec<Diagnostic>) {
-    let mut file = File::default();
-    let mut diags = vec![];
-    for (f, mut d) in parts {
-        file.decls.extend(f.decls);
-        diags.append(&mut d);
+/// What the parse cache keeps of a file: its declarations
+/// (`decls::codec`, spec/tir-codec.md §5), then its syntax errors, each
+/// with its span without its file (every span the lexer and the parser
+/// make is in the file they read, or in no file, so the reader puts back
+/// the [`FileId`] the file has in the project being loaded now). `None` if
+/// a span is in another file (never made by the parser, but then it is
+/// not kept).
+pub(crate) fn encode_parsed(
+    file: FileId,
+    decls: &ModuleDecls,
+    diags: &[Diagnostic],
+) -> Option<Vec<u8>> {
+    let mut w = bytes::Writer::default();
+    crate::decls::codec::write(&mut w, decls);
+    w.len(diags.len());
+    for d in diags {
+        w.bool(d.severity == Severity::Error);
+        w.str(d.code);
+        w.str(&d.message);
+        match d.span.file {
+            f if f == file => w.u8(0),
+            NO_FILE => w.u8(1),
+            _ => return None,
+        }
+        w.uint(u64::from(d.span.start));
+        w.uint(u64::from(d.span.end));
+        match &d.label {
+            None => w.u8(0),
+            Some(l) => {
+                w.u8(1);
+                w.str(l);
+            }
+        }
+        w.len(d.notes.len());
+        for n in &d.notes {
+            w.str(n);
+        }
     }
-    (file, diags)
+    Some(w.buf)
 }
 
-/// A part of a tree built into prom ([`ParseCache::prebuilt_parts`]),
-/// decoded with every span in `file`.
-pub fn decode_part(file: FileId, part: &[u8]) -> Option<(File, Vec<Diagnostic>)> {
-    ast_codec::decode(file, part)
+/// The other way round from [`encode_parsed`], with every span in `file`.
+pub(crate) fn decode_parsed(
+    file: FileId,
+    payload: &[u8],
+) -> Option<(ModuleDecls, Vec<Diagnostic>)> {
+    let mut r = bytes::Reader::new(payload);
+    let decls = crate::decls::codec::read(&mut r)?;
+    let n = r.len()?;
+    let mut diags = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        let severity = match r.bool()? {
+            true => Severity::Error,
+            false => Severity::Warning,
+        };
+        // A code like `E0201`: anything else is not kept for good.
+        let code = r.str()?;
+        if code.len() > 8 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let code = crate::diag::static_code(code);
+        let message = r.string()?;
+        let in_file = match r.u8()? {
+            0 => file,
+            1 => NO_FILE,
+            _ => return None,
+        };
+        let (start, end) = (r.u32()?, r.u32()?);
+        let label = match r.u8()? {
+            0 => None,
+            1 => Some(r.string()?),
+            _ => return None,
+        };
+        let notes = (0..r.len()?).map(|_| r.string()).collect::<Option<_>>()?;
+        diags.push(Diagnostic {
+            severity,
+            code,
+            message,
+            span: Span {
+                file: in_file,
+                start,
+                end,
+            },
+            label,
+            notes,
+        });
+    }
+    r.at_end().then_some((decls, diags))
 }
 
-/// Whether two trees of the file `file` are the same, span for span: their
-/// bytes in the parse cache are.
-pub fn same_tree(file: FileId, a: &File, b: &File) -> bool {
-    match (
-        ast_codec::encode(file, a, &[]),
-        ast_codec::encode(file, b, &[]),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
+/// A span in no file.
+const NO_FILE: FileId = FileId(u32::MAX);
 
 /// The stack of a thread of [`on_threads`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -1121,14 +1161,14 @@ mod tests {
     }
 
     #[test]
-    fn memory_keeps_a_tree_until_it_is_not_used() {
+    fn memory_keeps_declarations_until_they_are_not_used() {
         let c = ParseCache::memory();
         let root = Path::new("");
         let a = c.parse(root, FileId(0), "flow a:\n  finish\n");
         let b = c.parse(root, FileId(0), "flow a:\n  finish\n");
         assert!(Arc::ptr_eq(&a.0, &b.0));
         assert_eq!(c.stats(), (1, 1));
-        // Another id is another tree: its spans differ.
+        // Another id is another entry: its spans differ.
         c.parse(root, FileId(1), "flow a:\n  finish\n");
         assert_eq!(c.stats(), (1, 2));
         c.sweep();

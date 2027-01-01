@@ -568,34 +568,30 @@ fn plural_files(n: usize) -> String {
     }
 }
 
-/// The prom parser's tree of each module read back into the Rust tree
-/// (`selfhost::tree_of`), as the server kept it until prom 0.18: an empty
-/// one when it does not read back.
-fn trees_of(a: &Analysis) -> Vec<crate::ast::File> {
-    a.project
-        .modules
+/// The prom parser's tree of each module (`tree` of what `parser.read_of`
+/// gives), as kept: a hash of its encoding in the cache
+/// (`cache::value_codec`); `no tree` when there is none.
+fn tree_hashes(a: &Analysis) -> Vec<String> {
+    a.reads
         .iter()
-        .zip(&a.reads)
-        .map(|(m, r)| {
-            crate::selfhost::tree_of(a.project.sources.get(m.file), m.file, r).unwrap_or_default()
+        .map(|r| {
+            let tree = match r {
+                crate::value::Value::Record(r) => r.get("tree"),
+                _ => None,
+            };
+            match tree.and_then(crate::cache::value_codec::encode) {
+                Some(bytes) => crate::test_common::fnv128(&bytes),
+                None => "no tree".into(),
+            }
         })
         .collect()
-}
-
-/// A tree as kept: a hash of its encoding (`crate::cache::same_tree`
-/// compares two the same way).
-fn tree_hash(file: FileId, tree: &crate::ast::File) -> String {
-    match crate::cache::ast_codec::encode(file, tree, &[]) {
-        Some(bytes) => crate::test_common::fnv128(&bytes),
-        None => "no encoding".into(),
-    }
 }
 
 /// An analysis of a project as kept in `tests/fixtures/golden/lsp.txt`:
 /// each problem with its place, the modules in focus, and the tree of every
 /// module of a file without syntax errors (as a hash of its encoding).
 fn shown(a: &Analysis) -> String {
-    let trees = trees_of(a);
+    let trees = tree_hashes(a);
     let mut problems: Vec<String> = a
         .diags
         .iter()
@@ -621,7 +617,7 @@ fn shown(a: &Analysis) -> String {
     for (m, read_back) in a.project.modules.iter().zip(&trees) {
         let tree = match syntax.contains(&m.file) {
             true => "syntax errors".to_string(),
-            false => tree_hash(m.file, read_back),
+            false => read_back.clone(),
         };
         out.push_str(&format!("{} {:?} {tree}\n", m.rel, m.file));
     }
@@ -793,10 +789,9 @@ fn half_typed_files_have_the_rust_parsers_trees() {
                 .iter()
                 .position(|m| m.path == main)
                 .unwrap();
-            let m = &got.project.modules[at];
             cases.push((
                 format!("cut at {cut}, then {ending:?}"),
-                tree_hash(m.file, &trees_of(&got)[at]),
+                tree_hashes(&got)[at].clone(),
             ));
         }
     }

@@ -205,7 +205,7 @@ at random (lines deleted, repeated, copied or re-indented, words replaced,
 brackets, quotes, `:`, white space, tabs, `#`, characters prom does not
 know, escapes and integers too large put in or taken out), compares the two
 trees and the syntax errors on them, prints how many errors of each code it
-compared, and checks that every node of the Rust tree lies inside the node
+compared, and checks that every node of the tree lies inside the node
 that holds it:
 
 ```sh
@@ -689,9 +689,10 @@ With `--selfhost`, the project is loaded as for `prom check --selfhost`
 it is read by the Rust lexer or parser: `parser.read_of` reads each one and
 `checker.check` checks the project. When the prom checker finds errors,
 they are printed as `prom check` prints them, followed by the usual
-`cannot run:` line, and nothing runs. Otherwise the tree of each module is
-the prom parser's, read back into the Rust tree (`src/ast_read.rs`), and
-from there everything is as without the flag: lowering, the virtual
+`cannot run:` line, and nothing runs. Otherwise each module's
+declarations are read from the prom parser's tree (`src/decls_read.rs`),
+its flows are lowered by `lower.prom`, and from there everything is as
+without the flag: lowering, the virtual
 machines or the native engines, the tests, the traces and the server. The output and the exit code are the same, byte for byte.
 `prom check --selfhost` no longer reads the project with the Rust parser
 either; it never used its trees.
@@ -716,24 +717,19 @@ at its line and column, and ends where the Rust lexer would stop reading
 it, measured in the source. `spec/ast.md` §7 lists where each place is
 found. Nothing in the format had to change.
 
-`tests/selfhost_tree.rs` reads the prom tree of every `.prom` file under
-`examples/`, `tests/fixtures/` and `selfhost/` (error fixtures and broken
-lexer samples included, 115 files) and 8 inline cases (records written as
-blocks, nested and at the end of a file with no final newline, `add`
-blocks, test blocks, decomposed names, escapes, `ask` lines with every
-part, `\r\n` and a byte order mark, syntax errors inside blocks), and
-compares it with the Rust parser's tree, spans included: since
-spec/typed.md §6.60 with the one kept when the Rust parser was the
-reference (`tests/fixtures/golden/trees.txt`, the tree written with
-`{:#?}`, hashed). Its ignored second test breaks copies of those files at
-random, as `tests/selfhost_parser.rs` does, and compares the trees
-recovered: before §6.60, 12,000 inputs (seeds 7, 99, 12345 and 2026, 3,000
-each) against the Rust parser, all the same; since, 300 of seed 7 against
-`trees-broken.txt`.
+Until spec/typed.md §6.97 these trees were read back into the Rust tree
+(`src/ast_read.rs`), which had to be the Rust parser's, spans included;
+`tests/selfhost_tree.rs` checked it, against the trees kept when the Rust
+parser was the reference. The Rust tree is gone: the runtime reads only
+each module's declarations from the prom tree (`src/decls_read.rs`), and
+`tests/selfhost_decls.rs` keeps them for every `.prom` file under
+`examples/`, `tests/fixtures/` and `selfhost/`, the same inline cases and
+(ignored by default) 300 broken copies of seed 7
+(`tests/fixtures/golden/declarations.txt`, `declarations-broken.txt`).
 
 ```sh
-cargo test --test selfhost_tree -- --nocapture
-PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_tree -- --ignored --nocapture
+cargo test --test selfhost_decls -- --nocapture
+PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_decls -- --ignored --nocapture
 ```
 
 `tests/cli.rs` checks that `prom run` and `prom test` print the same with
@@ -1004,8 +1000,7 @@ module again with `parser.read_of`, and gives `bytes`:
   `run` and each handover sets.
 
 Values and statements are named by their place in the order a walk of
-the flow's body meets them, the same in the parser's tree and in the
-Rust tree read from it. The format is in spec/tir-codec.md §9. Every
+the flow's body in the parser's tree meets them. The format is in spec/tir-codec.md §9. Every
 flow is lowered with these types and the TIR `lower.prom` makes; the
 lowering in Rust was deleted (spec/typed.md §6.96).
 

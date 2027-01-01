@@ -689,42 +689,20 @@ lexer errors first, then parser errors, each in the order found.
 ## 7. Reading the tree back
 
 `prom run`, `prom test`, `prom serve`, `prom replay` and `prom build`
-(`core.md` §10) run the tree of the parser written in prom. That tree, in
-this format, is read back into the Rust tree (`src/ast.rs`, by
-`src/ast_read.rs`), and must be the tree the Rust parser built, place for
-place: the runtime uses those places in its errors and traces.
+(`core.md` §10) run what the parser written in prom reads. Its tree, in
+this format, is lowered by `selfhost/lower.prom` (spec/typed.md §6.96),
+which gives each flow's typed IR, places included: the runtime uses those
+places in its errors and traces. Rust reads from the tree only each
+module's declarations (`src/decls_read.rs`): the records and choices,
+each flow's inputs, what it gives and the names of its questions, the
+`use` lines, the knowledge, and the tests with their inputs, pretended
+answers and expectations. Until prom 0.18 the tree was read back into a
+Rust tree (`src/ast.rs`, by `src/ast_read.rs`) that had to be the Rust
+parser's, place for place; neither is left (spec/typed.md §6.97).
 
-The format holds where each node starts and ends, but the Rust tree keeps
-a few more places. They are found in the tokens of the same file
-(`prom tokens`, which the lexer written in prom gives too): a token starts
-at its `line` and `col`, and ends where the Rust lexer stops reading it in
-the source (a name typed decomposed, `1_000` and a text with escapes are
-longer than their `text`).
-
-- **Names** are the token where their node starts (a declaration's name,
-  a field, an option, an input, an argument, `name: value`), or a fixed
-  number of tokens after it (`set <name>`, `flow <name>`,
-  `for each <name>`, `knowledge <name>`, `test "..." for <name>`), or the
-  token where the node ends (the field of `a.b`, the list of `add x to
-  list`, the table of `remove`, the alias of `use`).
-- **Dotted names** (`run` targets, types, `pretend` targets, `expect
-  steps`, `with` documents) are read one part at a time from their first
-  token: each part is a name, with a `.` between parts. A `use` path is
-  read the same way, a `-` joining the parts of a segment.
-- **The last token of a node** (`end` in the Rust tree) is the token that
-  ends where the node ends.
-- **The prompt of an `ask`** is its `prompt` token; an `ask` with no
-  prompt has the place of its name instead.
-- **A record written as a block** runs on to its block's `dedent` token,
-  the first one after the node's last token (§2.2, the note on `record`).
-  `add <type> to <list>:` + a block is a record that starts at `to`, with
-  its type right after `add`.
-- The place of a statement that ends with a value (`if`, `when`, the
-  loops, `finish with`, `stop with`) ends where that value ends, as a
-  value's place does, a record block included.
-
-`tests/selfhost_tree.rs` checks that the two trees are the same, spans
-included, on every `.prom` file of the repository, on short inline cases,
-and (ignored by default) on randomly broken copies of those files, so the
-trees recovered after syntax errors are compared too, against the trees the
-Rust parser gave (`tests/fixtures/golden/trees.txt`, `trees-broken.txt`).
+`tests/selfhost_decls.rs` keeps the declarations read so from every
+`.prom` file of the repository, from short inline cases, and (ignored by
+default) from randomly broken copies of those files
+(`tests/fixtures/golden/declarations.txt`, `declarations-broken.txt`).
+When they were first kept they were the ones the Rust tree gave, on
+those files and on those of v0.9.0, v0.12.0 and v0.15.0, byte for byte.

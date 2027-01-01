@@ -152,16 +152,16 @@ impl Program<'static> {
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
-        // Each module's declarations, given once: the project has no tree.
+        // Each module's declarations, given once.
         let given = std::sync::Mutex::new(decls);
         let with = |path: &str, _: FileId| {
             let d = given
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(path)?;
-            Some((project::Ast::decls_only(d), vec![]))
+            Some((d.into(), vec![]))
         };
-        let (mut project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &with);
+        let (mut project, _) = project::from_memory_with_entry_decls(&files, &self.entry, &with);
         // The files it carries are its project; the system layer works on
         // the disk from the folder it was started in (spec/system.md §8.1,
         // *As built (S5)*): `project folder`, and where relative paths and

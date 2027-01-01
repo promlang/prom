@@ -60,12 +60,12 @@ fn support() -> TempDir {
     dir.at(support)
 }
 
-/// Everything about a loaded project that comes from its files: the trees
-/// (with their spans) and the problems, as text.
+/// Everything about a loaded project that comes from its files: the
+/// declarations and the problems, as text.
 fn shape(p: &Project, diags: &[prom::diag::Diagnostic]) -> String {
     let mut out = format!("{diags:#?}\n");
     for m in &p.modules {
-        out.push_str(&format!("{} {:?} {:#?}\n", m.rel, m.file, m.ast));
+        out.push_str(&format!("{} {:?} {:#?}\n", m.rel, m.file, m.decls()));
     }
     out
 }
@@ -152,7 +152,7 @@ fn an_edit_reads_again_only_the_file_edited() {
     let cold = ParseCache::disk_with_key(&key);
     assert_eq!(load(&dir, &cold), want);
     assert_eq!(cold.stats(), (0, 3), "three modules, all read");
-    // One entry for each file, and one for the trees of all of them.
+    // One entry for each file, and one for the declarations of all of them.
     assert_eq!(entries_with(&key).len(), 4);
 
     let warm = ParseCache::disk_with_key(&key);
@@ -292,7 +292,7 @@ fn the_language_server_reads_again_only_the_file_edited() {
         assert_eq!(
             shape(&kept.project, &[]),
             shape(&fresh.project, &[]),
-            "the trees are the same"
+            "the declarations are the same"
         );
         session.kept()
     };
@@ -349,14 +349,14 @@ fn prom(dir: &Path, args: &[&str]) -> (Vec<u8>, Option<i32>) {
     (out.stdout, out.status.code())
 }
 
-/// The trees the prom parser gives for a project's files, kept as Rust
-/// trees for `prom run` and `prom test` (`prom-asts`, spec/typed.md
-/// §6.55): one entry, written by the first run, used by the next (which
+/// The declarations read from the trees the prom parser gives for a
+/// project's files, kept for `prom run` and `prom test` (`prom-decls`,
+/// spec/typed.md §6.55, §6.97): one entry, written by the first run, used by the next (which
 /// prints the same), written again when it is damaged, and a new one for
 /// a project whose files changed; each run prints what a run without the
 /// cache prints.
 #[test]
-fn the_prom_parsers_trees_are_kept_for_runs() {
+fn the_declarations_of_the_prom_parsers_trees_are_kept_for_runs() {
     let dir = support();
     let args = ["test", "--offline", "."];
     let uncached = |dir: &Path| prom(dir, &["test", "--offline", "--no-cache", "."]);
@@ -364,11 +364,11 @@ fn the_prom_parsers_trees_are_kept_for_runs() {
     let kept = |dir: &Path| -> Vec<PathBuf> {
         entries(dir)
             .into_iter()
-            .filter(|e| e.components().any(|c| c.as_os_str() == "prom-asts"))
+            .filter(|e| e.components().any(|c| c.as_os_str() == "prom-decls"))
             .collect()
     };
     assert_eq!(prom(&dir, &args), want, "cold");
-    let [entry] = kept(&dir).try_into().expect("one entry of trees");
+    let [entry] = kept(&dir).try_into().expect("one entry of declarations");
     let bytes = std::fs::read(&entry).unwrap();
     assert_eq!(prom(&dir, &args), want, "warm");
     assert_eq!(kept(&dir), std::slice::from_ref(&entry));

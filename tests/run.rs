@@ -1,6 +1,5 @@
 //! The runtime and `prom test`, without calling any AI.
 
-use prom::ast::Stmt;
 use prom::project;
 use prom::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
 use prom::testing::{self, Outcome};
@@ -1745,21 +1744,29 @@ fn a_recursive_tree_is_walked() {
 }
 
 /// The type of the answer of the first line of flow `flow`, an `ask`, as
-/// written (read from the tree).
+/// written (read from the prom parser's tree).
 fn ask_answer(p: &project::Project, flow: &str) -> prom::decls::TypeName {
-    let f = p.modules[0]
-        .ast
-        .decls
-        .iter()
-        .find_map(|d| match d {
-            prom::ast::Decl::Flow(f) if f.name.name == flow => Some(f),
-            _ => None,
-        })
-        .expect("the flow");
-    let Stmt::Ask(a) = &f.body[0] else {
-        panic!("the first line is an ask")
+    let field = |v: &Value, name: &str| match v {
+        Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
+        _ => Value::Missing,
     };
-    prom::runtime::tir::type_name(&a.answer)
+    let text = |v: &Value, name: &str| match field(v, name) {
+        Value::Text(t) | Value::Choice(t) => t.as_str().to_string(),
+        _ => String::new(),
+    };
+    let list = |v: &Value, name: &str| match field(v, name) {
+        Value::List(items) => items.iter().cloned().collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    let source = p.sources.get(p.modules[0].file).text();
+    let read = prom::selfhost::read_once(source).expect("read");
+    let f = list(&field(&read, "tree"), "declarations")
+        .into_iter()
+        .find(|d| text(d, "kind") == "flow" && text(d, "name") == flow)
+        .expect("the flow");
+    let first = list(&f, "body").into_iter().next().expect("a line");
+    assert_eq!(text(&first, "kind"), "ask", "the first line is an ask");
+    prom::decls_read::type_name(&field(&first, "answer")).expect("a type")
 }
 
 const TRIAGE: &str = "flow triage email as text, gives text, optional:
