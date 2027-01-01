@@ -209,8 +209,12 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   and writes every answer and note byte for byte as before, with the
   same exit codes. What a message asks (the open files, their checks,
   the answers and their JSON) stays in Rust, and answers on the server's
-  own thread: no thread stands between the editor and the server. The Rust crates
-  `lsp-server` and `lsp-types` are no longer used, nor
+  own thread: no thread stands between the editor and the server. Hover
+  and definition answer at least as fast as before, completion and a
+  file's outline faster; starting takes about 0.6 ms longer (the
+  selfhost programs load before the first message, where they loaded at
+  the first check). The Rust crates `lsp-server` and `lsp-types` are no
+  longer used, nor
   `crossbeam-channel`, `crossbeam-utils`, `fluent-uri` and `serde_repr`,
   which only they brought. An error before `initialize` now says
   `expected initialize request, got <method>`, and the problems of

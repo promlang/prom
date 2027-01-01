@@ -350,11 +350,14 @@ struct ChannelCore {
     room: Option<usize>,
     watch: Arc<Watch>,
     /// A channel Rust answers (`Channel::answered_by`): what is sent is
-    /// given to this at once, on the sender's thread.
+    /// given to this at once, on the sender's thread. Never in
+    /// WebAssembly, where no host answers.
+    #[cfg(not(target_arch = "wasm32"))]
     host: Option<Host>,
 }
 
 /// What Rust does with each value sent on a channel it answers.
+#[cfg(not(target_arch = "wasm32"))]
 type Host = Arc<dyn Fn(Value) + Send + Sync>;
 
 struct ChannelState {
@@ -399,6 +402,7 @@ impl Channel {
             cv: Condvar::new(),
             room,
             watch: watch_here(),
+            #[cfg(not(target_arch = "wasm32"))]
             host: None,
         }))
     }
@@ -409,6 +413,7 @@ impl Channel {
     /// (`prom lsp`) answers it this way on the program's own thread, with
     /// no thread between them (spec/typed.md §6.98). Closed, it takes no
     /// more.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn answered_by(host: impl Fn(Value) + Send + Sync + 'static) -> Channel {
         let c = Channel::new(None);
         let core = Arc::into_inner(c.0).expect("a new channel has one handle");
@@ -427,6 +432,7 @@ impl Channel {
     /// room first. `at` says where, for the message of a deadlock.
     pub fn send(&self, v: Value, at: &str) -> Result<bool, Halt> {
         let c = &*self.0;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(host) = &c.host {
             if lock(&c.st).closed {
                 return Ok(false);

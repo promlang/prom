@@ -17443,7 +17443,11 @@ their projects with the front end written in prom and answers with
 `lsp.prom`'s flows, as before, and gives each answer's JSON
 (`lsp_server.answered`: whether an edit came in, the problems of each
 file after a check, and a request's result) as `serde_json` writes it,
-with its names in order, as `lsp-server` wrote `lsp-types`' values. The
+with its names in order, as `lsp-server` wrote `lsp-types`' values: the
+outline of a file and what can be written at a place, the long ones,
+written as text at once (`Symbol::write_json`, `Item::write_json`, a
+text escaped as `serde_json` escapes it, tested against it), the others
+through `serde_json`. The
 positions are the editor's UTF-16 ones (`lsp/pos.rs`), in types of its
 own in place of `lsp-types`'. A URI is checked by the characters it may
 hold (`valid_uri`) in place of `fluent-uri`'s parse; every URI an editor
@@ -17528,50 +17532,54 @@ with hovers, definitions, completions and outlines at each step; a copy
 of `selfhost/` with `parser.prom` and `lsp.prom` opened and edited,
 every kind of request on each; a file alone, garbage, UTF-16 positions,
 odd requests, `shutdown` and `exit`) replayed against release builds of
-main (59d06f5, and 4d8a4da after the rebase) and this branch: 628 messages from the server, 1,425,084 bytes, the same
-byte for byte, with the same exit codes and nothing on standard error
-(the notes of one check, compared in the order of their URIs). The
-sweep of §6.88 (the repository at 59d06f5 and v0.9.0, v0.12.0 and
-v0.15.0, both engines, plain and with every value `dyn`): 29,380
-commands (3,444 traces with their `prom trace` and `prom replay`), 148
-differ, all `run` with a trace in folders whose runs in parallel share
-`.prom-traces` (the race of §6.86). `examples/` and
-`tests/fixtures/offline/` (where all 148 were) one command at a time:
-6,352 commands (2,336 traces), no difference.
+main (4d8a4da) and this branch, as built last: 629 messages from the
+server, 1,465,604 bytes, the same byte for byte, with the same exit
+codes and nothing on standard error (the notes of one check, compared
+in the order of their URIs). The sweep of §6.88 (the repository at
+4d8a4da and v0.9.0, v0.12.0 and v0.15.0, both engines, plain and with
+every value `dyn`): 29,748 commands (3,490 traces with their `prom
+trace` and `prom replay`), 215 differ, all `run` with a trace in
+folders whose runs in parallel share `.prom-traces` (the race of
+§6.86). `examples/` and `tests/fixtures/offline/` (where all 215 were)
+one command at a time: 6,492 commands (2,372 traces), no difference.
 
-**Speed** (release, aarch64 macOS, main 59d06f5; 31 rounds, the two in
-turn; medians, ms; the machine shared, load 17 to 35). `prom lsp` on a
+**Speed** (release, aarch64 macOS, main 4d8a4da; 31 rounds, the two in
+turn; medians, ms; the machine shared, load 25 to 80). `prom lsp` on a
 copy of `selfhost/`, `parser.prom` (4,223 lines) open:
 
 | | main | this | |
 |---|---|---|---|
-| start to the `initialize` answer | 6.00 | 7.21 | 1.20 |
-| open `parser.prom` to its problems | 146.8 | 146.5 | 1.00 |
-| start to the first problems | 153.1 | 153.5 | 1.00 |
-| hover | 0.067 | 0.102 | 1.53 |
-| definition | 0.054 | 0.085 | 1.57 |
-| completion | 0.498 | 0.450 | 0.90 |
-| document symbols | 1.007 | 1.097 | 1.09 |
-| a keystroke, then a request (a check) | 102.5 | 106.3 | 1.04 |
+| start to the `initialize` answer | 5.54 | 6.20 | 1.12 |
+| open `parser.prom` to its problems | 148.7 | 148.0 | 1.00 |
+| start to the first problems | 154.8 | 155.1 | 1.00 |
+| hover | 0.064 | 0.053 | 0.83 |
+| definition | 0.049 | 0.039 | 0.81 |
+| completion | 0.505 | 0.338 | 0.67 |
+| document symbols | 1.035 | 0.509 | 0.49 |
+| a keystroke, then a request (a check) | 111.2 | 109.1 | 0.98 |
 
-3,000 hovers one after another take 44.6 µs each against 33.0 µs (a
-request that reaches no host, 27.0 against 18.2 µs): a request crosses two threads
-more (the reader's task to the server, the server to the host and back,
-about 3 µs each) and is read and written by prom code (4 µs of CPU in
-each of the reader and the server). That is the cost of the step, and
-what an editor waits for is the check, which is as fast. Starting is
-1.2 ms longer: the server's program and its reader task. Default paths:
-`run lexer.prom` on a copy of `selfhost/` 165.8 against 164.2 ms, and
-`test --offline` of `examples/shop` 10.5 against 10.5 ms (31 and 61
+3,000 hovers one after another take 39 to 41 µs each against 43 to
+47 µs, and as many definitions 33 to 46 µs against 41 to 45 µs (two
+sessions of each, load 45 to 50). Completion and the outline are
+faster than main: their JSON is written as text at once, where
+`lsp-types` built values first. Starting is 0.5 to 0.7 ms longer
+(101 starts in turn: 5.58 against 4.98 ms): before it reads the first
+message the server loads the selfhost programs (the project from the
+declarations linked into prom, 0.3 ms, and the program's first part,
+478 flows, read on threads meanwhile and waited for, 0.1 ms) and starts
+a runtime, which main did at the first check; the first problems come
+as soon. Default paths: `run lexer.prom` on a copy of `selfhost/` 187.5
+against 191.9 ms (load 40; 165.8 against 164.2 before the rebase), and
+`test --offline` of `examples/shop` 10.8 against 10.9 ms (31 and 61
 runs, empty caches).
 
-**Sizes.** `prom` 14,143,312 → 14,122,080 bytes (stripped 12,920,000 →
-12,952,448: the crates' code out, lsp_server.prom's in); rebased on
-PROM-191 (4d8a4da), 14,484,928 → 14,418,000 (stripped 13,250,368 →
-13,249,712). The seed 2,980,456 → 3,067,497 bytes (+87 kB,
-lsp_server.prom; on 4d8a4da 3,120,572 → 3,207,613). The playground's
-module after `wasm-opt -Oz` 2,326,832 → 2,326,875 bytes (brotli 801,794
-→ 801,751): lsp_server.prom is not in it.
+**Sizes** (on 4d8a4da). `prom` 14,484,928 → 14,438,640 bytes (stripped
+13,250,360 → 13,266,264: the crates' code out, lsp_server.prom's and
+the timed reads in). The seed 3,120,572 → 3,209,253 bytes (+89 kB,
+lsp_server.prom). The playground's module after `wasm-opt -Oz`
+2,405,548 → 2,405,679 bytes (brotli 829,097 → 828,699): lsp_server.prom
+and the channel Rust answers are not in it; the 131 bytes are the
+longer message of a time limit on a stream that is not a connection.
 
 ## 7. Migration
 

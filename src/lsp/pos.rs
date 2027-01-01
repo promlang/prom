@@ -131,6 +131,36 @@ fn floor_char(text: &str, offset: usize) -> usize {
     o
 }
 
+/// `s` as a JSON text at the end of `out`, escaped as `serde_json` escapes
+/// it.
+pub fn write_json_text(out: &mut String, s: &str) {
+    use std::fmt::Write;
+    out.push('"');
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let escaped = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            0..=0x1f => "",
+            _ => continue,
+        };
+        out.push_str(&s[from..i]);
+        if escaped.is_empty() {
+            let _ = write!(out, "\\u{b:04x}");
+        } else {
+            out.push_str(escaped);
+        }
+        from = i + 1;
+    }
+    out.push_str(&s[from..]);
+    out.push('"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,34 +203,4 @@ mod tests {
         assert_eq!(ix.offset(Position::new(0, 9)), 2);
         assert_eq!(ix.position(5), Position::new(1, 1));
     }
-}
-
-/// `s` as a JSON text at the end of `out`, escaped as `serde_json` escapes
-/// it.
-pub fn write_json_text(out: &mut String, s: &str) {
-    use std::fmt::Write;
-    out.push('"');
-    let mut from = 0;
-    for (i, b) in s.bytes().enumerate() {
-        let escaped = match b {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            0x08 => "\\b",
-            0x0c => "\\f",
-            0..=0x1f => "",
-            _ => continue,
-        };
-        out.push_str(&s[from..i]);
-        if escaped.is_empty() {
-            let _ = write!(out, "\\u{b:04x}");
-        } else {
-            out.push_str(escaped);
-        }
-        from = i + 1;
-    }
-    out.push_str(&s[from..]);
-    out.push('"');
 }
