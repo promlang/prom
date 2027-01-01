@@ -33,26 +33,25 @@ use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
 use crate::selfhost::{self, Session};
 use crate::span::FileId;
-use crate::value::{Channel, Received, Value};
+use crate::value::{Channel, Value};
 use answers::Target;
 use pos::{LineIndex, Position, Range};
 use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// Serves the editor on stdin and stdout until it says `exit`, or stdin
 /// ends; the exit code (1 when the messages were not as the protocol
 /// says, which `selfhost/lsp_server.prom` has said on stderr).
 pub fn run() -> Result<u8, String> {
-    // What the server written in prom asks, answered one at a time.
-    let asks = Channel::new(None);
-    let host_asks = asks.clone();
-    let host = selfhost::spawn_large("prom-lsp-host", move || {
-        Host::default().answer_all(&host_asks)
-    })
-    .map_err(|e| format!("cannot start a thread: {e}"))?;
+    // What the server written in prom asks, answered as it asks, on its
+    // own thread: no thread stands between them.
+    let host = std::sync::Mutex::new(Host::default());
+    let asks = Channel::answered_by(move |asked| {
+        let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+        h.answer(&asked);
+    });
     let given = selfhost::record(vec![
         ("name", Value::text("prom")),
         ("version", Value::text(env!("CARGO_PKG_VERSION"))),
@@ -62,7 +61,6 @@ pub fn run() -> Result<u8, String> {
         vec![("given", given), ("asks", Value::Channel(asks.clone()))],
     );
     asks.close();
-    let _ = host.join();
     match served? {
         Value::Int(code) => Ok(u8::try_from(code).unwrap_or(1)),
         _ => Ok(1),
@@ -86,62 +84,59 @@ struct Answered {
 }
 
 impl Host {
-    /// Answers each question until the channel is closed.
-    fn answer_all(&mut self, asks: &Channel) {
-        loop {
-            // With a time limit, so that the run's watch does not count the
-            // host as waiting for one of its tasks.
-            let asked = match asks.receive("prom lsp", Some(Duration::from_secs(3600))) {
-                Ok(Received::Value(v)) => v,
-                Ok(Received::TimedOut) => continue,
-                Ok(Received::Closed) | Err(_) => return,
-            };
-            let Value::Record(r) = &asked else { continue };
-            let text = |name: &str| match r.get(name) {
-                Some(Value::Text(t)) => t.as_str().to_string(),
-                _ => String::new(),
-            };
-            let int = |name: &str| match r.get(name) {
-                Some(Value::Int(n)) => *n,
-                _ => 0,
-            };
-            let Some(Value::Channel(back)) = r.get("back") else {
-                continue;
-            };
-            let what = text("what");
-            let uri = text("uri");
-            let s = &mut self.server;
-            let answered = match what.as_str() {
-                "open" => Answered {
-                    checked: s.open(&uri, text("body")),
+    /// Answers one question on the channel it gives (`back`). When the
+    /// host fails, the channel is closed: the server says so and stops.
+    fn answer(&mut self, asked: &Value) {
+        let Value::Record(r) = asked else { return };
+        let Some(Value::Channel(back)) = r.get("back") else {
+            return;
+        };
+        let text = |name: &str| match r.get(name) {
+            Some(Value::Text(t)) => t.as_str().to_string(),
+            _ => String::new(),
+        };
+        let int = |name: &str| match r.get(name) {
+            Some(Value::Int(n)) => *n,
+            _ => 0,
+        };
+        let what = text("what");
+        let uri = text("uri");
+        let s = &mut self.server;
+        let answered = catch_unwind(AssertUnwindSafe(|| match what.as_str() {
+            "open" => Answered {
+                checked: s.open(&uri, text("body")),
+                ..Default::default()
+            },
+            "change" => Answered {
+                dirty: s.change(&uri, text("body")),
+                ..Default::default()
+            },
+            "save" => Answered {
+                dirty: s.save(&uri),
+                ..Default::default()
+            },
+            "close" => Answered {
+                dirty: s.close(&uri),
+                ..Default::default()
+            },
+            "check" => Answered {
+                checked: Some(s.recheck()),
+                ..Default::default()
+            },
+            _ => {
+                let at = Position::new(int("line") as u32, int("character") as u32);
+                let answer = catch_unwind(AssertUnwindSafe(|| s.answer(&what, &uri, at)));
+                Answered {
+                    result: answer.unwrap_or_default(),
                     ..Default::default()
-                },
-                "change" => Answered {
-                    dirty: s.change(&uri, text("body")),
-                    ..Default::default()
-                },
-                "save" => Answered {
-                    dirty: s.save(&uri),
-                    ..Default::default()
-                },
-                "close" => Answered {
-                    dirty: s.close(&uri),
-                    ..Default::default()
-                },
-                "check" => Answered {
-                    checked: Some(s.recheck()),
-                    ..Default::default()
-                },
-                _ => {
-                    let at = Position::new(int("line") as u32, int("character") as u32);
-                    let answer = catch_unwind(AssertUnwindSafe(|| s.answer(&what, &uri, at)));
-                    Answered {
-                        result: answer.unwrap_or_default(),
-                        ..Default::default()
-                    }
                 }
-            };
-            let _ = back.send(answered.value(), "prom lsp");
+            }
+        }));
+        match answered {
+            Ok(a) => {
+                let _ = back.send(a.value(), "prom lsp");
+            }
+            Err(_) => back.close(),
         }
     }
 }
