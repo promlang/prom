@@ -58,7 +58,14 @@ pub(crate) fn isa_for(
 /// What [`compile`] makes: the tables [`read`] reads, the code, the
 /// alignment it needs, and for each flow the places of the instructions
 /// its code runs through the kernel (spec/typed.md §6.52).
-pub(crate) type Compiled = (Vec<u8>, Vec<u8>, u64, Vec<Vec<u32>>, Vec<(String, u64)>);
+pub(crate) type Compiled = (
+    Vec<u8>,
+    Vec<u8>,
+    u64,
+    Vec<Vec<u32>>,
+    Vec<(String, u64)>,
+    Vec<(String, u64)>,
+);
 
 /// For tests: the places of the instructions the machine code of each
 /// flow of `prog` runs through the kernel, compiled for this machine as
@@ -75,7 +82,7 @@ pub(crate) fn kernel_of(prog: &Program) -> Vec<Vec<u32>> {
         return vec![];
     };
     compile(prog, &*base, &*speed, &[prog.flows.len()], &[])
-        .map(|(_, _, _, kernel, _)| kernel)
+        .map(|(_, _, _, kernel, _, _)| kernel)
         .unwrap_or_default()
 }
 
@@ -191,20 +198,12 @@ pub(crate) fn compile(
         blocks.push(std::mem::take(&mut w.buf));
     }
     // The exported flows (spec/system.md §14.3), after: functions C calls
-    // by name, each at its offset in the code ([`super::bare`]). One that
-    // kernel code cannot be is left out, and the Rust function it would
-    // replace is used.
-    let mut exported = vec![];
-    for (symbol, k) in exports {
-        let Ok((bytes, a)) = super::bare::compile(speed, prog, *k) else {
-            continue;
-        };
-        let at = code.len().next_multiple_of(a as usize);
-        code.resize(at, 0);
-        code.extend_from_slice(&bytes);
-        align = align.max(a);
-        exported.push((symbol.clone(), at as u64));
-    }
+    // by name, each at its offset in the code, with the flows they run
+    // ([`super::bare`]). One that kernel code cannot be is left out, and
+    // the Rust function it would replace is used. Then the stubs of the C
+    // functions they call, which `build.rs` writes.
+    let stubs = matches!(speed.name(), "aarch64" | "x64");
+    let (exported, imports) = super::bare::link(speed, prog, exports, stubs, &mut code, &mut align);
     let mut w = Writer::default();
     w.len(n);
     w.len(parts.len());
@@ -213,7 +212,7 @@ pub(crate) fn compile(
         w.len(block.len());
         w.buf.extend_from_slice(block);
     }
-    Ok((w.buf, code, align, kernel, exported))
+    Ok((w.buf, code, align, kernel, exported, imports))
 }
 
 /// The compiled program [`compile`] says in `bytes`, its code the code

@@ -17389,6 +17389,212 @@ main's: `check`, `test`, `flows`, `run` and `tokens` of the 204 `.prom`
 files of the repository give the same JSON (1,020 calls), and
 `scripts/wasm-vm.sh` passes.
 
+### 6.99. The text kernels in prom, on both engines (M12 S11 part 1, PROM-196)
+
+The first part of the eleventh step of the system layer (spec/system.md
+§17, *As built (S11)*): three more kernel functions written in prom, the
+compiler of kernel code able to run flows and C functions, and the VM
+using the prom kernel as native code does.
+
+**What moved.** `selfhost/kernel.prom` (302 lines) gains, beside
+`k_text_eq`:
+
+- `k_text_test`: `starts with` (0), `ends with` (1) and `contains` (2)
+  on two texts, as `str::starts_with`, `ends_with` and `contains`. The
+  bytes are compared as `k_text_eq` compares them, the last 8 first;
+  `contains` looks at eight places a word: a place is looked at only
+  where both the first and the last byte of what is looked for are
+  (a zero byte in a word of the bytes with that byte taken away, the
+  usual test of a word for a zero byte), then its bytes compared.
+- `k_text_of_int`: `text of` an integer. A text of 14 characters or
+  fewer is kept in the value: its digits are made four at a time (a
+  division by 1000 in fixed point, each digit the whole part, then the
+  rest times ten; eight digits as two such chains side by side), and
+  written as the text's two words. Longer ones are Rust's (below).
+- `k_integer_of`: an integer read from a text (`integer of`, the reads of
+  `run --input`). `number_of` reads a whole number from an optional `-`
+  and digits with `_` between them and nothing else: so a text with any
+  other byte, or no digit, is `missing` at once, a sign and 1 to 18
+  digits is read here, and the rest (with `_`, or 19 digits or more,
+  which may not fit) is read by Rust.
+
+**Kernel code that runs flows and C functions** (`tnative/bare.rs`). A
+run of another flow of kernel.prom is put in place: each flow is made a
+Cranelift function, and Cranelift's inliner puts each call in place up to
+256 instructions (a larger callee is called). A run of a `foreign` flow
+is a call to a stub of 8 bytes after the linked code, which jumps to the C
+function by its name (`b _name` on arm64, `jmp name` on x86_64); the
+relocations of each call are filled in by `bare::link` once every function
+has its offset, and `build.rs` writes the stubs, so the system linker finds
+the functions. The C functions are prom's own, in `runtime/kfns.rs`:
+`prom_kernel_contains`, `prom_kernel_text_of_long` and
+`prom_kernel_integer_of`. Division and remainder (floor, as prom's `div`
+and `mod`; by a positive constant without a check, by a power of two a
+shift), `0 - x` and the atomics and fence of §14 are compiled too. An
+integer is compared with an integer exactly, as 64-bit integers: the
+language compares integers above 2^53 as numbers (§6.17), which kernel
+code, working on addresses and words, must not. `PROM_BARE_WHY=1` when
+prom is built says why a flow cannot be kernel code, `PROM_BARE_DISASM=1`
+prints the code made.
+
+**Both engines** (`runtime/kfns.rs`). The four functions are found once
+per process: the exported code when prom has it, else the Rust function
+(`PROM_KERNEL=rust`; a build without the native engine; the playground;
+and executables, whose runtime library has no selfhost code, PROM-198).
+The kernel's table holds them for native code. The VM's `starts with`,
+`ends with`, `contains`, `text of` an integer and `integer of`, and the
+comparison of two texts in `typed::mem` (the VM's `is`, and what both
+engines compare in lists, records and tables), call the same pointers,
+where they called Rust functions of their own.
+
+**What stays Rust, and why.**
+
+- `contains` in a text of more than 32 bytes calls `str::contains`, which
+  looks 16 bytes at a time with vector instructions that prom has not
+  (PROM-197). In prom, the 8-byte search was 13.4 ns for a text of 70
+  bytes against Rust's 9.0 ns; through the stub it is 10.6 ns (the call
+  and the registers the function saves). From 1 KB on the two are the
+  same.
+- `text of` an integer of 15 digits or more, and the integers `number_of`
+  reads with `_` or from 19 digits: both make or read a text of their own
+  (the allocator, S12).
+- The Rust functions themselves, for the builds without the prom kernel
+  (above, PROM-198).
+
+**The same answers** (`runtime/kfns.rs` tests, each on every pair or
+input, the prom function against the Rust one it replaces, in debug and
+release builds):
+
+- `text_eq_in_prom_is_the_rust_one`: every pair of 2,310 texts
+  (5,336,100 pairs, 1,540,550 of them the same): §6.95's 310, and 400
+  texts of the next test with four of what is looked for in each.
+- `text_test_in_prom_is_the_rust_one`: each of the three tests on 199,364
+  pairs (27,537, 22,975 and 45,450 yes). Texts of each length 0 to 70 and
+  100, 127, 128, 129, 255, 256, 1000 and 4096 characters, drawn from five
+  alphabets (two letters, so that a first byte is found often; eight;
+  characters of 2, 3 and 4 bytes; NUL, `\u{1}` and `ÿ`; one letter), each
+  kept in the value or its own bytes and as a view; against their first,
+  last and middle 0 to 64 characters, each also with its last byte
+  changed, a view of the text itself, random texts of 3 and 12
+  characters, the empty text, the text itself and the text with one more
+  character; both ways round; and a text of 1 MB against its last 40
+  bytes and against 30 of them and a `c`.
+- `text_of_int_in_prom_is_the_rust_one`: 200,115 integers (0, ±1, the
+  largest and smallest, each power of ten to 10^18 and its neighbours,
+  and 200,000 random ones of every width), the 24 bytes of the text kept
+  in the value, or the string of a text of its own, the same.
+- `integer_of_in_prom_is_the_rust_one`: 100,032 texts (32 edge cases:
+  empty, `-`, `+1`, `007`, spaces, `1_000`, `1.0`, `1e3`, Arabic and
+  full-width digits, the largest and smallest integers and one past each,
+  18, 19 and 20 digits, `0x10`, `NaN`, `é1`; and 100,000 of 0 to 23
+  random digits, a third with `-`, a quarter with one of `/`, `:`, `a`,
+  `_`, `.`, space, `-`, `é`, `e` put in), each kept in the value and as
+  a view, in three layouts of the optional integer (flag after the
+  integer, before it, a size of 9): all the bytes the same, none written
+  past the value.
+
+`the_prom_kernel_on_every_engine` (tests/engines.rs) runs a program of
+all five operations on the VM, the VM with the Rust kernel, every value
+`dyn`, native code and native code with the Rust kernel: the same output.
+
+**Speed of each function** (`kernel_speed`, `cargo test --release --lib
+kfns -- --ignored --nocapture`: each called through a pointer, as the
+engines call them, the best of 15 rounds, ns a call, macOS arm64).
+
+| | kind of input | Rust | prom |
+|---|---|---|---|
+| `is` on texts | short, in the value | 1.73 | 1.59 |
+| | views against constants | 3.44 | 2.27 |
+| | a line against a word | 2.70 | 1.84 |
+| | 4 KB against a word | 2.69 | 1.76 |
+| | `a` × 1000 against `a` × 40 `b` | 3.10 | 1.55 |
+| `starts with` | short | 4.28 | 3.56 |
+| | views against constants | 6.42 | 5.00 |
+| | a line against a word | 5.56 | 3.88 |
+| | 4 KB against a word | 5.38 | 3.61 |
+| | `a` × 1000 against `a` × 40 `b` | 4.76 | 3.41 |
+| `ends with` | short | 4.66 | 3.60 |
+| | views against constants | 5.64 | 4.60 |
+| | a line against a word | 6.24 | 3.80 |
+| | 4 KB against a word | 7.06 | 4.68 |
+| | `a` × 1000 against `a` × 40 `b` | 5.11 | 3.45 |
+| `contains` | short | 9.10 | 4.75 |
+| | views against constants | 8.94 | 8.41 |
+| | a line (70 bytes) against a word | 8.71 | 10.55 |
+| | 4 KB against a word | 268.5 | 268.3 |
+| | `a` × 1000 against `a` × 40 `b` | 1,299 | 1,304 |
+| `text of` | -500 to 36,463 | 7.83 | 6.63 |
+| | up to 2^40 | 16.03 | 15.21 |
+| | any 64-bit | 60.58 | 61.12 |
+| `integer of` | numbers | 9.67 | 6.44 |
+| | other texts | 13.65 | 5.99 |
+
+Every row but the Rust paths is faster in prom. The three that are not
+call Rust: `contains` of 70 bytes (above), the last row of `contains` and
+of `text of` (within 1%, the cost of the call).
+
+**Whole programs.** A flow of 6,000 rounds of the four text tests on
+views of a 66-character text and of `text of` and `integer of` (`prom
+run main.prom --program`, release builds, medians of 15 runs in random
+order): native code 235.6 ms on main, 205.9 ms with this change (241.5
+ms with `PROM_KERNEL=rust`); on the VM 377.6 and 372.6 ms (the VM's own
+work is most of it).
+
+**Speed of the default path.** Release builds, macOS arm64, medians of 31
+runs in random order, warm caches (the last row: empty caches, a copy of
+selfhost/), load average 11 to 40 on 10 cores.
+
+| ms | main | this change | CPU main | CPU this change |
+|---|---|---|---|---|
+| `--version` | 5.51 | 5.48 | 3.22 | 3.18 |
+| `check examples/shop` | 6.55 | 6.39 | 5.08 | 5.05 |
+| `check selfhost` | 67.50 | 67.32 | 78.63 | 78.30 |
+| `test examples/shop --offline` | 6.75 | 6.89 | 5.92 | 6.02 |
+| `run examples/reply --offline` | 6.79 | 6.84 | 5.55 | 5.69 |
+| `ast selfhost/parser.prom` | 38.41 | 38.32 | 35.31 | 35.61 |
+| `test examples --offline` | 7.92 | 8.19 | 7.61 | 7.71 |
+| VM: `check selfhost` | 67.80 | 67.00 | 78.59 | 77.95 |
+| VM: `test examples/shop --offline` | 6.67 | 6.70 | 5.58 | 5.80 |
+| VM: `run examples/reply --offline` | 6.65 | 6.77 | 5.48 | 5.39 |
+| VM: `test examples --offline` | 7.95 | 8.04 | 7.55 | 7.64 |
+| `run lexer.prom`, empty caches | 178.47 | 176.98 | 271.47 | 269.31 |
+
+The short commands again, 61 runs: `--version` 4.79 / 4.71, `test
+examples/shop --offline` 6.06 / 6.06, `run examples/reply --offline`
+6.20 / 6.13, `test examples --offline` 7.31 / 7.37, and on the VM 6.12 /
+6.12, 6.03 / 6.13, 7.26 / 7.36: within what the same binary moves
+between series.
+
+**Sizes** (against 4d8a4da).
+
+| | main | this change | change |
+|---|---|---|---|
+| `prom` | 14,484,928 B | 14,500,912 B | +15,984 (+0.11%) |
+| `prom`, stripped | 13,250,360 B | 13,266,936 B | +16,576 (+0.13%) |
+| seed | 3,120,572 B | 3,146,123 B | +25,551 (+0.8%) |
+| seed, brotli | 711,671 B | 718,367 B | +6,696 (+0.9%) |
+| playground (`wasm-opt -Oz`) | 2,405,548 B | 2,405,767 B | +219 |
+| playground, brotli | 829,097 B | 828,158 B | −939 (−0.1%) |
+
+The seed carries kernel.prom's TIR; the playground leaves kernel.prom
+out and keeps the Rust functions.
+
+**The same answers as main** (release builds of 4d8a4da and this
+change, the sweep of §6.93 on the repository and v0.9.0, v0.12.0 and
+v0.15.0, natively and on the VM, each with every value `dyn` too): 29,748
+commands (3,489 traces), 194 differ, all `run`s in
+`tests/fixtures/offline` with the same exit code and output, differing in
+the trace files found: the known race on that folder's `.prom-traces`
+when its commands run six at a time. Run one at a time, that folder
+(5,824 commands, 2,244 traces) differs once: `prom serve turns.prom` on
+the VM, whose log has one more line on this side (a request the harness
+sends as it stops the server, logged or not by then); the same commands
+three times again on each binary give the same. `prom build` of each of 618
+files with each prom: 98 executables, the same messages, and the same
+output from each run with no input; one (`bench/programs/loops.prom`)
+differed once under load and was the same in 5 runs again.
+`scripts/wasm-vm.sh` passes.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

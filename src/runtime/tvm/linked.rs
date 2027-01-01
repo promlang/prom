@@ -1138,6 +1138,9 @@ pub(crate) struct Built {
     /// The exported flows compiled (spec/system.md §14.3): each one's
     /// symbol and the offset of its code in the code.
     pub exports: Vec<(String, u64)>,
+    /// The C functions they call: each one's name and the offset of its
+    /// stub, after the code (`tnative::bare::link`).
+    pub imports: Vec<(String, u64)>,
 }
 
 /// Which flows of a project's program [`build`] links, and how.
@@ -1220,11 +1223,11 @@ pub(crate) fn build(
         #[cfg(not(prom_native))]
         Some(_) => (None, Some("no code generator in this build".to_string())),
     };
-    let (native, kernel, exports) = match native {
-        Some((tables, code, align, kernel, exports)) => {
-            (Some((tables, code, align)), kernel, exports)
+    let (native, kernel, exports, imports) = match native {
+        Some((tables, code, align, kernel, exports, imports)) => {
+            (Some((tables, code, align)), kernel, exports, imports)
         }
-        None => (None, vec![], vec![]),
+        None => (None, vec![], vec![], vec![]),
     };
     // Packed when every flow has machine code (spec/typed.md §6.67): the
     // TIR is then needed only off the usual paths. The typed VM needs it
@@ -1238,6 +1241,7 @@ pub(crate) fn build(
         flows: (prog.flows.len(), whole.flows.len()),
         parts: sizes,
         exports,
+        imports,
     })
 }
 

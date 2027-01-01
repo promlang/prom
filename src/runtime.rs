@@ -18,6 +18,7 @@ use unicode_normalization::char::is_combining_mark;
 
 pub(crate) mod bytes;
 mod engine;
+pub(crate) mod kfns;
 mod native;
 pub mod process;
 pub(crate) mod raw;

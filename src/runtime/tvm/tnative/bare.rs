@@ -7,70 +7,130 @@
 //! place for what it gives; a kernel function has none of them. So an
 //! exported flow is compiled here, apart, from its TIR, and only a flow
 //! that needs none of them can be: its values integers and yes/no, its
-//! instructions arithmetic, comparisons, branches and the loads and stores
-//! of raw memory, its end a `finish`. What would fail in a run (an `add`
+//! instructions arithmetic, comparisons, branches, the loads, stores and
+//! atomics of raw memory, and the runs of other such flows and of
+//! `foreign` flows, its end a `finish`. What would fail in a run (an `add`
 //! that overflows, a value that does not fit the kind it is stored as, an
 //! unsigned 64-bit value above the largest integer) stops the process with
 //! a trap: kernel code has no run to fail. Anything else is refused when
 //! prom is built (the flow is then not exported, and the Rust function it
 //! would replace is used).
+//!
+//! A run of another flow is put in place (Cranelift's inliner, on the
+//! flow's function made here too), or, past [`INLINE_MOST`], a direct call
+//! to its code; a run of a `foreign` flow is a direct call to a stub that
+//! jumps to the C function, which `build.rs` writes after the code (the
+//! linker finds the function: prom's own, `prom_kernel_*`, or the C
+//! library's). Each call is a place in the code to fill in ([`Fixup`]),
+//! which [`link`] fills once every function has its offset. Integers are
+//! compared exactly ([`Bare::compare`]). `PROM_BARE_WHY=1` when prom is
+//! built says why a flow cannot be kernel code, `PROM_BARE_DISASM=1`
+//! prints the code made.
 
 use super::super::{Flow, Program};
-use crate::runtime::raw::Raw;
+use crate::runtime::raw::{Raw, Signature};
 use crate::runtime::tir::{CmpOp, Inst, IntOp, KFn, Konst, Reg, Term};
 use crate::typed::Kind;
 use cranelift_codegen::Context;
+use cranelift_codegen::RelocTarget;
+use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::inline::{Inline, InlineCommand};
+use cranelift_codegen::ir::Function;
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlagsData, Signature, TrapCode, Type, UserFuncName, Value as V, types,
+    AbiParam, ExtFuncData, ExternalName, InstBuilder, MemFlagsData, Signature as Sig, TrapCode,
+    Type, UserExternalName, UserFuncName, Value as V, types,
 };
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 const I64: Type = types::I64;
 const I8: Type = types::I8;
 
-/// What a failure in kernel code traps with.
+/// The namespaces of the names a call in kernel code gives its callee:
+/// another flow (by its number), or the stub of a `foreign` flow's C
+/// function (by its place in the names [`link`] gathers).
+const FLOW: u32 = 2;
+const IMPORT: u32 = 3;
+
+/// What kernel code calls at a [`Fixup`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Callee {
+    /// Another flow's code, compiled here.
+    Flow(usize),
+    /// The C function of this name, through a stub.
+    Import(String),
+}
+
+/// A call in kernel code whose target is filled in by [`link`]: at byte
+/// `at` of the function's code, a relocation of kind `kind` to `to`, with
+/// Cranelift's `addend`.
+#[derive(Clone, Debug)]
+pub(crate) struct Fixup {
+    pub at: u32,
+    pub kind: Reloc,
+    pub to: Callee,
+    pub addend: i64,
+}
+
+/// The machine code of a flow compiled here.
+pub(crate) struct Code {
+    pub bytes: Vec<u8>,
+    pub align: u64,
+    pub fixups: Vec<Fixup>,
+}
+
+/// What kernel code traps with.
 fn failed() -> TrapCode {
     TrapCode::user(1).expect("a code of the user's")
 }
 
-/// The machine code of exported flow `k` of `prog`, for `isa`, and the
-/// alignment it needs; an error naming what it does that kernel code
-/// cannot.
-pub(crate) fn compile(
+/// How a value of register `r` of flow `fl` is held in kernel code: an
+/// integer, a yes/no, or nothing; an error for anything else.
+fn word_of(prog: &Program, fl: &Flow, r: Reg) -> Result<Option<Type>, String> {
+    let l = prog.layouts.get(fl.ty(r));
+    match l.kind {
+        Kind::Integer => Ok(Some(I64)),
+        Kind::YesNo => Ok(Some(I8)),
+        _ if l.size == 0 => Ok(None),
+        ref k => Err(format!(
+            "an exported flow holds only integers and yes/no (`{}`: {k:?} in {r})",
+            fl.tir.name
+        )),
+    }
+}
+
+/// The signature of flow `k` as kernel code calls it: its inputs and what
+/// it gives, integers or yes/no (only integers when it is `exported`, a C
+/// function).
+fn signature_of(
     isa: &dyn TargetIsa,
     prog: &Program,
     k: usize,
-) -> Result<(Vec<u8>, u64), String> {
+    exported: bool,
+) -> Result<(Sig, Option<Type>), String> {
     let fl = &prog.flows[k];
     let tir = &fl.tir;
-    let word = |r: Reg| -> Result<Option<Type>, String> {
-        let l = prog.layouts.get(fl.ty(r));
-        match l.kind {
-            Kind::Integer => Ok(Some(I64)),
-            Kind::YesNo => Ok(Some(I8)),
-            _ if l.size == 0 => Ok(None),
-            _ => Err(format!(
-                "an exported flow holds only integers and yes/no (`{}`)",
-                tir.name
-            )),
-        }
-    };
-    let mut sig = Signature::new(isa.default_call_conv());
+    let mut sig = Sig::new(isa.default_call_conv());
     for &r in &tir.inputs {
-        if word(r)? != Some(I64) {
-            return Err(format!(
-                "exported flow `{}`: an input that is not an integer",
-                tir.name
-            ));
+        match word_of(prog, fl, r)? {
+            Some(I64) => sig.params.push(AbiParam::new(I64)),
+            Some(I8) if !exported => sig.params.push(AbiParam::new(I8)),
+            _ => {
+                return Err(format!(
+                    "exported flow `{}`: an input that is not an integer",
+                    tir.name
+                ));
+            }
         }
-        sig.params.push(AbiParam::new(I64));
     }
     let gives = match prog.layouts.get(tir.gives).kind {
-        Kind::Integer => true,
-        _ if prog.layouts.get(tir.gives).size == 0 => false,
+        Kind::Integer => Some(I64),
+        Kind::YesNo if !exported => Some(I8),
+        _ if prog.layouts.get(tir.gives).size == 0 => None,
         _ => {
             return Err(format!(
                 "exported flow `{}` gives what is not an integer",
@@ -78,113 +138,470 @@ pub(crate) fn compile(
             ));
         }
     };
-    if gives {
-        sig.returns.push(AbiParam::new(I64));
+    if let Some(ty) = gives {
+        sig.returns.push(AbiParam::new(ty));
     }
-    let mut cx = Context::new();
+    Ok((sig, gives))
+}
+
+/// The signature of the C function a `foreign` call with arguments
+/// `args` (a list of `tir`) calls: its first argument, a constant text.
+fn signature_in(tir: &crate::runtime::tir::Tir, args: u32) -> Option<Signature> {
+    let want = *tir.lists[args as usize].first()?;
+    tir.blocks
+        .iter()
+        .flat_map(|b| &b.code)
+        .find_map(|i| match *i {
+            Inst::Const { dst, k } if dst == want => match &tir.consts[k as usize] {
+                Konst::Text(t) => Signature::read(t.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+/// Whether instruction `i` is a `foreign` call.
+fn is_foreign(i: &Inst) -> bool {
+    matches!(*i, Inst::Kernel { f: KFn::Raw(code), .. } if matches!(Raw::of_code(code), Some(Raw::Foreign(_))))
+}
+
+/// The signature of flow `k` when it is a `foreign` flow: one block, the
+/// call `foreign` on its signature (a constant text) and its inputs, and
+/// nothing else but constants and copies.
+pub(crate) fn foreign_of(prog: &Program, k: usize) -> Option<Signature> {
+    let tir = &prog.flows[k].tir;
+    let [block] = &tir.blocks[..] else {
+        return None;
+    };
+    let mut found = None;
+    for i in &block.code {
+        match *i {
+            Inst::Kernel { args, .. } if is_foreign(i) && found.is_none() => {
+                found = Some(signature_in(tir, args)?);
+            }
+            Inst::Const { .. } | Inst::Copy { .. } | Inst::Move { .. } | Inst::Deep { .. } => {}
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// For each register of `tir`, whether it holds the signature of a
+/// `foreign` call (a text, which kernel code does not hold: the call is
+/// made to its C function).
+fn signatures(tir: &crate::runtime::tir::Tir) -> Vec<bool> {
+    let mut out = vec![false; tir.regs.len()];
+    for i in tir.blocks.iter().flat_map(|b| &b.code) {
+        if let Inst::Kernel { args, .. } = *i
+            && is_foreign(i)
+            && let Some(&r) = tir.lists[args as usize].first()
+        {
+            out[r as usize] = true;
+        }
+    }
+    out
+}
+
+/// The Cranelift function of flow `k` of `prog`, made from its TIR, not
+/// compiled yet, when it can be kernel code (a C function when
+/// `exported`: integers in and out); an error naming what it does that
+/// kernel code cannot. The C functions it calls are named by their places
+/// in `imports` (the names added there as they are first met).
+fn function_of(
+    isa: &dyn TargetIsa,
+    prog: &Program,
+    k: usize,
+    exported: bool,
+    imports: &mut Vec<String>,
+) -> Result<Function, String> {
+    let fl = &prog.flows[k];
+    let tir = &fl.tir;
+    let (sig, gives) = signature_of(isa, prog, k, exported)?;
+    let mut func = Function::with_name_signature(UserFuncName::user(FLOW, k as u32), sig);
     let mut fctx = FunctionBuilderContext::new();
-    cx.func.signature = sig;
-    cx.func.name = UserFuncName::user(2, k as u32);
-    {
-        let mut b = FunctionBuilder::new(&mut cx.func, &mut fctx);
-        let mut vars = Vec::with_capacity(tir.regs.len());
-        for r in 0..tir.regs.len() {
-            vars.push(word(r as Reg)?.map(|ty| (b.declare_var(ty), ty)));
-        }
-        let entry = b.create_block();
-        b.append_block_params_for_function_params(entry);
-        b.switch_to_block(entry);
-        let params = b.block_params(entry).to_vec();
-        for &(v, ty) in vars.iter().flatten() {
-            let z = b.ins().iconst(ty, 0);
-            b.def_var(v, z);
-        }
-        for (&r, &p) in tir.inputs.iter().zip(&params) {
-            let (v, _) = vars[r as usize].expect("an integer");
-            b.def_var(v, p);
-        }
-        let blocks: Vec<_> = tir.blocks.iter().map(|_| b.create_block()).collect();
-        b.ins().jump(blocks[0], &[]);
-        let small = small_constants(fl);
-        let mut g = Bare { b, fl, vars, small };
-        for (bi, block) in tir.blocks.iter().enumerate() {
-            g.b.switch_to_block(blocks[bi]);
-            for i in &block.code {
-                g.inst(i)?;
-            }
-            match block.end {
-                Term::Jmp(to) => {
-                    g.b.ins().jump(blocks[to as usize], &[]);
-                }
-                Term::Br { cond, t, f } => {
-                    let c = g.get(cond)?;
-                    g.b.ins()
-                        .brif(c, blocks[t as usize], &[], blocks[f as usize], &[]);
-                }
-                Term::Ret { src } => match gives {
-                    true => {
-                        let v = g.get(src)?;
-                        g.b.ins().return_(&[v]);
-                    }
-                    false => {
-                        g.b.ins().return_(&[]);
-                    }
-                },
-                Term::Fail { .. } | Term::NoMatch { .. } | Term::Stop { .. } => {
-                    g.b.ins().trap(failed());
-                }
-                ref other => {
-                    return Err(format!("exported flow `{}`: {other:?}", tir.name));
-                }
-            }
-        }
-        g.b.seal_all_blocks();
-        g.b.finalize(isa.frontend_config());
+    let mut b = FunctionBuilder::new(&mut func, &mut fctx);
+    let mut vars = Vec::with_capacity(tir.regs.len());
+    let sigs = signatures(tir);
+    for (r, &sig) in sigs.iter().enumerate().take(tir.regs.len()) {
+        let ty = match sig {
+            true => None,
+            false => word_of(prog, fl, r as Reg)?,
+        };
+        vars.push(ty.map(|ty| (b.declare_var(ty), ty)));
     }
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let params = b.block_params(entry).to_vec();
+    for &(v, ty) in vars.iter().flatten() {
+        let z = b.ins().iconst(ty, 0);
+        b.def_var(v, z);
+    }
+    for (&r, &p) in tir.inputs.iter().zip(&params) {
+        let (v, _) = vars[r as usize].expect("an integer or a yes/no");
+        b.def_var(v, p);
+    }
+    let blocks: Vec<_> = tir.blocks.iter().map(|_| b.create_block()).collect();
+    b.ins().jump(blocks[0], &[]);
+    let ints = constants(fl);
+    let mut g = Bare {
+        b,
+        isa,
+        prog,
+        fl,
+        vars,
+        ints,
+        imports,
+    };
+    for (bi, block) in tir.blocks.iter().enumerate() {
+        g.b.switch_to_block(blocks[bi]);
+        for i in &block.code {
+            g.inst(i)?;
+        }
+        match block.end {
+            Term::Jmp(to) => {
+                g.b.ins().jump(blocks[to as usize], &[]);
+            }
+            Term::Br { cond, t, f } => {
+                let c = g.get(cond)?;
+                g.b.ins()
+                    .brif(c, blocks[t as usize], &[], blocks[f as usize], &[]);
+            }
+            Term::Ret { src } => match gives {
+                Some(_) => {
+                    let v = g.get(src)?;
+                    g.b.ins().return_(&[v]);
+                }
+                None => {
+                    g.b.ins().return_(&[]);
+                }
+            },
+            Term::Fail { .. } | Term::NoMatch { .. } | Term::Stop { .. } => {
+                g.b.ins().trap(failed());
+            }
+            ref other => {
+                return Err(format!("exported flow `{}`: {other:?}", tir.name));
+            }
+        }
+    }
+    g.b.seal_all_blocks();
+    g.b.finalize(isa.frontend_config());
+    Ok(func)
+}
+
+/// The flows function `f` calls (by their numbers).
+fn callees_of(f: &Function) -> Vec<usize> {
+    f.params
+        .user_named_funcs()
+        .values()
+        .filter(|n| n.namespace == FLOW)
+        .map(|n| n.index as usize)
+        .collect()
+}
+
+/// Puts every call of kernel code to a flow of `bodies` in place (up to
+/// [`INLINE_MOST`] of them, which a flow that runs itself would pass).
+struct Inliner<'a> {
+    bodies: &'a HashMap<usize, Function>,
+    left: usize,
+}
+
+/// The most calls put in place in one function.
+const INLINE_MOST: usize = 256;
+
+impl Inline for Inliner<'_> {
+    fn inline(
+        &mut self,
+        caller: &Function,
+        _: cranelift_codegen::ir::Inst,
+        _: cranelift_codegen::ir::Opcode,
+        callee: cranelift_codegen::ir::FuncRef,
+        _: &[V],
+    ) -> InlineCommand<'_> {
+        let ExternalName::User(n) = caller.dfg.ext_funcs[callee].name else {
+            return InlineCommand::KeepCall;
+        };
+        let name = &caller.params.user_named_funcs()[n];
+        if name.namespace != FLOW || self.left == 0 {
+            return InlineCommand::KeepCall;
+        }
+        match self.bodies.get(&(name.index as usize)) {
+            Some(body) => {
+                self.left -= 1;
+                InlineCommand::Inline {
+                    callee: Cow::Borrowed(body),
+                    visit_callee: true,
+                }
+            }
+            None => InlineCommand::KeepCall,
+        }
+    }
+}
+
+/// The machine code of `func` for `isa`, the calls to the flows of
+/// `bodies` put in place first, with the alignment it needs and the calls
+/// [`link`] fills in (`imports` names the C functions).
+fn machine_code(
+    isa: &dyn TargetIsa,
+    func: Function,
+    bodies: &HashMap<usize, Function>,
+    imports: &[String],
+) -> Result<Code, String> {
+    let name = func.name.to_string();
+    let mut cx = Context::for_function(func);
+    cx.inline(Inliner {
+        bodies,
+        left: INLINE_MOST,
+    })
+    .map_err(|e| format!("cranelift: {e:?}"))?;
+    let names = cx.func.params.user_named_funcs().clone();
+    let disasm = std::env::var_os("PROM_BARE_DISASM").is_some();
+    cx.set_disasm(disasm);
     let code = cx
         .compile(isa, &mut ControlPlane::default())
         .map_err(|e| format!("cranelift: {:?}", e.inner))?;
-    if !code.buffer.relocs().is_empty() {
-        return Err(format!("exported flow `{}`: a relocation", tir.name));
+    if disasm {
+        eprintln!("bare: {name}\n{}", code.vcode.as_deref().unwrap_or(""));
+    }
+    let mut fixups = vec![];
+    for r in code.buffer.relocs() {
+        let n = match &r.target {
+            RelocTarget::ExternalName(ExternalName::User(n)) => names[*n].clone(),
+            other => return Err(format!("{name}: a relocation to {other:?}")),
+        };
+        let to = match n.namespace {
+            FLOW => Callee::Flow(n.index as usize),
+            _ => Callee::Import(imports[n.index as usize].clone()),
+        };
+        match r.kind {
+            Reloc::Arm64Call | Reloc::X86CallPCRel4 => {}
+            other => return Err(format!("{name}: a relocation of kind {other:?}")),
+        }
+        fixups.push(Fixup {
+            at: r.offset,
+            kind: r.kind,
+            to,
+            addend: r.addend,
+        });
     }
     let align = u64::from(code.buffer.min_alignment).max(16);
-    Ok((code.code_buffer().to_vec(), align))
+    Ok(Code {
+        bytes: code.code_buffer().to_vec(),
+        align,
+        fixups,
+    })
+}
+
+/// Names, each with an offset in the linked code.
+pub(crate) type Symbols = Vec<(String, u64)>;
+
+/// The kernel code of the exported flows `exports` (their symbols and
+/// numbers) and of the flows they run, at any depth (put in place, or
+/// called), appended to `code` (raising `align` to what they need), their
+/// calls filled in: the offset of each exported flow that could be
+/// compiled (one that cannot, or runs one that cannot, is left out, and
+/// what it replaces stays Rust), and the C functions they call, each with
+/// the offset of its stub. The stubs are after `code`, 8 bytes each, in
+/// that order, `code` made a multiple of 8 long: `build.rs` writes them
+/// (`stubs` says whether it can for the target; without, a flow that runs
+/// a `foreign` flow is left out).
+pub(crate) fn link(
+    isa: &dyn TargetIsa,
+    prog: &Program,
+    exports: &[(String, usize)],
+    stubs: bool,
+    code: &mut Vec<u8>,
+    align: &mut u64,
+) -> (Symbols, Symbols) {
+    let why = std::env::var_os("PROM_BARE_WHY").is_some();
+    let exported: HashMap<usize, &str> = exports.iter().map(|(s, k)| (*k, s.as_str())).collect();
+    let mut imports: Vec<String> = vec![];
+    // Each flow's function, with the flows it runs, at any depth; `None`
+    // for one that cannot be kernel code.
+    let mut funcs: HashMap<usize, Option<Function>> = HashMap::new();
+    let mut todo: Vec<usize> = exports.iter().map(|&(_, k)| k).collect();
+    while let Some(k) = todo.pop() {
+        if funcs.contains_key(&k) {
+            continue;
+        }
+        let made = function_of(isa, prog, k, exported.contains_key(&k), &mut imports);
+        match made {
+            Ok(f) => {
+                todo.extend(callees_of(&f));
+                funcs.insert(k, Some(f));
+            }
+            Err(e) => {
+                if why {
+                    eprintln!("bare: {e}");
+                }
+                funcs.insert(k, None);
+            }
+        }
+    }
+    // Whether flow `k` and every flow it runs, at any depth, can be.
+    let fine = |k: usize| {
+        let mut seen = vec![k];
+        let mut at = 0;
+        while at < seen.len() {
+            let Some(Some(f)) = funcs.get(&seen[at]) else {
+                return false;
+            };
+            if !stubs
+                && f.params
+                    .user_named_funcs()
+                    .values()
+                    .any(|n| n.namespace == IMPORT)
+            {
+                return false;
+            }
+            for g in callees_of(f) {
+                if !seen.contains(&g) {
+                    seen.push(g);
+                }
+            }
+            at += 1;
+        }
+        true
+    };
+    let bodies: HashMap<usize, Function> = funcs
+        .iter()
+        .filter_map(|(&k, f)| Some((k, f.clone()?)))
+        .collect();
+    // The code of each exported flow that can be, and of each flow a call
+    // is left to (not put in place), in the order they are first needed.
+    let mut made: Vec<(usize, Code)> = vec![];
+    let mut want: Vec<usize> = exports
+        .iter()
+        .map(|&(_, k)| k)
+        .filter(|&k| fine(k))
+        .collect();
+    let mut next = 0;
+    while next < want.len() {
+        let k = want[next];
+        next += 1;
+        match machine_code(isa, bodies[&k].clone(), &bodies, &imports) {
+            Ok(c) => {
+                for f in &c.fixups {
+                    if let Callee::Flow(g) = f.to
+                        && !want.contains(&g)
+                    {
+                        want.push(g);
+                    }
+                }
+                made.push((k, c));
+            }
+            Err(e) => {
+                if why {
+                    eprintln!("bare: {e}");
+                }
+            }
+        }
+    }
+    // A flow whose code, or the code of a flow it calls, could not be made
+    // is left out.
+    loop {
+        let have: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
+        let before = made.len();
+        made.retain(|(_, c)| {
+            c.fixups
+                .iter()
+                .all(|f| !matches!(f.to, Callee::Flow(g) if !have.contains(&g)))
+        });
+        if made.len() == before {
+            break;
+        }
+    }
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for (k, c) in &made {
+        let o = code.len().next_multiple_of(c.align as usize);
+        code.resize(o, 0);
+        code.extend_from_slice(&c.bytes);
+        *align = (*align).max(c.align);
+        at.insert(*k, o);
+    }
+    let base = code.len().next_multiple_of(8);
+    code.resize(base, 0);
+    let mut used: Vec<String> = vec![];
+    for (k, c) in &made {
+        for f in &c.fixups {
+            let target = match &f.to {
+                Callee::Flow(g) => at[g],
+                Callee::Import(name) => {
+                    let n = match used.iter().position(|i| i == name) {
+                        Some(n) => n,
+                        None => {
+                            used.push(name.clone());
+                            used.len() - 1
+                        }
+                    };
+                    base + 8 * n
+                }
+            };
+            let place = at[k] + f.at as usize;
+            let what = target as i64 + f.addend;
+            match f.kind {
+                Reloc::Arm64Call => {
+                    let diff = (what - place as i64) >> 2;
+                    assert!(diff >> 25 == 0 || diff >> 25 == -1, "a call too far");
+                    let imm = (diff as u32) & 0x03ff_ffff;
+                    let w = u32::from_le_bytes(code[place..place + 4].try_into().expect("4"));
+                    code[place..place + 4].copy_from_slice(&(w | imm).to_le_bytes());
+                }
+                _ => {
+                    let rel = i32::try_from(what - place as i64).expect("a call too far");
+                    code[place..place + 4].copy_from_slice(&rel.to_le_bytes());
+                }
+            }
+        }
+    }
+    let out = exports
+        .iter()
+        .filter_map(|(s, k)| Some((s.clone(), *at.get(k)? as u64)))
+        .collect();
+    let stubs = used
+        .into_iter()
+        .enumerate()
+        .map(|(n, s)| (s, (base + 8 * n) as u64))
+        .collect();
+    (out, stubs)
 }
 
 struct Bare<'g, 'b> {
     b: FunctionBuilder<'b>,
+    isa: &'g dyn TargetIsa,
+    prog: &'g Program,
     fl: &'g Flow,
     vars: Vec<Option<(Variable, Type)>>,
-    /// The registers that only ever hold a constant integer of at most
-    /// 2^53 either way ([`small_constants`]).
-    small: Vec<bool>,
+    /// The registers that only ever hold a constant integer: that integer.
+    ints: Vec<Option<i64>>,
+    /// The C functions kernel code calls, by their names: a call names
+    /// one by its place here.
+    imports: &'g mut Vec<String>,
 }
 
-/// For each register, whether its one write is a constant integer of at
-/// most 2^53 either way: an integer compared with it as a number (as the
-/// language compares integers, spec/core.md) compares as an integer, since
-/// such a constant is a number exactly and the conversion of the other is
-/// monotonic and exact up to 2^53, so the comparison is made exact.
-fn small_constants(fl: &Flow) -> Vec<bool> {
+/// For each register whose one write is a constant integer, that
+/// integer (a division by it needs no check).
+fn constants(fl: &Flow) -> Vec<Option<i64>> {
     let tir = &fl.tir;
     let mut writes = vec![0u32; tir.regs.len()];
-    let mut small = vec![false; tir.regs.len()];
+    let mut ints = vec![None; tir.regs.len()];
     for block in &tir.blocks {
         for i in &block.code {
             let dst = match *i {
                 Inst::Const { dst, k } => {
-                    small[dst as usize] = matches!(
-                        tir.consts[k as usize],
-                        Konst::Int(n) if n.unsigned_abs() <= 1 << 53
-                    );
+                    if let Konst::Int(n) = tir.consts[k as usize] {
+                        ints[dst as usize] = Some(n);
+                    }
                     dst
                 }
                 Inst::Copy { dst, .. }
                 | Inst::Move { dst, .. }
                 | Inst::Int { dst, .. }
+                | Inst::Neg { dst, .. }
                 | Inst::ICmp { dst, .. }
                 | Inst::Eq { dst, .. }
                 | Inst::Not { dst, .. }
+                | Inst::Call { dst, .. }
                 | Inst::Kernel { dst, .. } => dst,
                 _ => continue,
             };
@@ -194,10 +611,9 @@ fn small_constants(fl: &Flow) -> Vec<bool> {
     for &r in &tir.inputs {
         writes[r as usize] += 1;
     }
-    small
-        .iter()
+    ints.iter()
         .zip(&writes)
-        .map(|(&s, &w)| s && w == 1)
+        .map(|(&n, &w)| n.filter(|_| w == 1))
         .collect()
 }
 
@@ -276,30 +692,31 @@ impl Bare<'_, '_> {
                         }
                     }
                     IntOp::Div | IntOp::Rem => {
-                        return Err(format!("exported flow `{name}`: `div` and `rem`"));
+                        let v = self.div_rem(op == IntOp::Div, x, y, self.ints[b as usize]);
+                        self.set(dst, v);
+                        return Ok(());
                     }
                 };
                 self.set(dst, v);
             }
-            Inst::ICmp {
-                op,
-                exact,
-                dst,
-                a,
-                b,
-            } => {
+            Inst::Neg { dst, a } if matches!(self.vars[a as usize], Some((_, I64))) => {
+                // The least integer has no opposite: too large.
+                let x = self.get(a)?;
+                let z = self.b.ins().iconst(I64, 0);
+                let (v, over) = self.b.ins().ssub_overflow(z, x);
+                self.trap_if(over);
+                self.set(dst, v);
+            }
+            Inst::Call { dst, call } => self.call(dst, call)?,
+            Inst::ICmp { op, dst, a, b, .. } => {
                 let (x, y) = (self.get(a)?, self.get(b)?);
-                let exact = exact || self.small[a as usize] || self.small[b as usize];
-                let c = self.compare(op, exact, x, y);
+                let c = self.compare(op, x, y);
                 self.set(dst, c);
             }
             Inst::Eq { dst, a, b, ne } => {
                 let (x, y) = (self.get(a)?, self.get(b)?);
                 let op = if ne { CmpOp::Ne } else { CmpOp::Eq };
-                let exact = matches!(self.vars[a as usize], Some((_, I8)))
-                    || self.small[a as usize]
-                    || self.small[b as usize];
-                let c = self.compare(op, exact, x, y);
+                let c = self.compare(op, x, y);
                 self.set(dst, c);
             }
             Inst::Not { dst, a } => {
@@ -367,6 +784,31 @@ impl Bare<'_, '_> {
                             _ => ins.store(m, x, at, 0),
                         };
                     }
+                    Some(Raw::AtomicAdd(k)) if !k.float && k.width == 8 => {
+                        let (n, at) = (self.get(a[0])?, self.get(a[1])?);
+                        self.aligned(at, 8);
+                        let m = MemFlagsData::new();
+                        let v = self.b.ins().atomic_rmw(
+                            I64,
+                            m,
+                            cranelift_codegen::ir::AtomicRmwOp::Add,
+                            at,
+                            n,
+                        );
+                        self.set(dst, v);
+                    }
+                    Some(Raw::Fence) => {
+                        self.b.ins().fence();
+                    }
+                    Some(Raw::Foreign(_)) => {
+                        let f = signature_in(&self.fl.tir, args)
+                            .ok_or_else(|| format!("exported flow `{name}`: a foreign call"))?;
+                        let mut vals = Vec::with_capacity(a.len());
+                        for &r in &a[1..] {
+                            vals.push(self.get(r)?);
+                        }
+                        self.call_import(dst, &f, vals)?;
+                    }
                     Some(Raw::Keep) => {}
                     other => {
                         return Err(format!(
@@ -385,31 +827,160 @@ impl Bare<'_, '_> {
         Ok(())
     }
 
-    /// `x op y`, as integers (`exact`, and yes/no) or as the language
-    /// compares integers, as numbers.
-    fn compare(&mut self, op: CmpOp, exact: bool, x: V, y: V) -> V {
-        let ins = self.b.ins();
-        if exact {
-            let cc = match op {
-                CmpOp::Eq => IntCC::Equal,
-                CmpOp::Ne => IntCC::NotEqual,
-                CmpOp::Lt => IntCC::SignedLessThan,
-                CmpOp::Le => IntCC::SignedLessThanOrEqual,
-                CmpOp::Gt => IntCC::SignedGreaterThan,
-                CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+    /// Traps unless `at` is a multiple of `n`, as an atomic wants.
+    fn aligned(&mut self, at: V, n: i64) {
+        let low = self.b.ins().band_imm_s(at, n - 1);
+        self.trap_if(low);
+    }
+
+    /// `x div y` (`div`) or `x rem y`, rounded down, as generated code
+    /// makes them (`codegen`): by a constant above zero (`c`) without a
+    /// check, else trapping where a run fails (by zero, or the least
+    /// integer by -1).
+    fn div_rem(&mut self, div: bool, x: V, y: V, c: Option<i64>) -> V {
+        if let Some(c) = c.filter(|&c| c > 0) {
+            if c.count_ones() == 1 {
+                let ins = self.b.ins();
+                return match div {
+                    true => ins.sshr_imm_u(x, i64::from(c.trailing_zeros())),
+                    false => ins.band_imm_s(x, c - 1),
+                };
+            }
+            let q = self.b.ins().sdiv(x, y);
+            let qc = self.b.ins().imul_imm_s(q, c);
+            let r = self.b.ins().isub(x, qc);
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+            return match div {
+                true => {
+                    let q1 = self.b.ins().iadd_imm_s(q, -1);
+                    self.b.ins().select(neg, q1, q)
+                }
+                false => {
+                    let rc = self.b.ins().iadd_imm_s(r, c);
+                    self.b.ins().select(neg, rc, r)
+                }
             };
-            return ins.icmp(cc, x, y);
         }
-        let cc = match op {
-            CmpOp::Eq => FloatCC::Equal,
-            CmpOp::Ne => FloatCC::NotEqual,
-            CmpOp::Lt => FloatCC::LessThan,
-            CmpOp::Le => FloatCC::LessThanOrEqual,
-            CmpOp::Gt => FloatCC::GreaterThan,
-            CmpOp::Ge => FloatCC::GreaterThanOrEqual,
+        let zero = self.b.ins().icmp_imm_s(IntCC::Equal, y, 0);
+        self.trap_if(zero);
+        let least = self.b.ins().icmp_imm_s(IntCC::Equal, x, i64::MIN);
+        let minus = self.b.ins().icmp_imm_s(IntCC::Equal, y, -1);
+        let over = self.b.ins().band(least, minus);
+        self.trap_if(over);
+        let q = self.b.ins().sdiv(x, y);
+        let r = self.b.ins().srem(x, y);
+        let rnz = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+        let signs = self.b.ins().bxor(r, y);
+        let differ = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+        let fix = self.b.ins().band(rnz, differ);
+        let fix = self.b.ins().uextend(I64, fix);
+        match div {
+            true => self.b.ins().isub(q, fix),
+            false => {
+                let add = self.b.ins().imul(fix, y);
+                self.b.ins().iadd(r, add)
+            }
+        }
+    }
+
+    /// `dst = ` the run of call `call`: a direct call to the callee's code,
+    /// or, for a `foreign` flow, to the stub of its C function (inputs and
+    /// what it gives of 64 bits, or an address; anything else is refused).
+    fn call(&mut self, dst: Reg, call: u32) -> Result<(), String> {
+        let c = &self.fl.tir.calls[call as usize];
+        let g = self.fl.callees[call as usize] as usize;
+        let mut args = Vec::with_capacity(c.args.len());
+        for &r in c.args.iter() {
+            args.push(self.get(r)?);
+        }
+        if let Some(f) = foreign_of(self.prog, g) {
+            return self.call_import(dst, &f, args);
+        }
+        let (sig, gives) = signature_of(self.isa, self.prog, g, false)?;
+        let callee = UserExternalName::new(FLOW, g as u32);
+        self.call_to(dst, sig, gives, callee, args)
+    }
+
+    /// `dst = ` the C function `f` (a `foreign` flow's) of `args`, through
+    /// its stub: inputs and what it gives of 64 bits, or addresses, from
+    /// the C library or prom; anything else is refused.
+    fn call_import(&mut self, dst: Reg, f: &Signature, args: Vec<V>) -> Result<(), String> {
+        let name = &self.fl.tir.name;
+        if !f.library.is_empty()
+            || f.inputs
+                .iter()
+                .chain(&f.gives)
+                .any(|k| k.float || k.width != 8)
+        {
+            return Err(format!(
+                "exported flow `{name}`: a foreign call of other than 64-bit integers"
+            ));
+        }
+        let mut sig = Sig::new(self.isa.default_call_conv());
+        sig.params = f.inputs.iter().map(|_| AbiParam::new(I64)).collect();
+        if f.gives.is_some() {
+            sig.returns.push(AbiParam::new(I64));
+        }
+        let n = match self.imports.iter().position(|i| *i == f.name) {
+            Some(n) => n,
+            None => {
+                self.imports.push(f.name.clone());
+                self.imports.len() - 1
+            }
         };
-        let fx = ins.fcvt_from_sint(types::F64, x);
-        let fy = self.b.ins().fcvt_from_sint(types::F64, y);
-        self.b.ins().fcmp(cc, fx, fy)
+        let gives = f.gives.map(|_| I64);
+        self.call_to(
+            dst,
+            sig,
+            gives,
+            UserExternalName::new(IMPORT, n as u32),
+            args,
+        )
+    }
+
+    /// `dst = ` a direct call to `callee`, of signature `sig`, on `args`.
+    fn call_to(
+        &mut self,
+        dst: Reg,
+        sig: Sig,
+        gives: Option<Type>,
+        callee: UserExternalName,
+        args: Vec<V>,
+    ) -> Result<(), String> {
+        let name = &self.fl.tir.name;
+        if sig.params.len() != args.len() {
+            return Err(format!("exported flow `{name}`: a call of another shape"));
+        }
+        let sigref = self.b.import_signature(sig);
+        let user = self.b.func.declare_imported_user_function(callee);
+        let f = self.b.import_function(ExtFuncData {
+            name: ExternalName::user(user),
+            signature: sigref,
+            colocated: true,
+            patchable: false,
+        });
+        let inst = self.b.ins().call(f, &args);
+        if gives.is_some() {
+            let v = self.b.inst_results(inst)[0];
+            self.set(dst, v);
+        }
+        Ok(())
+    }
+
+    /// `x op y`, exactly: as machine code compares integers, where a run
+    /// compares them as numbers (spec/core.md). The two differ only on
+    /// integers past 2^53 that a number cannot tell apart, which kernel
+    /// code, whose integers are sizes, offsets, bytes and addresses, does
+    /// not compare (system.md *As built (S11)*).
+    fn compare(&mut self, op: CmpOp, x: V, y: V) -> V {
+        let cc = match op {
+            CmpOp::Eq => IntCC::Equal,
+            CmpOp::Ne => IntCC::NotEqual,
+            CmpOp::Lt => IntCC::SignedLessThan,
+            CmpOp::Le => IntCC::SignedLessThanOrEqual,
+            CmpOp::Gt => IntCC::SignedGreaterThan,
+            CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+        };
+        self.b.ins().icmp(cc, x, y)
     }
 }

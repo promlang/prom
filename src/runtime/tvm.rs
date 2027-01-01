@@ -43,6 +43,7 @@ use crate::types::{Keys, TypeId};
 
 mod dynops;
 mod kernel;
+pub(crate) use kernel::integer_of;
 pub(crate) mod linked;
 mod ops;
 #[cfg(prom_native)]

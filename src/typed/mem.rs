@@ -3778,7 +3778,12 @@ impl Layouts {
                     }
                 }
                 Kind::YesNo => *a == *b,
-                Kind::Text => (*(a as *const Text)).as_str() == (*(b as *const Text)).as_str(),
+                // The kernel's comparison (spec/system.md §14.4), as native
+                // code's.
+                Kind::Text => {
+                    (crate::runtime::kfns::kernel().text_eq)(a as *const Text, b as *const Text)
+                        != 0
+                }
                 Kind::Bytes => *(a as *const Bytes) == *(b as *const Bytes),
                 Kind::Unit => true,
                 Kind::Dyn => {

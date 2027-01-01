@@ -239,8 +239,29 @@ fn link_selfhost(root: &Path) {
             ".hidden prom_selfhost_code",
         ),
     };
+    // After the code, a stub for each C function kernel code calls
+    // (spec/system.md §14.4, `tnative::bare::link`): 8 bytes each, a jump
+    // the linker fills in, at the offsets the code calls.
+    let arch = var("CARGO_CFG_TARGET_ARCH");
+    let under = if var("CARGO_CFG_TARGET_VENDOR") == "apple" {
+        "_"
+    } else {
+        ""
+    };
+    let mut stubs = String::new();
+    let mut end = code.len() as u64;
+    for (name, at) in &built.imports {
+        assert_eq!(*at, end, "the stub of {name} where the code calls it");
+        let jump = match arch.as_str() {
+            "aarch64" => "b",
+            "x86_64" => "jmp",
+            other => panic!("no stubs for {other}"),
+        };
+        stubs.push_str(&format!(".balign 8\n{jump} {under}{name}\n"));
+        end += 8;
+    }
     let asm = format!(
-        "{section}\n.balign {align}\n.globl {symbol}\n{hide}\n{symbol}:\n.incbin \"{path}\"\n.text\n"
+        "{section}\n.balign {align}\n.globl {symbol}\n{hide}\n{symbol}:\n.incbin \"{path}\"\n{stubs}.text\n"
     );
     let exports: Vec<String> = built
         .exports

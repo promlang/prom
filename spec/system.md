@@ -1885,6 +1885,47 @@ things (typed.md §6.95 has the rest):
   (typed.md §6.95). It was added in two steps: the seed was refreshed
   with the parser that reads `unsafe`, then the file was added.
 
+*As built (S11)*, one part per PR (typed.md §6.99 on has the rest):
+
+- **Part 1 (PROM-196): the text kernels.** `k_text_test` (`starts with`,
+  `ends with`, `contains`), `k_text_of_int` (`text of` an integer) and
+  `k_integer_of` (an integer read from a text) join `k_text_eq` in
+  `selfhost/kernel.prom`. The kernel is built from the seed as the
+  selfhost programs are (the seed compiles kernel.prom, `bare.rs`
+  compiles its exported flows, `build.rs` links them into prom), so no
+  new bootstrap step is needed: the seed that builds the front end builds
+  the kernel.
+- **Both engines.** A kernel function in prom is found once per process
+  (`runtime::kfns`): the exported code when prom has it, the Rust function
+  otherwise (`PROM_KERNEL=rust`, a build without native code, the
+  playground, and executables, whose runtime library has no selfhost
+  code). Native code reaches it through the kernel's table, the VM and
+  the value layer (`typed::mem`'s comparison) through the same pointer:
+  the VM no longer keeps its own Rust copy.
+- **Kernel code calls.** A run of another flow in kernel code is put in
+  place (Cranelift's inliner) up to 256 instructions, else a direct call.
+  A run of a `foreign` flow is a direct call to a stub of 8 bytes that
+  `build.rs` writes after the linked code (`b _name` on arm64, `jmp name`
+  on x86_64), so the system linker finds the function; where the
+  selfhost code is linked for another machine, a flow with a foreign call
+  is not exported and stays Rust. The C functions kernel.prom calls are
+  prom's own, named `prom_kernel_*` (what prom cannot do yet, below).
+- **What stays Rust, and why.** Three paths call Rust from the prom
+  kernel: `contains` on a text longer than 32 bytes (`str::contains`
+  looks 16 bytes at a time with vector instructions, which prom has not;
+  PROM-197), `text of` an integer of 15 digits or more and reading an
+  integer with `_` or of 19 digits or more (they make a text of their
+  own bytes, or read as `number_of` does: both need the allocator,
+  S12). The Rust functions themselves stay for the builds that have no
+  prom kernel (above) until those builds compile kernel.prom too (C2 and
+  PROM-198).
+- **Comparisons are exact** in kernel code: an integer compared with an
+  integer is compared as 64-bit integers, where the language compares
+  integers above 2^53 as numbers (typed.md §6.17). Kernel code works on
+  addresses and words, where the difference matters.
+- `PROM_BARE_WHY=1` when prom is built says why a flow of kernel.prom
+  cannot be kernel code; `PROM_BARE_DISASM=1` prints the code made.
+
 ---
 
 ## 15. The build cache

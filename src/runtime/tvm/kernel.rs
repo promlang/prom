@@ -307,14 +307,17 @@ impl<'p> Runtime<'p, '_> {
                     t.push_str(fl.text(fr, a[1]).as_str());
                     std::ptr::write(out as *mut Text, t);
                 }
+                // The kernel functions written in prom (spec/system.md
+                // §14.4), as native code calls them.
                 KFn::StartsWith | KFn::EndsWith | KFn::Contains => {
-                    let (x, y) = (fl.text(fr, a[0]), fl.text(fr, a[1]).as_str());
-                    let v = match f {
-                        KFn::StartsWith => x.starts_with(y),
-                        KFn::EndsWith => x.ends_with(y),
-                        _ => x.contains(y),
+                    let (x, y) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
+                    let how = match f {
+                        KFn::StartsWith => 0,
+                        KFn::EndsWith => 1,
+                        _ => 2,
                     };
-                    fl.set_bool(fr, dst, v);
+                    let v = (crate::runtime::kfns::kernel().text_test)(x, y, how);
+                    fl.set_bool(fr, dst, v != 0);
                 }
                 KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
                     let t = match f {
@@ -333,7 +336,13 @@ impl<'p> Runtime<'p, '_> {
                 KFn::TextOf => {
                     let x = a[0];
                     let t = match l.get(fl.ty(x)).kind {
-                        Kind::Integer => Text::of_int(fl.int(fr, x)),
+                        Kind::Integer => {
+                            (crate::runtime::kfns::kernel().text_of_int)(
+                                out as *mut Text,
+                                fl.int(fr, x),
+                            );
+                            return Ok(());
+                        }
                         Kind::Text => fl.text(fr, x).clone(),
                         _ => {
                             let v = l.to_dyn(fl.ty(x), fl.at(fr, x));
@@ -393,14 +402,14 @@ impl<'p> Runtime<'p, '_> {
                     else {
                         unreachable!("an optional integer")
                     };
-                    std::ptr::write_bytes(out, 0, l.get(fl.ty(dst)).size);
-                    match integer_of(fl.text(fr, a[0]).as_str()) {
-                        Some(n) => {
-                            (out.add(at) as *mut i64).write_unaligned(n);
-                            *out.add(flag) = 0;
-                        }
-                        None => l.missing_at(fl.ty(dst), out),
-                    }
+                    let shape = ((flag as u64) << 32) | at as u64;
+                    let size = l.get(fl.ty(dst)).size as u64;
+                    (crate::runtime::kfns::kernel().integer_of)(
+                        out,
+                        fl.text(fr, a[0]),
+                        shape,
+                        size,
+                    );
                 }
                 KFn::CharacterOf
                 | KFn::Lower
@@ -815,7 +824,7 @@ fn text_list(items: &[Value]) -> *mut u8 {
 
 /// What `integer_of` gives for text `t` (`number_of`, then a whole number
 /// only), without making a `Value`.
-pub(super) fn integer_of(t: &str) -> Option<i64> {
+pub(crate) fn integer_of(t: &str) -> Option<i64> {
     // A sign and at most 18 digits (most numbers read): the number, which
     // fits; else as `number_of` reads it (`_`, `.`, more digits).
     let b = t.as_bytes();

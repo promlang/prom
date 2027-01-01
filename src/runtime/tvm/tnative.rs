@@ -467,6 +467,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
 ];
 
 fn kernel_table() -> [*const u8; NK] {
+    let kfns = crate::runtime::kfns::kernel();
     [
         k_slow as *const u8,
         k_unwind as *const u8,
@@ -477,11 +478,11 @@ fn kernel_table() -> [*const u8; NK] {
         k_frame as *const u8,
         k_release as *const u8,
         k_text_drop as *const u8,
-        text_eq(),
+        kfns.text_eq as *const u8,
         k_ptr as *const u8,
         k_part_text as *const u8,
         k_char_test as *const u8,
-        k_text_test as *const u8,
+        kfns.text_test as *const u8,
         k_concat as *const u8,
         k_new_block as *const u8,
         k_widen as *const u8,
@@ -492,8 +493,8 @@ fn kernel_table() -> [*const u8; NK] {
         k_lines as *const u8,
         k_track as *const u8,
         k_concat_take as *const u8,
-        k_text_of_int as *const u8,
-        k_integer_of as *const u8,
+        kfns.text_of_int as *const u8,
+        kfns.integer_of as *const u8,
         k_option_block as *const u8,
         k_reserve as *const u8,
         k_room as *const u8,
@@ -820,25 +821,6 @@ unsafe extern "C" fn k_text_drop(p: *mut Text) {
     unsafe { std::ptr::drop_in_place(p) };
 }
 
-/// `k_text_eq` as the kernel's table has it: the one written in prom
-/// (`selfhost/kernel.prom`, spec/system.md §14.4) when its code is linked
-/// into prom, else the Rust one; the Rust one with `PROM_KERNEL=rust`.
-fn text_eq() -> *const u8 {
-    static AT: OnceLock<usize> = OnceLock::new();
-    *AT.get_or_init(|| {
-        let rust = std::env::var_os("PROM_KERNEL").is_some_and(|v| v == "rust");
-        match crate::selfhost::exported("k_text_eq") {
-            Some(f) if !rust => f as usize,
-            _ => k_text_eq as *const u8 as usize,
-        }
-    }) as *const u8
-}
-
-unsafe extern "C" fn k_text_eq(a: *const Text, b: *const Text) -> i64 {
-    // SAFETY: two texts of the frame.
-    i64::from(unsafe { (*a).same(&*b) })
-}
-
 /// [`K::Ptr`]: what generated code does not count itself.
 pub(super) mod ptr {
     pub const DUP_EXTRA: i64 = 0;
@@ -888,17 +870,6 @@ unsafe extern "C" fn k_char_test(t: *const Text, f: i64) -> i64 {
     i64::from(char_test(f, unsafe { &*t }))
 }
 
-/// `starts_with` (`f` 0), `ends_with` (1) or `contains` (2) of two texts.
-unsafe extern "C" fn k_text_test(a: *const Text, b: *const Text, f: i64) -> i64 {
-    // SAFETY: two texts of the frame.
-    let (x, y) = unsafe { (&*a, (*b).as_str()) };
-    i64::from(match f {
-        0 => x.starts_with(y),
-        1 => x.ends_with(y),
-        _ => x.contains(y),
-    })
-}
-
 /// `a + b` of two texts, into `dst`.
 unsafe extern "C" fn k_concat(dst: *mut Text, a: *const Text, b: *const Text) {
     // SAFETY: two texts of the frame, room for one.
@@ -931,27 +902,6 @@ unsafe extern "C" fn k_bytes_concat(
     unsafe {
         let x = std::ptr::read(a).concat_taken(&*b);
         std::ptr::write(dst, x);
-    }
-}
-
-/// `text_of(n)` of an integer into `dst`.
-unsafe extern "C" fn k_text_of_int(dst: *mut Text, n: i64) {
-    // SAFETY: room for a text.
-    unsafe { std::ptr::write(dst, Text::of_int(n)) }
-}
-
-/// `integer_of(t)` of the text at `t` into `dst`, an optional integer of
-/// `size` bytes whose flag (1: `missing`) is at byte `shape >> 32` and the
-/// integer at byte `shape & 0xffff_ffff`.
-unsafe extern "C" fn k_integer_of(dst: *mut u8, t: *const Text, shape: u64, size: u64) {
-    let (flag, at) = ((shape >> 32) as usize, (shape & 0xffff_ffff) as usize);
-    // SAFETY: room for the optional integer, a text.
-    unsafe {
-        std::ptr::write_bytes(dst, 0, size as usize);
-        match super::kernel::integer_of((*t).as_str()) {
-            Some(n) => (dst.add(at) as *mut i64).write_unaligned(n),
-            None => *dst.add(flag) = 1,
-        }
     }
 }
 
@@ -2877,79 +2827,6 @@ pub(crate) fn ahead_of_time(rt: &Runtime, isa: &dyn TargetIsa) -> Ahead {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Texts of every way a text is kept: in the value (0 to 14 bytes),
-    /// views of a long string (short and long, at any start), long texts
-    /// of their own and constants.
-    fn texts() -> Vec<Text> {
-        let long = "héllo, a text longer than what is kept in place, wörld!".repeat(3);
-        let whole = Text::new(long.clone());
-        let mut out = vec![];
-        for n in 0..=16 {
-            out.push(Text::from(&"abcdefghijklmnopq"[..n]));
-            out.push(Text::from(&"abcdefghijklmnopX"[..n]));
-        }
-        let chars = long.chars().count();
-        for from in [1, 2, 3, 8, 9] {
-            for len in [0, 1, 7, 8, 9, 14, 15, 16, 17, 40, 100] {
-                let to = (from + len).min(chars + 1) - 1;
-                out.push(whole.chars_range(from, to));
-                let own: String = long.chars().skip(from - 1).take(to + 1 - from).collect();
-                out.push(Text::new(own));
-            }
-        }
-        out.push(Text::constant(
-            "a constant text of more than fourteen bytes",
-        ));
-        out.push(Text::new(
-            "a constant text of more than fourteen bytes".to_string(),
-        ));
-        out.push(Text::new(long.replace('w', "W")));
-        // The same length, a byte apart at each place: one of any length
-        // from 1 to 40 bytes changed at its first, middle and last byte
-        // (`shifted left by` and `rotated left by`).
-        for n in 1..=40usize {
-            let base: String = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH"[..n].to_string();
-            out.push(Text::new(base.clone()));
-            for at in [0, n / 2, n - 1] {
-                let mut b = base.clone().into_bytes();
-                b[at] = b'#';
-                out.push(Text::new(String::from_utf8(b).unwrap()));
-            }
-        }
-        out.push(Text::new("shifted left by".to_string()));
-        out.push(Text::new("rotated left by".to_string()));
-        out.push(whole);
-        out
-    }
-
-    /// `k_text_eq` written in prom (`selfhost/kernel.prom`, spec/system.md
-    /// §14.4), compiled apart and linked into prom (`bare`): the same
-    /// answer as the Rust one for every pair of [`texts`].
-    #[test]
-    fn k_text_eq_in_prom_is_the_rust_one() {
-        let Some(f) = crate::selfhost::exported("k_text_eq") else {
-            assert!(
-                !crate::selfhost::has_linked_code(),
-                "the selfhost code is linked without `k_text_eq`"
-            );
-            return;
-        };
-        // SAFETY: the code of `k_text_eq`, a C function of two addresses.
-        let prom: unsafe extern "C" fn(*const Text, *const Text) -> i64 =
-            unsafe { std::mem::transmute(f) };
-        let all = texts();
-        let mut same = 0;
-        for a in &all {
-            for b in &all {
-                // SAFETY: two texts alive here.
-                let (want, got) = unsafe { (k_text_eq(a, b), prom(a, b)) };
-                assert_eq!(got, want, "{:?} and {:?}", a.as_str(), b.as_str());
-                same += want;
-            }
-        }
-        assert!(same > all.len() as i64, "pairs that are the same: {same}");
-    }
 
     /// The frames of compiled flows (spec/typed.md §6.20): pushed and let
     /// go in turn, none crossing a megabyte, each written whole, the stack

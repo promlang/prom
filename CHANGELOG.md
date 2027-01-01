@@ -8,6 +8,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- More of the kernel in prom (PROM-196, M12 S11; spec/system.md
+  §14.4, spec/typed.md §6.99): `starts with`, `ends with` and `contains`
+  on texts, `text of` an integer and reading an integer from a text are
+  written in `selfhost/kernel.prom`, compiled with prom into prom and
+  used by both engines (the VM too, which kept the Rust functions until
+  now); `PROM_KERNEL=rust` puts the Rust ones back. Each gives the Rust
+  function's answer on every input of a generated set, and is as fast or
+  faster, but for long texts, where `contains` still calls Rust's vector
+  search. Kernel code can now call other flows (put in place) and C
+  functions.
 - `unsafe`: raw memory and calls to C, for the runtime written in prom
   (PROM-191, M12 S10; spec/core.md §5.23, spec/system.md §14,
   spec/typed.md §6.95). Only in the modules `[permissions] unsafe` lists

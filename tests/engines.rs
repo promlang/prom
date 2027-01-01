@@ -2126,3 +2126,100 @@ C_LENGTH    set copied to run kernel.record_copy with count: 3, size: 4
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The kernel functions written in prom (`selfhost/kernel.prom`, spec/
+/// system.md §14.4): a program that compares texts, looks for texts in
+/// texts, writes integers as text and reads them back prints the same on
+/// the VM and natively, with the prom kernel and with the Rust one
+/// (`PROM_KERNEL=rust`), and with every value `dyn`.
+#[test]
+fn the_prom_kernel_on_every_engine() {
+    let dir = scratch("kernel");
+    let program = dir.join("program");
+    std::fs::create_dir_all(&program).unwrap();
+    std::fs::write(
+        program.join("prom.toml"),
+        "[project]\nname = \"texts\"\n\n[program]\nmain = \"/main.main\"\n",
+    )
+    .unwrap();
+    let source = r#"flow main, gives integer:
+    set long to "héllo, a text longer than what is kept in place, wörld! 0123456789"
+    set found to 0
+    set size to length of long
+    for each n from 1 to size:
+        set head to characters 1 to n of long
+        set tail to characters n to size of long
+        for each m from 0 to 20:
+            set part to characters n to n + m of long
+            if long starts with part:
+                set found to found + 1
+            if long ends with part:
+                set found to found + 10
+            if head contains part:
+                set found to found + 100
+            if tail contains part:
+                set found to found + 1000
+            if head is part:
+                set found to found + 10000
+    write (found as text) + "\n" to standard output
+    set written to 0
+    set n to 1
+    for each k from 1 to 62:
+        set t to n as text
+        set back to t as integer
+        if back is n:
+            set written to written + length of t
+        set u to (0 - n) as text
+        set back to u as integer
+        if back is 0 - n:
+            set written to written + length of u
+        set n to n * 2
+    write (written as text) + "\n" to standard output
+    set bad to 0
+    for each t in ["", "-", "12a", "1_000", "٣", "-0", "99999999999999999999", " 7"]:
+        set v to t as integer
+        if v is missing:
+            set bad to bad + 1
+    write (bad as text) + "\n" to standard output
+    finish with 0
+"#;
+    std::fs::write(program.join("main.prom"), source).unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let mut engines: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("vm", vec![("PROM_ENGINE", "vm")]),
+        (
+            "vm, Rust kernel",
+            vec![("PROM_ENGINE", "vm"), ("PROM_KERNEL", "rust")],
+        ),
+        (
+            "every value dyn",
+            vec![("PROM_ENGINE", "vm"), ("PROM_EVERY_FLOW_DYN", "1")],
+        ),
+    ];
+    if Engine::native_available() {
+        engines.push(("native", vec![("PROM_ENGINE", "native")]));
+        engines.push((
+            "native, Rust kernel",
+            vec![("PROM_ENGINE", "native"), ("PROM_KERNEL", "rust")],
+        ));
+    }
+    let mut want: Option<Ran> = None;
+    for (name, env) in &engines {
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(&program)
+            .args(["run", "main.prom", "--program", "--"])
+            .env("NO_COLOR", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let r = ran(cmd.output().unwrap());
+        assert_eq!(r.code, Some(0), "{name}: {r:?}");
+        match &want {
+            None => want = Some(r),
+            Some(w) => assert_eq!(r.stdout, w.stdout, "{name}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

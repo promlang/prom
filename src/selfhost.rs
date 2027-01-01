@@ -3438,6 +3438,9 @@ pub mod linking {
         /// The exported flows in `code` (spec/system.md §14.3): each one's
         /// symbol and the offset of its code.
         pub exports: Vec<(String, u64)>,
+        /// The C functions they call, with the offset of each one's stub
+        /// after `code`: `build.rs` writes the stubs.
+        pub imports: Vec<(String, u64)>,
     }
 
     /// What [`write_files`] starts with.
@@ -3734,6 +3737,7 @@ pub mod linking {
             files: vec![],
             notes,
             exports: vec![],
+            imports: vec![],
         };
         // The typed program says where values are in frames as the
         // machine that made it lays them out: in 8-byte words on every
@@ -3825,6 +3829,7 @@ pub mod linking {
             flows: (kept, of),
             parts,
             exports,
+            imports,
         } = built;
         // Prom's own programs are never lowered with every value `dyn`
         // (spec/typed.md §6.96): each of their flows must run typed.
@@ -3874,7 +3879,10 @@ pub mod linking {
             w.buf.extend_from_slice(part);
         }
         w.bool(all_typed);
-        let exports = if code.is_some() { exports } else { vec![] };
+        let (exports, imports) = match code {
+            Some(_) => (exports, imports),
+            None => (vec![], vec![]),
+        };
         Ok(Built {
             decls: all,
             texts: write_texts(),
@@ -3888,6 +3896,7 @@ pub mod linking {
             },
             notes,
             exports,
+            imports,
         })
     }
 }

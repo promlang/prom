@@ -11,11 +11,11 @@
 # is bytes `start` (the `unsigned 32 bit` at 0) to `end` (at 4) of them.
 flow k_text_eq a as address and b as address, gives signed 64 bit, exported as "k_text_eq":
     unsafe:
-        set da to address at address a + 16
-        set db to address at address b + 16
+        set da to address at address (a wrapping plus 16)
+        set db to address at address (b wrapping plus 16)
         if da bit or db is 0:
             set x to (signed 64 bit at address a) bit xor (signed 64 bit at address b)
-            set y to (signed 64 bit at address a + 8) bit xor (signed 64 bit at address b + 8)
+            set y to (signed 64 bit at address (a wrapping plus 8)) bit xor (signed 64 bit at address (b wrapping plus 8))
             if x bit or y is 0:
                 finish with 1
             finish with 0
@@ -60,3 +60,260 @@ flow k_text_eq a as address and b as address, gives signed 64 bit, exported as "
             if (unsigned 8 bit at address (pa wrapping plus at_byte)) bit xor (unsigned 8 bit at address (pb wrapping plus at_byte)) is not 0:
                 finish with 0
         finish with 1
+
+# What the kernel asks of Rust: making a counted string (the allocator
+# and the strings' layout stay Rust until the memory of system.md §17
+# S12), and what is not a fast path.
+foreign flow text_of_long dst as address and n as signed 64 bit, named "prom_kernel_text_of_long"
+foreign flow integer_of_slow dst as address and t as address and shape as signed 64 bit and size as signed 64 bit, named "prom_kernel_integer_of"
+# And whether the text at `b` is in the text at `a`, for a long one: Rust
+# looks 16 bytes at a time with the machine's vector instructions, which
+# prom has not.
+foreign flow contains_long a as address and b as address, gives signed 64 bit, named "prom_kernel_contains"
+
+# Where the bytes of the text at `t` start: in the value (its third
+# byte), or in the shared string a view is of.
+flow text_bytes t as address, gives address:
+    unsafe:
+        set d to address at address (t wrapping plus 16)
+        if d is 0:
+            finish with t wrapping plus 2
+        finish with (address at address d wrapping plus 8) wrapping plus (unsigned 32 bit at address t)
+
+# How many bytes the text at `t` has.
+flow text_size t as address, gives signed 64 bit:
+    unsafe:
+        if (address at address (t wrapping plus 16)) is 0:
+            finish with unsigned 8 bit at address t
+        finish with (unsigned 32 bit at address t wrapping plus 4) wrapping minus (unsigned 32 bit at address t)
+
+# Whether the `n` bytes at `p` and at `q` are the same (1) or not (0):
+# from 8 bytes on, the last 8 first (texts that differ often differ at the
+# end, as a suffix that is not there does), then 16 bytes a step, then the
+# next 8 when more than 8 are left before the last 8; byte by byte below 8.
+flow same_bytes p as address and q as address and n as signed 64 bit, gives signed 64 bit:
+    unsafe:
+        if n is at least 8:
+            set last to n wrapping minus 8
+            if (signed 64 bit at address (p wrapping plus last)) bit xor (signed 64 bit at address (q wrapping plus last)) is not 0:
+                finish with 0
+            set blocks to n shifted right by 4
+            for each i from 1 to blocks:
+                set at to (i shifted left by 4) wrapping minus 16
+                set first to (signed 64 bit at address (p wrapping plus at)) bit xor (signed 64 bit at address (q wrapping plus at))
+                set second to (signed 64 bit at address (p wrapping plus at wrapping plus 8)) bit xor (signed 64 bit at address (q wrapping plus at wrapping plus 8))
+                if first bit or second is not 0:
+                    finish with 0
+            set done to blocks shifted left by 4
+            if n wrapping minus done is more than 8:
+                if (signed 64 bit at address (p wrapping plus done)) bit xor (signed 64 bit at address (q wrapping plus done)) is not 0:
+                    finish with 0
+            finish with 1
+        for each j from 1 to n:
+            set at_byte to j wrapping minus 1
+            if (unsigned 8 bit at address (p wrapping plus at_byte)) bit xor (unsigned 8 bit at address (q wrapping plus at_byte)) is not 0:
+                finish with 0
+        finish with 1
+
+# Whether the `m` bytes at `q` are somewhere in the `n` bytes at `p`, `m`
+# at most `n` (1) or not (0). Eight places at a time, a place is looked at
+# only where both the first and the last of the `m` bytes are: in a word
+# of the bytes with that byte taken away from each, a byte that is zero.
+# For short texts: past 32 bytes Rust is faster ([contains_long]).
+flow find_bytes p as address and n as signed 64 bit and q as address and m as signed 64 bit, gives signed 64 bit:
+    unsafe:
+        if m is 0:
+            finish with 1
+        set first to unsigned 8 bit at address q
+        set final to unsigned 8 bit at address (q wrapping plus (m wrapping minus 1))
+        set last to n wrapping minus m
+        set ones to 72340172838076673
+        set lows to ones wrapping times 127
+        set by_first to first wrapping times ones
+        set by_final to final wrapping times ones
+        set words to (last wrapping plus 1) shifted right by 3
+        for each w from 1 to words:
+            set at to (w shifted left by 3) wrapping minus 8
+            set x to (signed 64 bit at address (p wrapping plus at)) bit xor by_first
+            set y to (signed 64 bit at address (p wrapping plus (at wrapping plus (m wrapping minus 1)))) bit xor by_final
+            # 128 in each byte of `x` that is zero, and of `y`.
+            set zx to bit not ((((x bit and lows) wrapping plus lows) bit or x) bit or lows)
+            set zy to bit not ((((y bit and lows) wrapping plus lows) bit or y) bit or lows)
+            set both to zx bit and zy
+            if both is not 0:
+                for each j from 1 to 8:
+                    if (both shifted right by ((j shifted left by 3) wrapping minus 1)) bit and 1 is 1:
+                        set k to at wrapping plus (j wrapping minus 1)
+                        set same to run same_bytes with p: p wrapping plus k, q: q, n: m
+                        if same is 1:
+                            finish with 1
+        set done to words shifted left by 3
+        for each j from done wrapping plus 1 to last wrapping plus 1:
+            set k to j wrapping minus 1
+            if (unsigned 8 bit at address (p wrapping plus k)) is first:
+                set same to run same_bytes with p: p wrapping plus k, q: q, n: m
+                if same is 1:
+                    finish with 1
+        finish with 0
+
+# `starts_with` (`f` 0), `ends_with` (1) or `contains` (2) of the texts
+# at `a` and `b` (`k_text_test`; `str::starts_with`, `ends_with`,
+# `contains`).
+flow k_text_test a as address and b as address and f as signed 64 bit, gives signed 64 bit, exported as "k_text_test":
+    unsafe:
+        set na to run text_size with t: a
+        if f is 2 and na is more than 32:
+            finish with run contains_long with a: a, b: b
+        set nb to run text_size with t: b
+        if nb is more than na:
+            finish with 0
+        set pa to run text_bytes with t: a
+        set pb to run text_bytes with t: b
+        if f is 0:
+            finish with run same_bytes with p: pa, q: pb, n: nb
+        if f is 1:
+            finish with run same_bytes with p: pa wrapping plus (na wrapping minus nb), q: pb, n: nb
+        finish with run find_bytes with p: pa, n: na, q: pb, m: nb
+
+# The four digits of `x` (0 to 9999, with zeros before it) as the low
+# four bytes of a word, the first digit in the lowest byte: `x` divided by
+# 10^3 in fixed point (57 bits after the point), each digit the whole
+# part, then the rest times ten. 2^57 / 10^3 is rounded up, which is never
+# off by enough to change a digit below 10^4. Written out, not as a loop:
+# the same machine code as a loop Cranelift would unroll.
+flow four_digits x as signed 64 bit, gives signed 64 bit:
+    unsafe:
+        set point to 144115188075855871
+        set f to x wrapping times 144115188075856
+        set word to 48 wrapping plus (f shifted right by 57)
+        set f to (f bit and point) wrapping times 10
+        set word to word bit or ((48 wrapping plus (f shifted right by 57)) shifted left by 8)
+        set f to (f bit and point) wrapping times 10
+        set word to word bit or ((48 wrapping plus (f shifted right by 57)) shifted left by 16)
+        set f to (f bit and point) wrapping times 10
+        finish with word bit or ((48 wrapping plus (f shifted right by 57)) shifted left by 24)
+
+# The eight digits of `x` (0 to 99999999) as the bytes of a word, as
+# [four_digits] makes them: its first four, then its last four.
+flow eight_digits x as signed 64 bit, gives signed 64 bit:
+    unsafe:
+        set high to run four_digits with x: x div 10000
+        set low to run four_digits with x: x mod 10000
+        finish with high bit or (low shifted left by 32)
+
+# `text_of n` of an integer, into the text at `dst` (`k_text_of_int`;
+# `Text::of_int`): kept in the value when it has 14 characters or fewer
+# (every number of up to 14 digits, or 13 and a sign), else a counted
+# string Rust makes. The characters are the bytes of two words: the digits
+# four and eight at a time ([four_digits], [eight_digits]), the sign before them.
+flow k_text_of_int dst as address and n as signed 64 bit, exported as "k_text_of_int":
+    unsafe:
+        if n is less than -9999999999999 or n is more than 99999999999999:
+            run text_of_long with dst: dst, n: n
+            finish
+        set m to n
+        set sign to 0
+        if n is less than 0:
+            set m to 0 wrapping minus n
+            set sign to 1
+        set digits to 1
+        if m is less than 10000:
+            if m is at least 1000:
+                set digits to 4
+            else if m is at least 100:
+                set digits to 3
+            else if m is at least 10:
+                set digits to 2
+        else if m is less than 100000000:
+            set digits to 5
+            if m is at least 10000000:
+                set digits to 8
+            else if m is at least 1000000:
+                set digits to 7
+            else if m is at least 100000:
+                set digits to 6
+        else:
+            set digits to 9
+            if m is at least 10000000000000:
+                set digits to 14
+            else if m is at least 1000000000000:
+                set digits to 13
+            else if m is at least 100000000000:
+                set digits to 12
+            else if m is at least 10000000000:
+                set digits to 11
+            else if m is at least 1000000000:
+                set digits to 10
+        set low to 0
+        set high to 0
+        if digits is at most 4:
+            set all to run four_digits with x: m
+            set low to all shifted right by ((4 wrapping minus digits) shifted left by 3)
+        else if digits is at most 8:
+            set all to run eight_digits with x: m
+            set low to all shifted right by ((8 wrapping minus digits) shifted left by 3)
+        else:
+            set first to run eight_digits with x: m div 100000000
+            set rest to run eight_digits with x: m mod 100000000
+            set more to (digits wrapping minus 8) shifted left by 3
+            set low to (first shifted right by (64 wrapping minus more)) bit or (rest shifted left by more)
+            set high to rest shifted right by (64 wrapping minus more)
+        if sign is 1:
+            set high to (high shifted left by 8) bit or (low shifted right by 56)
+            set low to (low shifted left by 8) bit or 45
+        set size to digits wrapping plus sign
+        set signed 64 bit at address dst to ((low shifted left by 16) bit or (size shifted left by 8)) bit or size
+        set signed 64 bit at address (dst wrapping plus 8) to (high shifted left by 16) bit or (low shifted right by 48)
+        set signed 64 bit at address (dst wrapping plus 16) to 0
+
+# The `size` bytes at `dst` made zero, as an optional value is before
+# its parts are written.
+flow zero_bytes dst as address and size as signed 64 bit:
+    unsafe:
+        if size is 16:
+            set signed 64 bit at address dst to 0
+            set signed 64 bit at address (dst wrapping plus 8) to 0
+        else:
+            for each k from 1 to size:
+                set unsigned 8 bit at address (dst wrapping plus (k wrapping minus 1)) to 0
+
+# `integer_of t` of the text at `t` into the optional integer at `dst`,
+# of `size` bytes, its flag (1: `missing`) at byte `shape shifted right by
+# 32` and the integer at byte `shape bit and 4294967295`
+# (`k_integer_of`). `number_of` reads a whole number from an optional `-`
+# and digits, with `_` between them, and nothing else: a text with any
+# other byte, or no digit, is `missing` at once; a sign and 1 to 18 digits
+# is read here; the rest (a `_`, 19 digits or more, which may not fit) is
+# read in Rust ([integer_of_slow]).
+flow k_integer_of dst as address and t as address and shape as signed 64 bit and size as signed 64 bit, exported as "k_integer_of":
+    unsafe:
+        set n to run text_size with t: t
+        set p to run text_bytes with t: t
+        set from to 0
+        if n is at least 1 and (unsigned 8 bit at address p) is 45:
+            set from to 1
+        set value to 0
+        set slow to 0
+        if n is from:
+            set slow to 2
+        for each k from from wrapping plus 1 to n:
+            set d to (unsigned 8 bit at address (p wrapping plus (k wrapping minus 1))) wrapping minus 48
+            if (d bit or (9 wrapping minus d)) is less than 0:
+                if d is 47:
+                    set slow to 1
+                else:
+                    run zero_bytes with dst: dst, size: size
+                    set unsigned 8 bit at address (dst wrapping plus (shape shifted right by 32)) to 1
+                    finish
+            set value to (value wrapping times 10) wrapping plus d
+        if slow is 2:
+            run zero_bytes with dst: dst, size: size
+            set unsigned 8 bit at address (dst wrapping plus (shape shifted right by 32)) to 1
+            finish
+        if slow is 1 or n wrapping minus from is more than 18:
+            run integer_of_slow with dst: dst, t: t, shape: shape, size: size
+            finish
+        run zero_bytes with dst: dst, size: size
+        if from is 1:
+            set value to 0 wrapping minus value
+        set signed 64 bit at address (dst wrapping plus (shape bit and 4294967295)) to value
