@@ -1447,6 +1447,12 @@ flow outside_tasks scene as checker.scene and w as statements.walk and value as 
 # address` (`set <kind> at address`, ...), `atomically add`, `atomically
 # swap`, `atomically exchange`; "" for any other name.
 flow raw_op name as text, gives text:
+    set order to run raw_order with name: name
+    if order is not "":
+        set base to run raw_unordered with name: name
+        if base is "fence" or (base starts with "atomically " and base ends with " at address"):
+            finish with run raw_op with name: base
+        finish with ""
     if name is one of "unsafe", "free", "fence", "exported as", "foreign", "allocate bytes aligned to", "bytes at address", "copy bytes from address to address":
         finish with name
     if name starts with "memory size of ":
@@ -1463,10 +1469,27 @@ flow raw_op name as text, gives text:
         finish with "set at address"
     finish with "at address"
 
+# The order an atomic operation or a fence is written with (spec/system.md
+# §14.3), the end of its name after a comma (`fence, acquire`); "" when
+# none is (sequentially consistent).
+flow raw_order name as text, gives text:
+    for each o in "relaxed", "acquire", "release" and "acquire and release":
+        if name ends with ", " + o:
+            finish with o
+    finish with ""
+
+# A raw operation's name without the order it ends with.
+flow raw_unordered name as text, gives text:
+    set order to run raw_order with name: name
+    if order is "":
+        finish with name
+    finish with characters 1 to (length of name - length of order - 2) of name
+
 # The kind or record a raw operation's name holds (`signed 32 bit` in
 # `atomically add to signed 32 bit at address`, `head` in `memory size of
 # head`); "" when it holds none.
-flow raw_subject name as text and op as text, gives text:
+flow raw_subject whole as text and op as text, gives text:
+    set name to run raw_unordered with name: whole
     set prefix to ""
     if op is "memory size of":
         finish with characters 16 to (length of name) of name
@@ -1534,7 +1557,7 @@ flow memory_record scene as checker.scene and w as statements.walk and subject a
 # outside an `unsafe:` block, and the type each gives.
 flow type_of_raw_call scene as checker.scene and w as statements.walk and name as text and op as text and args as list of values.expr and value as values.expr, gives statements.walk:
     set now to w
-    set subject to run raw_subject with name: name, op: op
+    set subject to run raw_subject with whole: name, op: op
     set shown to run raw_shown with op: op, subject: subject
     set span to run values.span_of with scene: scene, value: value
     set place_note to "raw memory is for the runtime: only modules the root project lists under `[permissions] unsafe` hold it (spec/system.md §14.2)"
@@ -1562,6 +1585,9 @@ flow type_of_raw_call scene as checker.scene and w as statements.walk and name a
         set now to run memory_record with scene: scene, w: now, subject: subject, value: value
         set ty to "integer"
     else if op is "fence":
+        set order to run raw_order with name: name
+        if order is "relaxed":
+            set now to run values.err with scene: scene, w: now, code: "E0250", at: span, message: "a fence cannot be `relaxed`", notes: ["a fence is `acquire`, `release`, `acquire and release`, or with no order written, sequentially consistent (spec/system.md §14.3)"]
         set ty to "nothing"
     else if op is "allocate bytes aligned to" or op is "free" or op is "copy bytes from address to address" or op is "bytes at address":
         for each a_2 in args:

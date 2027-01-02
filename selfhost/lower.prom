@@ -5733,6 +5733,11 @@ flow k_result cx as lcx and f as integer and arg as integer and args as list of 
 flow raw_result cx as lcx and code as integer and args as list of integer, gives integer:
     set op to code mod 256
     set more to code div 256
+    # An atomic's or a fence's order, in the third byte (`raw_call`).
+    if op is at least 3 and op is at most 6:
+        if more div 256 is more than 4 or (op is 6 and more div 256 is 1):
+            finish with -1
+        set more to more mod 256
     set int to int of cx
     set n to count of args
     set ints to yes
@@ -5895,7 +5900,7 @@ flow call l as lo and cx as lcx and e as values.expr and at as integer, gives lo
         set byt to run bytes_call with l: l, cx: cx, fname: fname, args: args, first: a0
         if byt is not missing:
             finish with byt otherwise l
-        set raw to run raw_call with l: l, cx: cx, fname: fname, args: args, at: at, first: a0
+        set raw to run raw_call with l: l, cx: cx, whole: fname, args: args, at: at, first: a0
         if raw is not missing:
             finish with raw otherwise l
         set a1 to a0
@@ -6209,8 +6214,21 @@ flow memory_size_named cx as lcx and name as text, gives integer:
 # operation one `KFn::Raw` (55) on its values, its number the operation
 # (`Raw::code`) and its kind; the size of a memory record, a constant;
 # missing for any other name.
-flow raw_call l as lo and cx as lcx and fname as text and args as list of values.expr and at as integer and first as integer, gives lo, optional:
+flow raw_call l as lo and cx as lcx and whole as text and args as list of values.expr and at as integer and first as integer, gives lo, optional:
     set n to count of args
+    # The order of an atomic or a fence (`, release`), in the number's
+    # third byte: 0 sequentially consistent (none written), 1 relaxed, 2
+    # acquire, 3 release, 4 acquire and release.
+    set fname to whole
+    set order to 0
+    set code to 0
+    for each o in "relaxed", "acquire", "release" and "acquire and release":
+        set code to code + 1
+        if whole ends with ", " + o:
+            set order to code
+            set fname to characters 1 to (length of whole - length of o - 2) of whole
+    if order is not 0 and not (fname is "fence" or fname starts with "atomically "):
+        finish with missing
     if fname starts with "memory size of ":
         set size to run memory_size_named with cx: cx, name: characters 16 to (length of fname) of fname
         finish with run konst with l: l, ty: int of cx, kind: 0, n: size, s: ""
@@ -6279,7 +6297,7 @@ flow raw_call l as lo and cx as lcx and fname as text and args as list of values
         finish with missing
     if takes is not n:
         finish with missing
-    set now to run text_id with l: l, s: fname
+    set now to run text_id with l: l, s: whole
     set what to r of now
     set regs to an empty list
     set v to first
@@ -6335,7 +6353,7 @@ flow raw_call l as lo and cx as lcx and fname as text and args as list of values
             set now to run need_int with l: now, cx: cx, r: r of now, what: what
             add r of now to regs
             set v to item (v * 3 + 2) of vi of fl of cx
-    finish with run kernel_or_dyn with l: now, cx: cx, fname: fname, f: 55, arg: op + more * 256, regs: regs
+    finish with run kernel_or_dyn with l: now, cx: cx, fname: whole, f: 55, arg: op + more * 256 + order * 65536, regs: regs
 
 flow fixed_width_value l as lo and cx as lcx and k as integer and e as values.expr and at as integer, gives lo:
     set now to run expr with l: l, cx: cx, e: e, at: at

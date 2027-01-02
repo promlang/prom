@@ -28,7 +28,7 @@
 //! prints the code made.
 
 use super::super::{Flow, Program};
-use crate::runtime::raw::{Raw, Signature};
+use crate::runtime::raw::{Order, Raw, Signature};
 use crate::runtime::tir::{CmpOp, Inst, IntOp, KFn, Konst, Reg, Term};
 use crate::typed::Kind;
 use cranelift_codegen::Context;
@@ -55,6 +55,79 @@ const I8: Type = types::I8;
 /// function (by its place in the names [`link`] gathers).
 const FLOW: u32 = 2;
 const IMPORT: u32 = 3;
+/// A call that is not one: an atomic or a fence in an order Cranelift has
+/// no instruction for (it makes every atomic sequentially consistent),
+/// compiled as a call so that no load or store moves across it, whose
+/// instruction [`machine_code`] writes in its place ([`Ordered`]).
+const ORDERED: u32 = 4;
+
+/// What an [`ORDERED`] call is replaced with: the machine's own
+/// instruction for an atomic add (on `n` in the first register, the
+/// address in the second, the old value to the first, as the call would
+/// give it) or a fence in the order written (spec/system.md §14.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ordered {
+    /// `ldadd` (relaxed), `ldadda` (acquire), `ldaddl` (release) on
+    /// arm64 with the large-system extensions; its word.
+    Arm64(u32),
+    /// A fence that is no instruction, only a place no load or store
+    /// moves across (acquire, release, and both, on x86_64).
+    Nothing,
+}
+
+impl Ordered {
+    /// The number the call is named with.
+    fn index(self) -> u32 {
+        match self {
+            Ordered::Arm64(w) => w,
+            Ordered::Nothing => 0,
+        }
+    }
+
+    fn of_index(n: u32) -> Ordered {
+        match n {
+            0 => Ordered::Nothing,
+            w => Ordered::Arm64(w),
+        }
+    }
+
+    /// For `isa`: the instruction of an atomic add of 64 bits in order
+    /// `o`, when Cranelift's (sequentially consistent: `ldaddal`, or
+    /// `lock xadd`, which is every order on x86_64) is not it.
+    fn add(isa: &dyn TargetIsa, o: Order) -> Option<Ordered> {
+        // `ldadd{,a,l} x0, x0, [x1]`: the A bit is 23, the R bit 22.
+        let w = match o {
+            Order::Relaxed => 0xf820_0020,
+            Order::Acquire => 0xf8a0_0020,
+            Order::Release => 0xf860_0020,
+            Order::SeqCst | Order::AcqRel => return None,
+        };
+        (arm64_lse(isa)).then_some(Ordered::Arm64(w))
+    }
+
+    /// For `isa`: the instruction of a fence in order `o`, when it is not
+    /// Cranelift's full fence (`dmb ish`, `mfence`).
+    fn fence(isa: &dyn TargetIsa, o: Order) -> Option<Ordered> {
+        match (isa.name(), o) {
+            (_, Order::SeqCst | Order::Relaxed) => None,
+            // `dmb ishld`; release is the full `dmb ish`, as Rust makes it.
+            ("aarch64", Order::Acquire) => Some(Ordered::Arm64(0xd503_39bf)),
+            ("x64", _) => Some(Ordered::Nothing),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `isa` is arm64 with the atomics of the large-system extensions
+/// (`ldadd`): else an atomic is Cranelift's, a loop of exclusive loads
+/// and stores, sequentially consistent.
+fn arm64_lse(isa: &dyn TargetIsa) -> bool {
+    isa.name() == "aarch64"
+        && isa
+            .isa_flags()
+            .iter()
+            .any(|f| f.name == "has_lse" && f.as_bool() == Some(true))
+}
 
 /// What kernel code calls at a [`Fixup`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,11 +437,30 @@ fn machine_code(
         eprintln!("bare: {name}\n{}", code.vcode.as_deref().unwrap_or(""));
     }
     let mut fixups = vec![];
+    let mut bytes = code.code_buffer().to_vec();
     for r in code.buffer.relocs() {
         let n = match &r.target {
             RelocTarget::ExternalName(ExternalName::User(n)) => names[*n].clone(),
             other => return Err(format!("{name}: a relocation to {other:?}")),
         };
+        if n.namespace == ORDERED {
+            // The call's instruction replaced with the atomic's or the
+            // fence's: `bl` is a word, `call rel32` five bytes (from the
+            // byte before its offset).
+            let at = r.offset as usize;
+            match (r.kind, Ordered::of_index(n.index)) {
+                (Reloc::Arm64Call, Ordered::Arm64(w)) => {
+                    bytes[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                (Reloc::X86CallPCRel4, Ordered::Nothing) if at >= 1 && bytes[at - 1] == 0xe8 => {
+                    bytes[at - 1..at + 4].copy_from_slice(&[0x0f, 0x1f, 0x44, 0x00, 0x00]);
+                }
+                (kind, how) => {
+                    return Err(format!("{name}: {how:?} at a relocation of kind {kind:?}"));
+                }
+            }
+            continue;
+        }
         let to = match n.namespace {
             FLOW => Callee::Flow(n.index as usize),
             _ => Callee::Import(imports[n.index as usize].clone()),
@@ -386,7 +478,7 @@ fn machine_code(
     }
     let align = u64::from(code.buffer.min_alignment).max(16);
     Ok(Code {
-        bytes: code.code_buffer().to_vec(),
+        bytes,
         align,
         fixups,
     })
@@ -784,9 +876,16 @@ impl Bare<'_, '_> {
                             _ => ins.store(m, x, at, 0),
                         };
                     }
-                    Some(Raw::AtomicAdd(k)) if !k.float && k.width == 8 => {
+                    Some(Raw::AtomicAdd(k, o)) if !k.float && k.width == 8 => {
                         let (n, at) = (self.get(a[0])?, self.get(a[1])?);
                         self.aligned(at, 8);
+                        if let Some(how) = Ordered::add(self.isa, o) {
+                            let mut sig = Sig::new(self.isa.default_call_conv());
+                            sig.params = vec![AbiParam::new(I64), AbiParam::new(I64)];
+                            sig.returns.push(AbiParam::new(I64));
+                            let callee = UserExternalName::new(ORDERED, how.index());
+                            return self.call_to(dst, sig, Some(I64), callee, vec![n, at]);
+                        }
                         let m = MemFlagsData::new();
                         let v = self.b.ins().atomic_rmw(
                             I64,
@@ -797,9 +896,16 @@ impl Bare<'_, '_> {
                         );
                         self.set(dst, v);
                     }
-                    Some(Raw::Fence) => {
-                        self.b.ins().fence();
-                    }
+                    Some(Raw::Fence(o)) => match Ordered::fence(self.isa, o) {
+                        Some(how) => {
+                            let sig = Sig::new(self.isa.default_call_conv());
+                            let callee = UserExternalName::new(ORDERED, how.index());
+                            return self.call_to(dst, sig, None, callee, vec![]);
+                        }
+                        None => {
+                            self.b.ins().fence();
+                        }
+                    },
                     Some(Raw::Foreign(_)) => {
                         let f = signature_in(&self.fl.tir, args)
                             .ok_or_else(|| format!("exported flow `{name}`: a foreign call"))?;

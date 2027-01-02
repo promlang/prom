@@ -1,0 +1,5 @@
+[project]
+name = "unsafe_fence_relaxed"
+
+[permissions]
+unsafe = ["/main"]

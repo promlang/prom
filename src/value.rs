@@ -20,6 +20,10 @@ pub use socket::{Accepted, Listener, Socket};
 pub use stream::{Sink, Source, Standard, State as StreamState, Stream};
 pub use task::{Cell, Channel, Received, Task};
 pub(crate) use text::KeptString;
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+pub(crate) use text::free_string;
+#[cfg(all(test, not(target_arch = "wasm32"), prom_native))]
+pub(crate) use text::live;
 pub use text::{INLINE, TEXT_ASCII_AT, TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text};
 
 /// A value of a prom program.

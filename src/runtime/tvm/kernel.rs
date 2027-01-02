@@ -193,20 +193,20 @@ impl<'p> Runtime<'p, '_> {
                         Err(e) => return fail(e),
                     }
                 }
-                Raw::AtomicAdd(k) | Raw::AtomicSwap(k) => {
+                Raw::AtomicAdd(k, _) | Raw::AtomicSwap(k, _) => {
                     match raw::atomic(op, k, fl.int(fr, a[1]), fl.int(fr, a[0]), 0) {
                         Ok(n) => fl.set_int(fr, dst, n),
                         Err(e) => return fail(e),
                     }
                 }
-                Raw::AtomicExchange(k) => {
+                Raw::AtomicExchange(k, _) => {
                     let (at, x, y) = (fl.int(fr, a[0]), fl.int(fr, a[1]), fl.int(fr, a[2]));
                     match raw::atomic(op, k, at, x, y) {
                         Ok(n) => fl.set_bool(fr, dst, n == 1),
                         Err(e) => return fail(e),
                     }
                 }
-                Raw::Fence => raw::fence(),
+                Raw::Fence(o) => raw::fence(o),
                 Raw::Allocate => match raw::allocate(fl.int(fr, a[0]), fl.int(fr, a[1])) {
                     Ok(n) => fl.set_int(fr, dst, n),
                     Err(e) => return fail(e),

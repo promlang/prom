@@ -1574,7 +1574,7 @@ flow sum_of_bytes b as bytes, gives integer:
 | `<kind> at address a`, `set <kind> at address a to n` | | a value read or stored at an address; a record too (`head at address a`) |
 | `copy n bytes from address a to address b`, `bytes at address a, n of them` | | bytes moved, or copied into a new `bytes` |
 | `address of v` | address | where the bytes of a text or bytes start; `v` is kept until the block ends |
-| `atomically add n to <kind> at address a`, `atomically swap n into ...`, `atomically exchange ... from x to y`, `fence` | | atomics, for memory several threads share |
+| `atomically add n to <kind> at address a`, `atomically swap n into ...`, `atomically exchange ... from x to y`, `fence` | | atomics, for memory several threads share; `, relaxed`, `, acquire`, `, release` or `, acquire and release` after one says its order |
 | `memory size of head` | integer | the size of a memory record in bytes |
 | `foreign flow f ..., named "c_name"` (`, from "library"`) | | a C function, run with `run` |
 | `flow f ..., exported as "name":` | | a flow C calls by name, with machine types only |

@@ -532,7 +532,9 @@ flow that starts it, for a task on a line of its own).
 An operation of raw memory (`runtime::raw::Raw::code`) is n = the
 operation + 256 × m, m a kind of fixed width as above (never with its
 order written, never a float for 3 to 5), a type, or 0 where none is
-said:
+said; for 3 to 6, + 65536 × the memory order written after it (spec/
+system.md §14.3): 0 none (sequentially consistent), 1 `relaxed`, 2
+`acquire`, 3 `release`, 4 `acquire and release` (never 1 for 6):
 
 | Operation | Written | Takes | m |
 |---|---|---|---|

@@ -1744,6 +1744,9 @@ flow raw_statement_follows cur as cursor and verb as text and at as integer, giv
     when verb is "unsafe":
         finish with k is ":"
     when verb is "fence":
+        if k is ",":
+            set order to run atomic_order_at with at: at + 1
+            finish with order is not ""
         finish with k is one of "newline", "dedent", "eof"
     otherwise:
         finish with run value_starts with at: at + 1
@@ -1773,7 +1776,15 @@ flow raw_statement cur as cursor and after as spot and verb as text, gives state
             add value of value to arguments
             set s to next of value
             set e to run end_of with at: at of s - 1
-        set call to run builtin_call with name: verb, word: at, from: start, to: e, arguments: arguments, after: s
+        set name to verb
+        if verb is "fence":
+            set order to run atomic_order_at with at: at + 1
+            if order is not "":
+                set name to "fence, " + order
+                set taken to run atomic_order_size with order: order
+                set s to { at: at + 1 + taken, errors: errors of after }
+                set e to run end_of with at: at of s - 1
+        set call to run builtin_call with name: name, word: at, from: start, to: e, arguments: arguments, after: s
         set ended to run end_of_line with after: next of call
         if not ok of ended:
             finish with run statement_failed with after: next of ended
@@ -3215,6 +3226,34 @@ flow of_phrase cur as cursor and after as spot and whole as text and in_list as 
     set start to run place_of with at: at
     finish with run builtin_call with word: at, from: start, to: { line: end_line of value of value, col: end_col of value of value }, arguments: [value of value], after: next of value
 
+# The order an atomic operation or a fence is written with, after a comma
+# at `at` (spec/system.md §14.3): `relaxed`, `acquire`, `release` or
+# `acquire and release`; "" when none follows (the comma is then another
+# phrase's, as in `with a: ..., b: 2`, or a list's).
+flow atomic_order_at cur as cursor and at as integer, gives text:
+    set comma to run peek with at: at
+    set k to run peek with at: at + 1
+    if comma is not "," or k is not "name":
+        finish with ""
+    set w to run text_at with at: at + 1
+    set k_2 to run peek with at: at + 2
+    if w is "acquire" and k_2 is "and":
+        set release_word to run word_is with at: at + 3, word: "release"
+        set k_3 to run peek with at: at + 4
+        if release_word and k_3 is not ":":
+            finish with "acquire and release"
+        finish with ""
+    if w is one of "relaxed", "acquire", "release" and k_2 is not ":":
+        finish with w
+    finish with ""
+
+# How many tokens an order read by [atomic_order_at] takes, its comma
+# with it.
+flow atomic_order_size order as text, gives integer:
+    if order is "acquire and release":
+        finish with 4
+    finish with 2
+
 # Whether a phrase of raw memory (spec/system.md §14.3) starts at `at`:
 # `allocate`, `atomically`, `memory size of`, or a kind (or a record's
 # name) followed by `at address`.
@@ -3332,7 +3371,18 @@ flow raw_phrase cur as cursor and after as spot and fields as yes/no, gives valu
             add value of x to arguments
             add value of y to arguments
             set final to y
-        finish with run builtin_call with name: name + words of kind + " at address", word: at, from: start, to: { line: end_line of value of final, col: end_col of value of final }, arguments: arguments, after: next of final
+        # The order written after it (`, release`), if any.
+        set order_2 to run atomic_order_at with at: at of next of final
+        set name to name + words of kind + " at address"
+        set to_place to { line: end_line of value of final, col: end_col of value of final }
+        set next_2 to next of final
+        if order_2 is not "":
+            set name to name + ", " + order_2
+            set taken_2 to run atomic_order_size with order: order_2
+            set last_at to at of next of final + taken_2
+            set to_place to run end_of with at: last_at - 1
+            set next_2 to { at: last_at, errors: errors of next of final }
+        finish with run builtin_call with name: name, word: at, from: start, to: to_place, arguments: arguments, after: next_2
     when w is "memory":
         set record to run text_at with at: at + 3
         set k_4 to run peek with at: at + 3

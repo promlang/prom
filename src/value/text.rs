@@ -314,6 +314,8 @@ impl Text {
 
     /// A new counted string, its count as `data` has it, held once.
     fn view_of_new(data: TextData) -> *const TextData {
+        #[cfg(test)]
+        live::made();
         Box::into_raw(Box::new(data))
     }
 
@@ -1143,6 +1145,48 @@ impl Drop for KeptString {
     }
 }
 
+/// Frees the shared string at `d` (what a [`Text`] holds at
+/// [`TEXT_DATA_AT`]) whose last count was given back: for the kernel
+/// written in prom, which counts it (`k_text_drop`, runtime::kfns).
+///
+/// # Safety
+///
+/// `d` is a string made by [`Text::view_of_new`], its count given back
+/// to none, that nothing holds.
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+pub(crate) unsafe fn free_string(d: *const u8) {
+    #[cfg(test)]
+    live::freed();
+    // SAFETY: as the caller promises: made by `Box::into_raw`, freed once.
+    drop(unsafe { Box::from_raw(d as *mut TextData) });
+}
+
+/// For the tests: how many shared strings made by [`Text::view_of_new`]
+/// on this thread are not freed yet, less those freed here that other
+/// threads made (so that a test sees what it leaks, or frees twice).
+#[cfg(test)]
+pub(crate) mod live {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn made() {
+        LIVE.with(|l| l.set(l.get() + 1));
+    }
+
+    pub(super) fn freed() {
+        LIVE.with(|l| l.set(l.get() - 1));
+    }
+
+    /// The strings made and not freed on this thread.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(crate) fn strings() -> isize {
+        LIVE.with(Cell::get)
+    }
+}
+
 impl Clone for Text {
     #[inline(always)]
     fn clone(&self) -> Text {
@@ -1162,6 +1206,8 @@ impl Drop for Text {
             // and with the last the string is freed.
             unsafe {
                 if count::release(&(*self.data).count) {
+                    #[cfg(test)]
+                    live::freed();
                     drop(Box::from_raw(self.data as *mut TextData));
                 }
             }

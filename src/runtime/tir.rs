@@ -1147,9 +1147,9 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
                 Raw::Store(k) => {
                     (n == 2 && is(0, int) && held(k) == Some(args[1])).then(nothing)?
                 }
-                Raw::AtomicAdd(_) | Raw::AtomicSwap(_) => (n == 2 && ints(0)).then_some(int),
-                Raw::AtomicExchange(_) => (n == 3 && ints(0)).then(|| find(Type::YesNo))?,
-                Raw::Fence => (n == 0).then(nothing)?,
+                Raw::AtomicAdd(..) | Raw::AtomicSwap(..) => (n == 2 && ints(0)).then_some(int),
+                Raw::AtomicExchange(..) => (n == 3 && ints(0)).then(|| find(Type::YesNo))?,
+                Raw::Fence(_) => (n == 0).then(nothing)?,
                 Raw::Allocate => (n == 2 && ints(0)).then_some(int),
                 Raw::Free => (n == 1 && ints(0)).then(nothing)?,
                 Raw::Copy => (n == 3 && ints(0)).then(nothing)?,

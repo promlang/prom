@@ -2032,13 +2032,13 @@ fn unsafe_on_every_engine() {
     if c_calls {
         assert_eq!(want.code, Some(0), "{want:?}");
         assert!(
-            want.stdout.contains("9 passed, 0 failed, 0 skipped"),
+            want.stdout.contains("10 passed, 0 failed, 0 skipped"),
             "{want:?}"
         );
     } else {
         assert_eq!(want.code, Some(1), "{want:?}");
         assert!(
-            want.stdout.contains("7 passed, 2 failed, 0 skipped")
+            want.stdout.contains("8 passed, 2 failed, 0 skipped")
                 && want
                     .stdout
                     .contains("calls to C are not available on this system yet"),

@@ -27,6 +27,8 @@ pub(crate) type IntegerOf = unsafe extern "C" fn(*mut u8, *const Text, u64, u64)
 /// `k_concat` (the texts at the second and third addresses lent) and
 /// `k_concat_take` (the second given): `a + b` into the first.
 pub(crate) type Concat = unsafe extern "C" fn(*mut Text, *const Text, *const Text);
+/// `k_text_drop`: the text at the address given back.
+pub(crate) type TextDrop = unsafe extern "C" fn(*mut Text);
 
 /// The kernel functions written in prom, as they are called.
 pub(crate) struct Kernel {
@@ -36,6 +38,9 @@ pub(crate) struct Kernel {
     pub integer_of: IntegerOf,
     pub concat: Concat,
     pub concat_take: Concat,
+    /// Only native code gives texts back through the kernel.
+    #[cfg_attr(any(not(prom_native), target_arch = "wasm32"), allow(dead_code))]
+    pub text_drop: TextDrop,
 }
 
 /// Whether `PROM_KERNEL=rust` puts the Rust functions back.
@@ -56,6 +61,7 @@ pub(crate) fn kernel() -> &'static Kernel {
             integer_of: pick("k_integer_of", rust, rust_integer_of as IntegerOf),
             concat: pick("k_concat", rust, rust_concat as Concat),
             concat_take: pick("k_concat_take", rust, rust_concat_take as Concat),
+            text_drop: pick("k_text_drop", rust, rust_text_drop as TextDrop),
         }
     })
 }
@@ -131,6 +137,25 @@ unsafe extern "C" fn rust_concat_take(dst: *mut Text, a: *const Text, b: *const 
         let t = std::ptr::read(a).concat_taken(&*b);
         std::ptr::write(dst, t);
     }
+}
+
+/// [`TextDrop`] in Rust (`Drop for Text`).
+unsafe extern "C" fn rust_text_drop(t: *mut Text) {
+    // SAFETY: a text given back, as the caller promises.
+    unsafe { std::ptr::drop_in_place(t) }
+}
+
+/// For kernel.prom (`text_free`): frees the shared string at `d`, whose
+/// last count was given back.
+///
+/// # Safety
+///
+/// `d` is the string of a text, which nothing holds any more.
+#[cfg(all(not(target_arch = "wasm32"), prom_native))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prom_kernel_text_free(d: *const u8) {
+    // SAFETY: as the caller promises.
+    unsafe { crate::value::free_string(d) }
 }
 
 /// For kernel.prom (`concat_slow`): [`rust_concat`].
@@ -228,6 +253,7 @@ mod tests {
             "k_integer_of",
             "k_concat",
             "k_concat_take",
+            "k_text_drop",
         ];
         let found: Vec<_> = all.iter().map(|s| crate::selfhost::exported(s)).collect();
         if found.iter().all(Option::is_none) {
@@ -247,6 +273,7 @@ mod tests {
             integer_of: pick("k_integer_of", false, rust_integer_of as IntegerOf),
             concat: pick("k_concat", false, rust_concat as Concat),
             concat_take: pick("k_concat_take", false, rust_concat_take as Concat),
+            text_drop: pick("k_text_drop", false, rust_text_drop as TextDrop),
         })
     }
 
@@ -726,6 +753,181 @@ mod tests {
         assert!(seen > 100_000, "{seen}");
     }
 
+    /// Texts given back (`k_text_drop`): each text of [`kinds`] copied 1 to
+    /// 6 times and the copies given back by prom and by Rust in turn, the
+    /// count of its string after each the same as Rust leaves it; then
+    /// 200,000 strings of every count made and the last holder given back
+    /// by prom (in the value, views, one thread's, shared, never freed,
+    /// empty, huge, not ASCII), none left and none freed twice.
+    #[test]
+    fn text_drop_in_prom_is_the_rust_one() {
+        let Some(prom) = linked() else { return };
+        let all = kinds();
+        let mut drops = 0;
+        for t in &all {
+            let before = count_of(t);
+            for k in 1..=6 {
+                let copies: Vec<_> = (0..k).map(|_| t.clone()).collect();
+                let mut want = count_of(t);
+                for (i, c) in copies.into_iter().enumerate() {
+                    let mut c = std::mem::ManuallyDrop::new(c);
+                    // SAFETY: a copy of `t`, given back once.
+                    unsafe {
+                        match i % 2 {
+                            0 => (prom.text_drop)(&mut *c),
+                            _ => rust_text_drop(&mut *c),
+                        }
+                    }
+                    // One holder less, as `value::count::release` leaves it.
+                    want = match want {
+                        Some(n) if n > 1 => Some(n - 1),
+                        Some(n) if n < -1 => Some(n + 1),
+                        other => other,
+                    };
+                    assert_eq!(count_of(t), want, "{:?} after {i}", t.as_str());
+                    drops += 1;
+                }
+                assert_eq!(count_of(t), before, "{:?}", t.as_str());
+            }
+        }
+        // The last holder, given back by prom: the string freed once.
+        let live = crate::value::live::strings();
+        let mut rng = Rng(11);
+        let big = "ü".repeat(1 << 20);
+        for i in 0..200_000usize {
+            let s = match i % 5 {
+                0 => random(&mut rng, &["a", "é", "語", "😀"], 15 + i % 40),
+                1 => random(&mut rng, &["x"], 15 + i % 300),
+                2 => "a".repeat(15 + i % 17),
+                3 => String::new(),
+                _ if i % 1000 == 4 => big.clone(),
+                _ => random(&mut rng, &["ab", "c"], 1 + i % 30),
+            };
+            let t = Text::new(s.clone());
+            let held = match i % 3 {
+                // One thread's alone: a count of 1.
+                0 if t.is_shared() => {
+                    make_local(&t);
+                    vec![t]
+                }
+                // Several holders, shared between threads, or a view.
+                1 => {
+                    let v = t.chars_range(1, s.chars().count().min(40));
+                    vec![t, v]
+                }
+                _ => vec![t.clone(), t],
+            };
+            for t in held {
+                let mut t = std::mem::ManuallyDrop::new(t);
+                // SAFETY: each held text given back once.
+                unsafe { (prom.text_drop)(&mut *t) };
+                drops += 1;
+            }
+        }
+        let constant = Text::constant("a constant text of more than fourteen bytes");
+        for _ in 0..1000 {
+            let mut t = std::mem::ManuallyDrop::new(constant.clone());
+            // SAFETY: a copy given back once; a constant is never freed.
+            unsafe { (prom.text_drop)(&mut *t) };
+        }
+        assert_eq!(
+            constant.as_str(),
+            "a constant text of more than fourteen bytes"
+        );
+        assert_eq!(
+            crate::value::live::strings(),
+            live,
+            "strings left or freed twice"
+        );
+        assert!(drops > 300_000, "{drops}");
+        eprintln!("text_drop: {} texts, {drops} drops", all.len());
+    }
+
+    /// On arm64 with the large-system extensions, kernel code gives back a
+    /// shared string's count with the release order and fences with the
+    /// acquire one (`ldaddl`, `dmb ishld`), as Rust does, not with
+    /// Cranelift's sequentially consistent `ldaddal` and `dmb ish`
+    /// (`tnative::bare`, `Ordered`).
+    #[test]
+    #[cfg(all(target_arch = "aarch64", target_feature = "lse"))]
+    fn text_drop_in_prom_uses_the_orders_written() {
+        let Some(f) = crate::selfhost::exported("k_text_drop") else {
+            return;
+        };
+        // SAFETY: the function's code, followed by the other kernel code
+        // and the stubs: readable, in words.
+        let words: Vec<u32> = (0..256)
+            .map(|k| unsafe { (f as *const u32).add(k).read_unaligned() })
+            .collect();
+        let ret = words
+            .iter()
+            .rposition(|&w| w == 0xd65f_03c0)
+            .expect("a return");
+        let code = &words[..=ret];
+        assert!(code.contains(&0xf860_0020), "ldaddl x0, x0, [x1]");
+        assert!(code.contains(&0xd503_39bf), "dmb ishld");
+        assert!(
+            !code.iter().any(|&w| w & 0xffe0_fc00 == 0xf8e0_0000),
+            "no ldaddal"
+        );
+        assert!(!code.contains(&0xd503_3bbf), "no dmb ish");
+    }
+
+    /// Strings shared between threads, copied and given back on 8 threads
+    /// at once, half by prom and half by Rust, 100,000 times each: the
+    /// count back where it was, and the last holder, on another thread,
+    /// frees it once.
+    #[test]
+    fn text_drop_in_prom_races_as_rust_does() {
+        let Some(prom) = linked() else { return };
+        let live = crate::value::live::strings();
+        for round in 0..4 {
+            let t = Text::new(format!("a string every thread holds, round {round}, é"));
+            assert!(t.is_shared());
+            let before = count_of(&t);
+            std::thread::scope(|sc| {
+                for k in 0..8 {
+                    let t = &t;
+                    sc.spawn(move || {
+                        for _ in 0..100_000 {
+                            let mut c = std::mem::ManuallyDrop::new(t.clone());
+                            // SAFETY: a copy, given back once.
+                            unsafe {
+                                match k % 2 {
+                                    0 => (prom.text_drop)(&mut *c),
+                                    _ => rust_text_drop(&mut *c),
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            assert_eq!(count_of(&t), before);
+            // Each of 8 threads holds a copy and gives it back, prom giving
+            // back the last: it frees the string.
+            let copies: Vec<_> = (0..8).map(|_| t.clone()).collect();
+            drop(t);
+            let freed: isize = std::thread::scope(|sc| {
+                let threads: Vec<_> = copies
+                    .into_iter()
+                    .map(|c| {
+                        sc.spawn(move || {
+                            let mut t = std::mem::ManuallyDrop::new(c);
+                            // SAFETY: this thread's copy, given back once.
+                            unsafe { (prom.text_drop)(&mut *t) };
+                            crate::value::live::strings()
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|h| h.join().unwrap()).sum()
+            });
+            // Freed once, on one of the threads.
+            assert_eq!(freed, -1, "round {round}");
+        }
+        // Made here, freed on the threads.
+        assert_eq!(crate::value::live::strings(), live + 4);
+    }
+
     /// Nanoseconds a call of `f` on each of `inputs` takes, the best of 15
     /// rounds of `rounds` passes.
     fn time<T>(inputs: &[T], rounds: usize, mut f: impl FnMut(&T) -> i64) -> f64 {
@@ -761,6 +963,7 @@ mod tests {
             integer_of: rust_integer_of,
             concat: rust_concat,
             concat_take: rust_concat_take,
+            text_drop: rust_text_drop,
         });
         let mut rng = Rng(7);
         let long = "héllo, a text longer than what is kept in place, wörld! ".repeat(4);
@@ -950,5 +1153,41 @@ mod tests {
         };
         let (r, p) = (grow_lent(&rust), grow_lent(&prom));
         eprintln!("concat in place, lent      rust {r:7.2} ns  prom {p:7.2} ns");
+        // Texts given back: a view copied and given back (its string
+        // shared between threads, as every text's is); the copy of a string
+        // of one thread; a string made and given back by its last holder.
+        let drop_copy = |k: &Kernel| {
+            time(&views, 20_000, |v| {
+                let mut c = std::mem::ManuallyDrop::new(v.clone());
+                // SAFETY: a copy, given back once.
+                unsafe { (k.text_drop)(&mut *c) };
+                0
+            })
+        };
+        let (r, p) = (drop_copy(&rust), drop_copy(&prom));
+        eprintln!("text_drop     view copied  rust {r:7.2} ns  prom {p:7.2} ns");
+        let local = Text::new("a text of one thread, é and ü in it".to_string());
+        make_local(&local);
+        let drop_local = |k: &Kernel| {
+            time(&[&local], 1_000_000, |v| {
+                let mut c = std::mem::ManuallyDrop::new((*v).clone());
+                // SAFETY: a copy, given back once.
+                unsafe { (k.text_drop)(&mut *c) };
+                0
+            })
+        };
+        let (r, p) = (drop_local(&rust), drop_local(&prom));
+        eprintln!("text_drop     one thread's rust {r:7.2} ns  prom {p:7.2} ns");
+        let strings: Vec<String> = (0..64).map(|k| "x".repeat(15 + k)).collect();
+        let drop_last = |k: &Kernel| {
+            time(&strings, 5_000, |s| {
+                let mut t = std::mem::ManuallyDrop::new(Text::new(s.clone()));
+                // SAFETY: the last holder, given back once.
+                unsafe { (k.text_drop)(&mut *t) };
+                0
+            })
+        };
+        let (r, p) = (drop_last(&rust), drop_last(&prom));
+        eprintln!("text_drop     made, freed  rust {r:7.2} ns  prom {p:7.2} ns");
     }
 }

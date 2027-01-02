@@ -1,0 +1,12 @@
+# expect: E0250
+# A fence orders the loads and stores around it: it is `acquire`,
+# `release`, `acquire and release`, or with no order written sequentially
+# consistent, never `relaxed` (spec/system.md §14.3).
+flow count_up, gives integer:
+    set old to 0
+    unsafe:
+        set a to allocate 8 bytes aligned to 8
+        set old to atomically add 1 to signed 64 bit at address a, relaxed
+        fence, relaxed
+        free a
+    finish with old

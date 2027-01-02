@@ -477,7 +477,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_switch as *const u8,
         k_frame as *const u8,
         k_release as *const u8,
-        k_text_drop as *const u8,
+        kfns.text_drop as *const u8,
         kfns.text_eq as *const u8,
         k_ptr as *const u8,
         k_part_text as *const u8,
@@ -814,11 +814,6 @@ unsafe extern "C" fn k_release(ctx: *mut Ctx, t: u64, b: *mut u8) {
         // SAFETY: its last count was given back just now.
         unsafe { k_free(ctx, t, b) }
     }
-}
-
-unsafe extern "C" fn k_text_drop(p: *mut Text) {
-    // SAFETY: a text given back.
-    unsafe { std::ptr::drop_in_place(p) };
 }
 
 /// [`K::Ptr`]: what generated code does not count itself.

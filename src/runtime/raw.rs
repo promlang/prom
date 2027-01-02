@@ -17,9 +17,86 @@ use super::bytes::IntKind;
 use super::says;
 use crate::value::{Bytes, Value};
 
+/// The order an atomic operation or a fence is written with (spec/system.md
+/// §14.3, `, release`): as Rust's [`std::sync::atomic::Ordering`], none
+/// written being sequentially consistent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    SeqCst,
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+}
+
+impl Order {
+    /// The words of each order, as written after the comma, by code.
+    const WORDS: [&'static str; 4] = ["relaxed", "acquire", "release", "acquire and release"];
+
+    /// The order's number in [`Raw::code`] (its third byte).
+    #[cfg(test)]
+    pub fn code(self) -> u32 {
+        match self {
+            Order::SeqCst => 0,
+            Order::Relaxed => 1,
+            Order::Acquire => 2,
+            Order::Release => 3,
+            Order::AcqRel => 4,
+        }
+    }
+
+    /// The order [`Order::code`] gives that number for.
+    pub fn of_code(c: u32) -> Option<Order> {
+        Some(match c {
+            0 => Order::SeqCst,
+            1 => Order::Relaxed,
+            2 => Order::Acquire,
+            3 => Order::Release,
+            4 => Order::AcqRel,
+            _ => return None,
+        })
+    }
+
+    /// A built-in's name without the order it ends with (`, release`), and
+    /// that order (sequentially consistent when none is written).
+    pub fn split(name: &str) -> (&str, Order) {
+        for (k, w) in Order::WORDS.iter().enumerate() {
+            if let Some(base) = name.strip_suffix(w).and_then(|n| n.strip_suffix(", ")) {
+                return (base, Order::of_code(k as u32 + 1).expect("an order"));
+            }
+        }
+        (name, Order::SeqCst)
+    }
+
+    /// The order of a read, change and write (an `atomically` operation).
+    pub fn rmw(self) -> std::sync::atomic::Ordering {
+        use std::sync::atomic::Ordering as O;
+        match self {
+            Order::SeqCst => O::SeqCst,
+            Order::Relaxed => O::Relaxed,
+            Order::Acquire => O::Acquire,
+            Order::Release => O::Release,
+            Order::AcqRel => O::AcqRel,
+        }
+    }
+
+    /// The order of the load of an exchange that fails: this one without
+    /// its release (as Rust wants it).
+    pub fn failure(self) -> std::sync::atomic::Ordering {
+        use std::sync::atomic::Ordering as O;
+        match self {
+            Order::SeqCst => O::SeqCst,
+            Order::Relaxed | Order::Release => O::Relaxed,
+            Order::Acquire | Order::AcqRel => O::Acquire,
+        }
+    }
+}
+
 /// An operation of raw memory, as the TIR keeps it (`KFn::Raw`): the
 /// operation in the low byte, then the kind of fixed width it reads or
-/// writes (`IntKind::code`), or for a memory record its type.
+/// writes (`IntKind::code`), or for a memory record its type; for an
+/// atomic operation and a fence, the order in the third byte
+/// ([`Order::code`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Raw {
     /// `<kind> at address a`, on the address: an integer, a number for
@@ -29,14 +106,14 @@ pub enum Raw {
     Store(IntKind),
     /// `atomically add n to <kind> at address a`, on `n` and the address:
     /// the old value.
-    AtomicAdd(IntKind),
+    AtomicAdd(IntKind, Order),
     /// `atomically swap n into <kind> at address a`: the old value.
-    AtomicSwap(IntKind),
+    AtomicSwap(IntKind, Order),
     /// `atomically exchange <kind> at address a from x to y`, on the
     /// address, `x` and `y`: whether it held `x` (and now holds `y`).
-    AtomicExchange(IntKind),
-    /// `fence`.
-    Fence,
+    AtomicExchange(IntKind, Order),
+    /// `fence` (never relaxed).
+    Fence(Order),
     /// `allocate n bytes aligned to a`, on `n` and `a`: the address.
     Allocate,
     /// `free a`.
@@ -70,10 +147,10 @@ impl Raw {
         let (op, more) = match self {
             Raw::Load(k) => (1, k.code()),
             Raw::Store(k) => (2, k.code()),
-            Raw::AtomicAdd(k) => (3, k.code()),
-            Raw::AtomicSwap(k) => (4, k.code()),
-            Raw::AtomicExchange(k) => (5, k.code()),
-            Raw::Fence => (6, 0),
+            Raw::AtomicAdd(k, o) => (3, k.code() | (o.code() << 8)),
+            Raw::AtomicSwap(k, o) => (4, k.code() | (o.code() << 8)),
+            Raw::AtomicExchange(k, o) => (5, k.code() | (o.code() << 8)),
+            Raw::Fence(o) => (6, o.code() << 8),
             Raw::Allocate => (7, 0),
             Raw::Free => (8, 0),
             Raw::Copy => (9, 0),
@@ -90,15 +167,28 @@ impl Raw {
     /// The operation [`Raw::code`] gives that number for.
     pub fn of_code(c: u32) -> Option<Raw> {
         let more = c >> 8;
-        let kind = || IntKind::of_code(more).filter(|k| !k.ordered);
+        let kind_in = |m: u32| {
+            IntKind::of_code(m)
+                .filter(|k| !k.ordered)
+                .filter(|_| m < 256)
+        };
+        let kind = || kind_in(more);
         let none = || (more == 0).then_some(());
+        // An atomic's kind (never a float) and order.
+        let atomic = || {
+            let k = kind_in(more & 0xff).filter(|k| !k.float)?;
+            Some((k, Order::of_code(more >> 8)?))
+        };
         Some(match c & 0xff {
             1 => Raw::Load(kind()?),
             2 => Raw::Store(kind()?),
-            3 => Raw::AtomicAdd(kind().filter(|k| !k.float)?),
-            4 => Raw::AtomicSwap(kind().filter(|k| !k.float)?),
-            5 => Raw::AtomicExchange(kind().filter(|k| !k.float)?),
-            6 => none().map(|_| Raw::Fence)?,
+            3 => atomic().map(|(k, o)| Raw::AtomicAdd(k, o))?,
+            4 => atomic().map(|(k, o)| Raw::AtomicSwap(k, o))?,
+            5 => atomic().map(|(k, o)| Raw::AtomicExchange(k, o))?,
+            6 if more & 0xff == 0 => match Order::of_code(more >> 8)? {
+                Order::Relaxed => return None,
+                o => Raw::Fence(o),
+            },
             7 => none().map(|_| Raw::Allocate)?,
             8 => none().map(|_| Raw::Free)?,
             9 => none().map(|_| Raw::Copy)?,
@@ -116,10 +206,16 @@ impl Raw {
     /// ast.md), with the number of values it takes; `address of` is a
     /// field, and a memory record's operations are named by its name, so
     /// neither is here.
-    pub fn of_name(name: &str) -> Option<(Raw, usize)> {
+    pub fn of_name(whole: &str) -> Option<(Raw, usize)> {
         let kind = |w: &str| raw_kind(w);
+        let (name, order) = Order::split(whole);
+        let atomic = name.starts_with("atomically ") && name.ends_with(" at address");
+        if order != Order::SeqCst && name != "fence" && !atomic {
+            return None;
+        }
         Some(match name {
-            "fence" => (Raw::Fence, 0),
+            "fence" if order == Order::Relaxed => return None,
+            "fence" => (Raw::Fence(order), 0),
             "allocate bytes aligned to" => (Raw::Allocate, 2),
             "free" => (Raw::Free, 1),
             "copy bytes from address to address" => (Raw::Copy, 3),
@@ -129,11 +225,11 @@ impl Raw {
             _ => {
                 let w = name.strip_suffix(" at address")?;
                 if let Some(w) = w.strip_prefix("atomically add to ") {
-                    (Raw::AtomicAdd(kind(w).filter(|k| !k.float)?), 2)
+                    (Raw::AtomicAdd(kind(w).filter(|k| !k.float)?, order), 2)
                 } else if let Some(w) = w.strip_prefix("atomically swap into ") {
-                    (Raw::AtomicSwap(kind(w).filter(|k| !k.float)?), 2)
+                    (Raw::AtomicSwap(kind(w).filter(|k| !k.float)?, order), 2)
                 } else if let Some(w) = w.strip_prefix("atomically exchange ") {
-                    (Raw::AtomicExchange(kind(w).filter(|k| !k.float)?), 3)
+                    (Raw::AtomicExchange(kind(w).filter(|k| !k.float)?, order), 3)
                 } else if let Some(w) = w.strip_prefix("set ") {
                     (Raw::Store(kind(w)?), 2)
                 } else {
@@ -219,15 +315,20 @@ fn misaligned(k: IntKind, a: i64) -> String {
     )
 }
 
-/// The atomics (`AtomicAdd`, `AtomicSwap`, `AtomicExchange`), sequentially
-/// consistent: the old value, or for an exchange 1 when it held `x`.
+/// The atomics (`AtomicAdd`, `AtomicSwap`, `AtomicExchange`), in the order
+/// each is written with: the old value, or for an exchange 1 when it held
+/// `x`.
 ///
 /// # Safety
 /// `a` is the address of `k.width` bytes that every thread reaching them
 /// reaches atomically.
 pub unsafe fn atomic(op: Raw, k: IntKind, a: i64, x: i64, y: i64) -> Result<i64, String> {
-    use std::sync::atomic::Ordering::SeqCst;
     use std::sync::atomic::{AtomicI8, AtomicI16, AtomicI32, AtomicI64};
+    let order = match op {
+        Raw::AtomicAdd(_, o) | Raw::AtomicSwap(_, o) | Raw::AtomicExchange(_, o) => o,
+        _ => Order::SeqCst,
+    };
+    let (rmw, failure) = (order.rmw(), order.failure());
     if a % i64::from(k.width) != 0 {
         return Err(misaligned(k, a));
     }
@@ -241,7 +342,7 @@ pub unsafe fn atomic(op: Raw, k: IntKind, a: i64, x: i64, y: i64) -> Result<i64,
     };
     let (x, y) = (
         fit(x)?,
-        if matches!(op, Raw::AtomicExchange(_)) {
+        if matches!(op, Raw::AtomicExchange(..)) {
             fit(y)?
         } else {
             0
@@ -254,12 +355,9 @@ pub unsafe fn atomic(op: Raw, k: IntKind, a: i64, x: i64, y: i64) -> Result<i64,
             ($at:ty, $t:ty) => {{
                 let at = <$at>::from_ptr(p as *mut $t);
                 match op {
-                    Raw::AtomicAdd(_) => i64::from(at.fetch_add(x as $t, SeqCst)),
-                    Raw::AtomicSwap(_) => i64::from(at.swap(x as $t, SeqCst)),
-                    _ => i64::from(
-                        at.compare_exchange(x as $t, y as $t, SeqCst, SeqCst)
-                            .is_ok(),
-                    ),
+                    Raw::AtomicAdd(..) => i64::from(at.fetch_add(x as $t, rmw)),
+                    Raw::AtomicSwap(..) => i64::from(at.swap(x as $t, rmw)),
+                    _ => i64::from(at.compare_exchange(x as $t, y as $t, rmw, failure).is_ok()),
                 }
             }};
         }
@@ -270,7 +368,7 @@ pub unsafe fn atomic(op: Raw, k: IntKind, a: i64, x: i64, y: i64) -> Result<i64,
             _ => on!(AtomicI64, i64),
         }
     };
-    if matches!(op, Raw::AtomicExchange(_)) {
+    if matches!(op, Raw::AtomicExchange(..)) {
         return Ok(old);
     }
     // The old value as the kind reads it: unsigned when the kind is.
@@ -288,9 +386,13 @@ pub unsafe fn atomic(op: Raw, k: IntKind, a: i64, x: i64, y: i64) -> Result<i64,
     Ok(old)
 }
 
-/// `fence`: a full memory fence.
-pub fn fence() {
-    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+/// `fence`, in the order written (a full fence when none is; never
+/// relaxed, which the checker refuses).
+pub fn fence(order: Order) {
+    match order {
+        Order::Relaxed => {}
+        o => std::sync::atomic::fence(o.rmw()),
+    }
 }
 
 /// What [`allocate`] keeps before the memory it gives: its size and
@@ -666,14 +768,14 @@ pub fn dyn_call(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
                     store(k, int(0)?, &raw);
                     Value::Missing
                 }
-                Raw::AtomicAdd(k) | Raw::AtomicSwap(k) => {
+                Raw::AtomicAdd(k, _) | Raw::AtomicSwap(k, _) => {
                     Value::Int(atomic(op, k, int(1)?, int(0)?, 0)?)
                 }
-                Raw::AtomicExchange(k) => {
+                Raw::AtomicExchange(k, _) => {
                     Value::Bool(atomic(op, k, int(0)?, int(1)?, int(2)?)? == 1)
                 }
-                Raw::Fence => {
-                    fence();
+                Raw::Fence(o) => {
+                    fence(o);
                     Value::Missing
                 }
                 Raw::Allocate => Value::Int(allocate(int(0)?, int(1)?)?),
@@ -759,14 +861,29 @@ mod tests {
             "atomically add to signed 64 bit at address",
             "atomically swap into unsigned 32 bit at address",
             "atomically exchange address at address",
+            "fence, acquire",
+            "fence, release",
+            "fence, acquire and release",
+            "atomically add to signed 64 bit at address, relaxed",
+            "atomically add to signed 64 bit at address, release",
+            "atomically swap into unsigned 8 bit at address, acquire",
+            "atomically exchange address at address, acquire and release",
         ] {
             let (op, _) = Raw::of_name(name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(Raw::of_code(op.code()), Some(op), "{name}");
         }
+        assert_eq!(
+            Raw::of_name("atomically add to signed 64 bit at address, release"),
+            Some((Raw::AtomicAdd(kind("signed 64 bit"), Order::Release), 2))
+        );
         for name in [
             "atomically add to float 64 bit at address",
             "signed 32 bit little endian at address",
             "head at address",
+            "fence, relaxed",
+            "free, release",
+            "signed 64 bit at address, acquire",
+            "atomically add to signed 64 bit at address, sequentially",
         ] {
             assert!(Raw::of_name(name).is_none(), "{name}");
         }
@@ -776,6 +893,11 @@ mod tests {
         );
         assert_eq!(Raw::of_code(16), None);
         assert_eq!(Raw::of_code(6 | (1 << 8)), None);
+        // A fence is never relaxed; no order past acquire and release; no
+        // order on anything but an atomic or a fence.
+        assert_eq!(Raw::of_code(6 | (1 << 16)), None);
+        assert_eq!(Raw::of_code(3 | (8 << 8) | (5 << 16)), None);
+        assert_eq!(Raw::of_code(1 | (8 << 8) | (1 << 16)), None);
     }
 
     #[test]
@@ -832,9 +954,15 @@ mod tests {
             store(u, a + 8, &(-1i64).to_ne_bytes());
             assert!(load(u, a + 8).is_err());
             let w = kind("signed 64 bit");
-            assert_eq!(atomic(Raw::AtomicAdd(w), w, a + 16, 5, 0), Ok(0));
-            assert_eq!(atomic(Raw::AtomicAdd(w), w, a + 16, 1, 0), Ok(5));
-            assert!(atomic(Raw::AtomicAdd(w), w, a + 17, 1, 0).is_err());
+            assert_eq!(
+                atomic(Raw::AtomicAdd(w, Order::SeqCst), w, a + 16, 5, 0),
+                Ok(0)
+            );
+            assert_eq!(
+                atomic(Raw::AtomicAdd(w, Order::SeqCst), w, a + 16, 1, 0),
+                Ok(5)
+            );
+            assert!(atomic(Raw::AtomicAdd(w, Order::SeqCst), w, a + 17, 1, 0).is_err());
             free(a);
         }
         assert!(allocate(8, 3).is_err());

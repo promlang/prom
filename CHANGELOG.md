@@ -8,6 +8,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Orders for atomics (PROM-199, M12 S12; spec/system.md §14.3): an
+  atomic or a fence in `unsafe:` may say its memory order after a comma,
+  `atomically add 1 to signed 64 bit at address c, release`, `fence,
+  acquire` (`relaxed`, `acquire`, `release`, `acquire and release`; none
+  written is sequentially consistent, as before; `fence, relaxed` is
+  E0250). With it, giving back a text in native code (`k_text_drop`) is
+  written in prom, as fast as the Rust it replaces.
 - More of the kernel in prom (PROM-196, M12 S11; spec/system.md
   §14.4, spec/typed.md §6.99): `starts with`, `ends with` and `contains`
   on texts, `text of` an integer and reading an integer from a text are

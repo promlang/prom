@@ -450,3 +450,32 @@ flow k_concat_take dst as address and a as address and b as address, exported as
             set done to run concat_short with dst: dst, a: a, b: b
         if done is 0:
             run concat_take_slow with dst: dst, a: a, b: b
+
+# What the kernel asks of Rust to free a shared string (its storage stays
+# Rust's until the memory of system.md §17 S12 is written in prom).
+foreign flow text_free d as address, named "prom_kernel_text_free"
+
+# The text at `t` given back (`k_text_drop`; `Drop for Text`): a view
+# gives back one count of its shared string, as `value::count::release`
+# does, and the last frees it. A count above zero is one thread's (a
+# plain store); below zero the string is shared between threads, and
+# its count is changed atomically, with the release order, and the
+# acquire fence for the last holder, so that what the other threads
+# wrote is seen before it is freed; zero is a string never freed.
+flow k_text_drop t as address, exported as "k_text_drop":
+    unsafe:
+        set d to address at address (t wrapping plus 16)
+        if d is 0:
+            finish
+        set n to signed 64 bit at address d
+        if n is more than 1:
+            set signed 64 bit at address d to n wrapping minus 1
+            finish
+        if n is 1:
+            run text_free with d: d
+            finish
+        if n is less than 0:
+            set old to atomically add 1 to signed 64 bit at address d, release
+            if old wrapping plus 1 is 0:
+                fence, acquire
+                run text_free with d: d

@@ -1725,6 +1725,7 @@ block head has, in memory:
 | `bytes at address a, n of them` | bytes | `n` bytes copied into a new value |
 | `atomically add n to <int-kind> at address a` | integer | the old value; also `atomically swap` and `atomically exchange a from x to y` (compare and swap, gives yes/no) |
 | `fence` | | a full memory fence |
+| `..., relaxed`, `..., acquire`, `..., release`, `..., acquire and release` after an atomic or `fence` | | the order it is made in, as C's and Rust's memory orders; none written is sequentially consistent (a fence is never `relaxed`) |
 | `run f with ...` where `f` is a `foreign` flow | as declared | a call to C |
 
 Arithmetic on addresses is `integer` arithmetic (`a + 8`): an address is a
@@ -1802,14 +1803,15 @@ Grammar:
 <stmt>   ::= ... | unsafe : <block>
            | set <int-kind> at address <value> to <value>
            | set <name> at address <value> to <value>
-           | free <value> | fence
+           | free <value> | fence [, <order>]
            | copy <value2> bytes from address <value> to address <value>
 <value1> ::= ... | allocate <value2> bytes aligned to <value2>
            | <int-kind> at address <value2> | <name> at address <value2>
            | address of <value1> | bytes at address <value2>, <value2> of them
-           | atomically (add <value2> to | swap <value2> into) <int-kind> at address <value2>
-           | atomically exchange <int-kind> at address <value2> from <value2> to <value2>
+           | atomically (add <value2> to | swap <value2> into) <int-kind> at address <value2> [, <order>]
+           | atomically exchange <int-kind> at address <value2> from <value2> to <value2> [, <order>]
            | memory size of <name>
+<order>  ::= relaxed | acquire | release | acquire and release
 ```
 
 *As built (S10)*, where the design left a choice, was silent, or said two
@@ -1936,6 +1938,27 @@ things (typed.md §6.95 has the rest):
   addresses and words, where the difference matters.
 - `PROM_BARE_WHY=1` when prom is built says why a flow of kernel.prom
   cannot be kernel code; `PROM_BARE_DISASM=1` prints the code made.
+
+*As built (S12)*, one part per PR (typed.md §6.101 on has the rest):
+
+- **Orders of atomics (PROM-199).** An atomic or a fence may be followed
+  by its order after a comma: `atomically add 1 to signed 64 bit at
+  address c, release`, `fence, acquire`. The words are read as part of
+  the phrase only where an order word follows the comma and no `:` follows
+  it, so `run f with a: x, b: y` and lists read as before (a list item
+  named `relaxed` after an atomic is written in brackets). The built-in's
+  name ends with the order (`..., release`); the TIR keeps it in the third
+  byte of the operation's number (spec/tir-codec.md §7.4). `fence,
+  relaxed` is E0250. The VM and a flow run with every value `dyn` use
+  Rust's orders; kernel code (`tnative::bare`) the machine's instruction
+  for each on arm64 with the large-system extensions (`ldadd`, `ldadda`,
+  `ldaddl`, `dmb ishld`), and on x86_64 no instruction for an ordered
+  fence (as Rust); an order Cranelift has no instruction for (on other
+  machines) is made sequentially consistent, which is stronger.
+- **`k_text_drop` in prom (PROM-199).** A text given back, as `value::
+  count` counts it: a plain store above zero, the release order below it
+  and the acquire fence for the last holder; the string is freed by Rust
+  (`prom_kernel_text_free`) until its storage moves.
 
 ---
 

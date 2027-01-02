@@ -84,6 +84,32 @@ flow atomics, gives list of integer:
         free a
     finish with out
 
+# The atomics in the orders written after them, and fences: a count
+# given back as `value::count` gives it (release, then acquire for the
+# last holder), then each order once.
+flow ordered, gives list of integer:
+    set out to an empty list
+    unsafe:
+        set a to allocate 16 bytes aligned to 8
+        set signed 64 bit at address a to -2
+        add atomically add 1 to signed 64 bit at address a, release to out
+        set old to atomically add 1 to signed 64 bit at address a, release
+        if old is -1:
+            fence, acquire
+            add 1 to out
+        add atomically add 5 to signed 64 bit at address a, relaxed to out
+        add atomically add 1 to signed 64 bit at address a, acquire to out
+        add atomically add 1 to signed 64 bit at address a, acquire and release to out
+        add atomically swap 3 into unsigned 32 bit at address a + 8, relaxed to out
+        set ok to atomically exchange unsigned 32 bit at address a + 8 from 3 to 4, acquire
+        if ok:
+            add unsigned 32 bit at address a + 8 to out
+        fence, release
+        fence, acquire and release
+        fence
+        free a
+    finish with out
+
 # The bytes of a text, copied out of where they are.
 flow bytes_of_text t as text, gives text:
     set out to empty bytes
@@ -124,6 +150,9 @@ test "a memory record" for record_copy:
 
 test "atomics" for atomics:
     expect result: 40, 42, 1, 0 and 9
+
+test "atomics in orders" for ordered:
+    expect result: -2, 1, 0, 5, 6, 0 and 4
 
 test "bytes at an address" for bytes_of_text:
     t: "héllo, a text longer than the bytes kept in place"

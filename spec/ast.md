@@ -297,7 +297,9 @@ Notes:
   `fence`, `copy bytes from address to address`, `bytes at address`,
   `<kind> at address`, `set <kind> at address`, `<record> at address`,
   `atomically add to <kind> at address`, `memory size of <record>`, ...),
-  and `address of v` is the field `address` of `v`.
+  an atomic's or a fence's order ending the name after a comma
+  (`atomically add to signed 64 bit at address, release`, `fence,
+  acquire`), and `address of v` is the field `address` of `v`.
 
 Example: `use /support/billing as b`
 
