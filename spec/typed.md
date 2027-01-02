@@ -17750,6 +17750,157 @@ builds of 4d8a4da and of this change: 29,748 commands (3,504 traces).
   and exit code, apart from the name of the trace file.
 - `scripts/wasm-vm.sh` passes.
 
+### 6.101. Orders of atomics, and texts given back in prom (M12 S12 part 1, PROM-199)
+
+The first part of the twelfth step of the system layer (spec/system.md
+§17, *As built (S12)*): what the memory written in prom needs first, the
+orders of its atomics, and the first counting function in prom.
+
+**Why first.** Every string a text is made with is shared between
+threads (its count below zero, `value::count`), so giving a text back
+is an atomic add. Rust makes it with the release order, and an acquire
+fence for the last holder only; prom's atomics were all sequentially
+consistent, which on arm64 is `ldaddal` and a full `dmb ish`. A copy and
+a drop of a shared count, measured alone in Rust: 10.0 ns with Rust's
+orders, 14.4 ns sequentially consistent. That is why S11 left
+`k_text_drop` in Rust (§6.100), and every count of S12 would pay it.
+
+**Orders** (spec/system.md §14.3). `atomically add n to <kind> at
+address a, release`, `atomically swap ... , relaxed`, `atomically
+exchange ... from x to y, acquire and release`, `fence, acquire`: the
+order after a comma, one of `relaxed`, `acquire`, `release`, `acquire and
+release`; none written is sequentially consistent, as before. The
+parser reads the order as part of the phrase only where an order word
+follows the comma and no `:` follows it (so a named argument `relaxed:`
+and the commas of `with` read as before). The built-in's name ends with
+`, <order>`; the checker strips it to find the operation, and says E0250
+for `fence, relaxed` (a fence orders nothing without an order). lower.prom
+keeps the order in the third byte of `KFn::Raw`'s number
+(spec/tir-codec.md §7.4); `runtime::raw::Order` reads it back.
+
+- **The VM and every value `dyn`**: Rust's own orders
+  (`Ordering::Relaxed` and so on; an exchange that fails loads with the
+  order less its release, as Rust wants).
+- **Kernel code** (`tnative::bare`): Cranelift has one order for its
+  atomics, sequentially consistent. An ordered add of 64 bits, or an
+  ordered fence, is compiled as a call (so that no load or store moves
+  across it, and the registers are those of the C calling convention:
+  `n` in the first, the address in the second, the old value back in
+  the first), named in a namespace of its own (`ORDERED`), and
+  `machine_code` writes the machine's instruction over the call:
+  `ldadd`, `ldadda`, `ldaddl x0, x0, [x1]` and `dmb ishld` on arm64 with
+  the large-system extensions; on x86_64, `lock xadd` is every order, and
+  an ordered fence is no instruction (a 5-byte `nop` where the call was).
+  Elsewhere (arm64 without the extensions) the order is Cranelift's,
+  sequentially consistent, which is stronger.
+
+**What moved.** `k_text_drop` (a text given back, the kernel's
+`TextDrop`; `Drop for Text`) is in `selfhost/kernel.prom`, as
+`value::count::release` counts: above one a plain store, one frees, below
+zero `atomically add 1 ..., release` and, for the last holder, `fence,
+acquire`, zero nothing. Freeing the string stays Rust
+(`prom_kernel_text_free`) until the strings' storage moves. The kernel's
+table holds it for native code; the VM and the value layer give texts
+back where Rust drops them, as before.
+
+**The same answers** (`runtime/kfns.rs`, debug and release):
+
+- `text_drop_in_prom_is_the_rust_one`: each text of §6.100's set
+  copied 1 to 6 times and given back by prom and Rust in turn, the count after each what `value::count` leaves; then 200,000
+  strings (all ASCII, characters of 2 to 4 bytes, one of 1 MB of `ü`,
+  empty, 15 to 314 bytes), held once by one thread (count 1), shared
+  (below zero), by a view and its string, or twice, the last holder given
+  back by prom; a constant given back 1,000 times. No string left, none
+  freed twice: a count of strings made and freed per thread (`value::text::live`,
+  in the tests) is back where it was.
+- `text_drop_in_prom_races_as_rust_does`: a shared string copied and
+  given back 100,000 times on each of 8 threads at once, half by prom,
+  half by Rust, four times; the count back where it was; then 8 copies
+  given back on 8 threads by prom: freed exactly once.
+- `text_drop_in_prom_uses_the_orders_written` (arm64): its code has
+  `ldaddl` and `dmb ishld`, and no `ldaddal` or `dmb ish`.
+- tests/fixtures/offline/unsafe: every order of each atomic and fence,
+  the same on the VM, every value `dyn`, native code and native code with
+  the Rust kernel; tests/fixtures/errors/unsafe_fence_relaxed: E0250.
+
+**Speed of each function** (`kernel_speed`, ns a call through a
+pointer, best of 15 rounds, release build, macOS arm64, two runs).
+
+| `k_text_drop` | Rust | prom |
+|---|---|---|
+| a view copied and given back (its string shared) | 7.30, 7.20 | 7.25, 7.27 |
+| a copy of a string of one thread given back | 4.15, 4.18 | 4.16, 4.14 |
+| a string made and given back by its last holder | 39.61, 38.39 | 40.43, 39.62 |
+
+The last row is `Text::new` and freeing the string, mostly the
+allocator's: prom frees it by a call to Rust, about 1 ns more (2 to 3%)
+on that path only, which goes when the strings' storage is written in
+prom (the next parts of S12). The same machine code with Cranelift's
+`ldaddal` and `dmb ish` in place of the ordered ones is what S11
+measured: 12.99 ns against Rust's 10.42 for the first row.
+
+**Whole programs** (CPU ms, medians of 21 runs in random order): 5
+million views of a shared text made and given back, and copies of it
+(`set v to characters start to 50 of line`, `set w to line`): native
+code 52.3 on main, 52.1 with this change (63.6 with `PROM_KERNEL=rust`,
+whose other kernel functions are Rust too); on the VM 133.1 and 133.4.
+
+**Speed of the default path.** Release builds, macOS arm64, medians of 31
+runs in random order, warm caches (the last row: empty caches, a copy of
+selfhost/), load average 9 to 13 on 10 cores.
+
+| ms | main | this change | CPU main | CPU this change |
+|---|---|---|---|---|
+| `--version` | 5.16 | 5.11 | 3.03 | 3.11 |
+| `check examples/shop` | 6.34 | 6.21 | 5.00 | 4.92 |
+| `check selfhost` | 66.54 | 66.49 | 77.65 | 77.18 |
+| `test examples/shop --offline` | 6.46 | 6.42 | 5.91 | 5.75 |
+| `run examples/reply --offline` | 6.52 | 6.52 | 5.37 | 5.38 |
+| `ast selfhost/parser.prom` | 38.04 | 38.43 | 34.55 | 34.89 |
+| `test examples --offline` | 7.92 | 7.74 | 7.64 | 7.36 |
+| VM: `check selfhost` | 65.63 | 66.78 | 77.27 | 77.68 |
+| VM: `test examples/shop --offline` | 6.43 | 6.57 | 5.54 | 5.50 |
+| VM: `run examples/reply --offline` | 6.67 | 6.57 | 5.46 | 5.37 |
+| VM: `test examples --offline` | 7.60 | 7.99 | 7.36 | 7.44 |
+| `run lexer.prom`, empty caches | 174.22 | 174.52 | 265.25 | 267.77 |
+
+Again, 61 runs (wall, CPU): `--version` 4.71 / 4.76, 2.93 / 2.98; VM
+`test examples --offline` 7.32 / 7.47, 7.36 / 7.31; VM `test
+examples/shop --offline` 6.07 / 6.17, 5.49 / 5.33; `test examples
+--offline` 7.15 / 7.18, 7.13 / 7.29; `run lexer.prom`, empty caches
+170.62 / 173.12, 265.03 / 264.11: within what the same binary moves
+between series (§6.100).
+
+**Memory** (max RSS, medians of 5): `check selfhost` with empty caches
+143.9 MB on main, 144.4 MB here (runs spread from 134 to 147 MB on
+each); `run lexer.prom` with empty caches 238.8 and 235.2 MB; the
+program above 8.2 and 8.2 MB.
+
+**Sizes** (against 0b6e915).
+
+| | main | this change | change |
+|---|---|---|---|
+| `prom` | 14,517,328 B | 14,570,704 B | +53,376 (+0.37%) |
+| `prom`, stripped | 13,283,480 B | 13,333,080 B | +49,600 (+0.37%) |
+| seed | 3,159,886 B | 3,171,750 B | +11,864 (+0.4%) |
+| seed, brotli | 720,836 B | 723,989 B | +3,153 (+0.4%) |
+| playground (`wasm-opt -Oz`) | 2,404,707 B | 2,412,428 B | +7,721 (+0.3%) |
+| playground, brotli | 828,300 B | 831,258 B | +2,958 (+0.36%) |
+
+The selfhost programs grow with the parser's, checker's and lowering's
+flows for orders; prom carries their code and image.
+
+**The same answers as main.** `check`, `test` (offline, with fakes,
+estimated), `run` (no input, a missing flow, a text), `trace` and
+`replay` of every file of the repository and of v0.9.0, v0.12.0 and
+v0.15.0, on the VM and native code, with and without every value `dyn`:
+29,748 commands (3,501 traces), 172 differing, all in
+tests/fixtures/offline and all in which traces were written, the exit
+codes and outputs the same (the `.prom-traces` race of that folder, whose
+runs share it). `prom build` of every file of those trees and the
+executable run: 618 files, 97 built, 609 the same the first time; the 9
+others the same when run again (timing under a load of 12).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
