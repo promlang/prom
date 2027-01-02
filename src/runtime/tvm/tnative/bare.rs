@@ -847,26 +847,7 @@ impl Bare<'_, '_> {
                     Some(Raw::Store(k)) if !k.float => {
                         let (at, x) = (self.get(a[0])?, self.get(a[1])?);
                         // A value that does not fit the kind is refused.
-                        let w = i64::from(k.width) * 8;
-                        let bad = match (w, k.signed) {
-                            (64, true) => None,
-                            (64, false) => {
-                                Some(self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0))
-                            }
-                            (_, true) => {
-                                let up = self.b.ins().ishl_imm_u(x, 64 - w);
-                                let back = self.b.ins().sshr_imm_u(up, 64 - w);
-                                Some(self.b.ins().icmp(IntCC::NotEqual, back, x))
-                            }
-                            (_, false) => Some(self.b.ins().icmp_imm_u(
-                                IntCC::UnsignedGreaterThan,
-                                x,
-                                (1i64 << w) - 1,
-                            )),
-                        };
-                        if let Some(bad) = bad {
-                            self.trap_if(bad);
-                        }
+                        self.fits(x, k);
                         let m = MemFlagsData::new();
                         let ins = self.b.ins();
                         match k.width {
@@ -895,6 +876,30 @@ impl Bare<'_, '_> {
                             n,
                         );
                         self.set(dst, v);
+                    }
+                    // A swap and an exchange are Cranelift's, sequentially
+                    // consistent whatever order is written (which is never
+                    // weaker): they are not on any fast path of the kernel.
+                    Some(Raw::AtomicSwap(k, _)) if !k.float && k.width == 8 => {
+                        let (x, at) = (self.get(a[0])?, self.get(a[1])?);
+                        self.aligned(at, 8);
+                        let m = MemFlagsData::new();
+                        let v = self.b.ins().atomic_rmw(
+                            I64,
+                            m,
+                            cranelift_codegen::ir::AtomicRmwOp::Xchg,
+                            at,
+                            x,
+                        );
+                        self.set(dst, v);
+                    }
+                    Some(Raw::AtomicExchange(k, _)) if !k.float && k.width == 8 => {
+                        let (at, x, y) = (self.get(a[0])?, self.get(a[1])?, self.get(a[2])?);
+                        self.aligned(at, 8);
+                        let m = MemFlagsData::new();
+                        let old = self.b.ins().atomic_cas(m, at, x, y);
+                        let same = self.b.ins().icmp(IntCC::Equal, old, x);
+                        self.set(dst, same);
                     }
                     Some(Raw::Fence(o)) => match Ordered::fence(self.isa, o) {
                         Some(how) => {
@@ -931,6 +936,29 @@ impl Bare<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Traps unless integer `x` fits kind `k` (as a store or a C function
+    /// of that kind wants it).
+    fn fits(&mut self, x: V, k: crate::runtime::bytes::IntKind) {
+        let w = i64::from(k.width) * 8;
+        let bad = match (w, k.signed) {
+            (64, true) => None,
+            (64, false) => Some(self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0)),
+            (_, true) => {
+                let up = self.b.ins().ishl_imm_u(x, 64 - w);
+                let back = self.b.ins().sshr_imm_u(up, 64 - w);
+                Some(self.b.ins().icmp(IntCC::NotEqual, back, x))
+            }
+            (_, false) => Some(self.b.ins().icmp_imm_u(
+                IntCC::UnsignedGreaterThan,
+                x,
+                (1i64 << w) - 1,
+            )),
+        };
+        if let Some(bad) = bad {
+            self.trap_if(bad);
+        }
     }
 
     /// Traps unless `at` is a multiple of `n`, as an atomic wants.
@@ -1008,24 +1036,45 @@ impl Bare<'_, '_> {
     }
 
     /// `dst = ` the C function `f` (a `foreign` flow's) of `args`, through
-    /// its stub: inputs and what it gives of 64 bits, or addresses, from
-    /// the C library or prom; anything else is refused.
-    fn call_import(&mut self, dst: Reg, f: &Signature, args: Vec<V>) -> Result<(), String> {
+    /// its stub: inputs and what it gives integers of 8 to 64 bits, or
+    /// addresses, from the C library or prom; anything else is refused. An
+    /// input that does not fit its kind stops the process, as a store of it
+    /// would; a narrower one is passed as C passes it (extended to what the
+    /// calling convention wants), and what a C function gives of fewer than
+    /// 64 bits is extended by its sign or with zeros.
+    fn call_import(&mut self, dst: Reg, f: &Signature, mut args: Vec<V>) -> Result<(), String> {
         let name = &self.fl.tir.name;
-        if !f.library.is_empty()
-            || f.inputs
-                .iter()
-                .chain(&f.gives)
-                .any(|k| k.float || k.width != 8)
-        {
+        if !f.library.is_empty() || f.inputs.iter().chain(&f.gives).any(|k| k.float) {
             return Err(format!(
-                "exported flow `{name}`: a foreign call of other than 64-bit integers"
+                "exported flow `{name}`: a foreign call of other than integers"
             ));
         }
+        let narrow = |k: &crate::runtime::bytes::IntKind| {
+            let ty = match k.width {
+                1 => I8,
+                2 => types::I16,
+                4 => types::I32,
+                _ => return AbiParam::new(I64),
+            };
+            match k.signed {
+                true => AbiParam::new(ty).sext(),
+                false => AbiParam::new(ty).uext(),
+            }
+        };
+        if args.len() != f.inputs.len() {
+            return Err(format!("exported flow `{name}`: a call of another shape"));
+        }
         let mut sig = Sig::new(self.isa.default_call_conv());
-        sig.params = f.inputs.iter().map(|_| AbiParam::new(I64)).collect();
-        if f.gives.is_some() {
-            sig.returns.push(AbiParam::new(I64));
+        for (x, k) in args.iter_mut().zip(&f.inputs) {
+            self.fits(*x, *k);
+            let p = narrow(k);
+            if p.value_type != I64 {
+                *x = self.b.ins().ireduce(p.value_type, *x);
+            }
+            sig.params.push(p);
+        }
+        if let Some(k) = &f.gives {
+            sig.returns.push(narrow(k));
         }
         let n = match self.imports.iter().position(|i| *i == f.name) {
             Some(n) => n,
@@ -1034,14 +1083,28 @@ impl Bare<'_, '_> {
                 self.imports.len() - 1
             }
         };
-        let gives = f.gives.map(|_| I64);
-        self.call_to(
-            dst,
-            sig,
-            gives,
-            UserExternalName::new(IMPORT, n as u32),
-            args,
-        )
+        let sigref = self.b.import_signature(sig);
+        let user = self
+            .b
+            .func
+            .declare_imported_user_function(UserExternalName::new(IMPORT, n as u32));
+        let callee = self.b.import_function(ExtFuncData {
+            name: ExternalName::user(user),
+            signature: sigref,
+            colocated: true,
+            patchable: false,
+        });
+        let inst = self.b.ins().call(callee, &args);
+        if let Some(k) = &f.gives {
+            let v = self.b.inst_results(inst)[0];
+            let v = match (self.b.func.dfg.value_type(v) == I64, k.signed) {
+                (true, _) => v,
+                (false, true) => self.b.ins().sextend(I64, v),
+                (false, false) => self.b.ins().uextend(I64, v),
+            };
+            self.set(dst, v);
+        }
+        Ok(())
     }
 
     /// `dst = ` a direct call to `callee`, of signature `sig`, on `args`.

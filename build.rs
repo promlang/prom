@@ -257,6 +257,14 @@ fn link_selfhost(root: &Path) {
             "x86_64" => "jmp",
             other => panic!("no stubs for {other}"),
         };
+        // What the target's C library has not (the POSIX memory calls on
+        // Windows, where kernel code never runs what calls them: large
+        // blocks are macOS's) jumps to a Rust function that stops the
+        // process.
+        let name = match os == "windows" && POSIX_ONLY.contains(&name.as_str()) {
+            true => "prom_kernel_unavailable",
+            false => name.as_str(),
+        };
         stubs.push_str(&format!(".balign 8\n{jump} {under}{name}\n"));
         end += 8;
     }
@@ -282,6 +290,9 @@ fn link_selfhost(root: &Path) {
     );
     write("selfhost_code.rs", rust.as_bytes());
 }
+
+/// The C functions kernel code may call that Windows' C library has not.
+const POSIX_ONLY: &[&str] = &["mmap", "munmap", "madvise"];
 
 /// `selfhost_code.rs` without code linked into prom.
 const NO_CODE: &str = "/// No machine code of the selfhost programs is linked into prom.\n\

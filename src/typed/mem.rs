@@ -513,6 +513,8 @@ unsafe fn sys_grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
     }
 }
 
+pub(crate) use large::c as large_c;
+
 /// Large blocks (spec/typed.md §6.36): on macOS, a block of
 /// [`large::LEAST`] bytes or more is a mapping of its own with room
 /// reserved after it, so that a list that grows stays where it is. The
@@ -895,7 +897,7 @@ mod large {
     /// # Safety
     /// Freed with [`free`] only.
     #[cfg(all(target_os = "macos", not(miri)))]
-    pub(super) unsafe fn alloc(size: usize, zero: bool, from: usize) -> *mut u8 {
+    unsafe fn rust_alloc(size: usize, zero: bool, from: usize) -> *mut u8 {
         use std::sync::atomic::Ordering;
         let p = KEPT.swap(std::ptr::null_mut(), Ordering::Acquire);
         if !p.is_null() {
@@ -937,17 +939,12 @@ mod large {
         }
     }
 
-    #[cfg(not(all(target_os = "macos", not(miri))))]
-    pub(super) unsafe fn alloc(_: usize, _: bool, _: usize) -> *mut u8 {
-        unreachable!("no large blocks here")
-    }
-
     /// Frees block `b` (large): kept for the next, or unmapped.
     ///
     /// # Safety
     /// `b` was made by [`alloc`] (or [`grow`]); nothing holds it.
     #[cfg(all(target_os = "macos", not(miri)))]
-    pub(super) unsafe fn free(b: *mut u8) {
+    unsafe fn rust_free(b: *mut u8) {
         use std::sync::atomic::Ordering;
         // SAFETY: as the caller promises: the mapping starts `FRONT` bytes
         // before the block.
@@ -964,11 +961,6 @@ mod large {
         }
     }
 
-    #[cfg(not(all(target_os = "macos", not(miri))))]
-    pub(super) unsafe fn free(_: *mut u8) {
-        unreachable!("no large blocks here")
-    }
-
     /// Block `b` (large) of `old` bytes made `new` bytes long (large):
     /// where it is when its mapping has the room or can be made longer,
     /// else moved to a new mapping. Null when there is no memory left
@@ -977,7 +969,7 @@ mod large {
     /// # Safety
     /// `b` was made by [`alloc`] (or [`grow`]); nothing else holds it.
     #[cfg(all(target_os = "macos", not(miri)))]
-    pub(super) unsafe fn grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+    unsafe fn rust_grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
         // SAFETY: as the caller promises: the mapping starts `FRONT` bytes
         // before the block; a block moved has its pages moved or its `old`
         // bytes copied, then its mapping is unmapped.
@@ -1024,9 +1016,157 @@ mod large {
         }
     }
 
+    /// A new block of `size` bytes (large), zeroed with `zero`, or null;
+    /// its pages past the first `from` bytes faulted in ahead. The kernel's
+    /// (`k_large_alloc` of selfhost/kernel.prom, or [`rust_alloc`]).
+    ///
+    /// # Safety
+    /// Freed with [`free`] only.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn alloc(size: usize, zero: bool, from: usize) -> *mut u8 {
+        // SAFETY: as the caller promises.
+        unsafe { (crate::runtime::kfns::kernel().large_alloc)(size, u64::from(zero), from) }
+    }
+
+    /// Frees block `b` (large): kept for the next, or unmapped
+    /// (`k_large_free`, or [`rust_free`]).
+    ///
+    /// # Safety
+    /// `b` was made by [`alloc`] (or [`grow`]); nothing holds it.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn free(b: *mut u8) {
+        // SAFETY: as the caller promises.
+        unsafe { (crate::runtime::kfns::kernel().large_free)(b) }
+    }
+
+    /// Block `b` (large) of `old` bytes made `new` bytes long (large), or
+    /// null (`k_large_grow`, or [`rust_grow`]).
+    ///
+    /// # Safety
+    /// `b` was made by [`alloc`] (or [`grow`]); nothing else holds it.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+        // SAFETY: as the caller promises.
+        unsafe { (crate::runtime::kfns::kernel().large_grow)(b, old, new) }
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    pub(super) unsafe fn alloc(_: usize, _: bool, _: usize) -> *mut u8 {
+        unreachable!("no large blocks here")
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    pub(super) unsafe fn free(_: *mut u8) {
+        unreachable!("no large blocks here")
+    }
+
     #[cfg(not(all(target_os = "macos", not(miri))))]
     pub(super) unsafe fn grow(_: *mut u8, _: usize, _: usize) -> *mut u8 {
         unreachable!("no large blocks here")
+    }
+
+    /// The Rust functions kernel.prom's replace, as the kernel calls them
+    /// (`runtime::kfns`): [`rust_alloc`] (`zero` not 0 to zero the
+    /// block), [`rust_free`], [`rust_grow`].
+    pub(crate) mod c {
+        /// The mapping kept unmapped, none kept (for the tests that compare
+        /// runs).
+        #[cfg(all(test, target_os = "macos", not(miri), prom_native))]
+        pub(crate) fn drop_kept() {
+            let p = super::KEPT.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
+            if !p.is_null() {
+                // SAFETY: the mapping kept, nothing uses it.
+                unsafe { super::unmap(p) }
+            }
+        }
+
+        /// # Safety
+        /// As [`super::alloc`].
+        pub(crate) unsafe extern "C" fn alloc(size: usize, zero: u64, from: usize) -> *mut u8 {
+            #[cfg(all(target_os = "macos", not(miri)))]
+            // SAFETY: as the caller promises.
+            return unsafe { super::rust_alloc(size, zero != 0, from) };
+            #[cfg(not(all(target_os = "macos", not(miri))))]
+            {
+                let _ = (size, zero, from);
+                unreachable!("no large blocks here")
+            }
+        }
+
+        /// # Safety
+        /// As [`super::free`].
+        pub(crate) unsafe extern "C" fn free(b: *mut u8) {
+            #[cfg(all(target_os = "macos", not(miri)))]
+            // SAFETY: as the caller promises.
+            return unsafe { super::rust_free(b) };
+            #[cfg(not(all(target_os = "macos", not(miri))))]
+            {
+                let _ = b;
+                unreachable!("no large blocks here")
+            }
+        }
+
+        /// # Safety
+        /// As [`super::grow`].
+        pub(crate) unsafe extern "C" fn grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+            #[cfg(all(target_os = "macos", not(miri)))]
+            // SAFETY: as the caller promises.
+            return unsafe { super::rust_grow(b, old, new) };
+            #[cfg(not(all(target_os = "macos", not(miri))))]
+            {
+                let _ = (b, old, new);
+                unreachable!("no large blocks here")
+            }
+        }
+    }
+
+    /// For kernel.prom (`large_kept`): where the mapping kept is (a word,
+    /// its start or zero, read and written atomically).
+    #[cfg(all(not(target_arch = "wasm32"), prom_native))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn prom_kernel_large_kept() -> *mut u8 {
+        #[cfg(all(target_os = "macos", not(miri)))]
+        return KEPT.as_ptr() as *mut u8;
+        #[cfg(not(all(target_os = "macos", not(miri))))]
+        {
+            static NONE: std::sync::atomic::AtomicPtr<u8> =
+                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            NONE.as_ptr() as *mut u8
+        }
+    }
+
+    /// For kernel.prom (`pages_ahead`): asks for the pages from `from` to
+    /// `to` to be faulted in ahead ([`ahead`]); 1 when it was, else 0.
+    #[cfg(all(not(target_arch = "wasm32"), prom_native))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn prom_kernel_pages_ahead(from: usize, to: usize) -> i64 {
+        #[cfg(all(target_os = "macos", not(miri)))]
+        return i64::from(ahead::pages(from, to));
+        #[cfg(not(all(target_os = "macos", not(miri))))]
+        {
+            let _ = (from, to);
+            0
+        }
+    }
+
+    /// For kernel.prom (`move_pages`): the `len` bytes of mapping `from`
+    /// mapped at `to` without copying them ([`sys::move_pages`]); 1 when
+    /// they were, else 0. A system call whose answers come back through
+    /// memory, which kernel code has none of its own to give.
+    ///
+    /// # Safety
+    /// Both ranges are mappings of this process.
+    #[cfg(all(not(target_arch = "wasm32"), prom_native))]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn prom_kernel_move_pages(from: *mut u8, to: *mut u8, len: usize) -> i64 {
+        #[cfg(all(target_os = "macos", not(miri)))]
+        // SAFETY: as the caller promises.
+        return i64::from(unsafe { sys::move_pages(from, to, len) });
+        #[cfg(not(all(target_os = "macos", not(miri))))]
+        {
+            let _ = (from, to, len);
+            0
+        }
     }
 }
 

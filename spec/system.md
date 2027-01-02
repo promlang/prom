@@ -1959,6 +1959,19 @@ things (typed.md §6.95 has the rest):
   count` counts it: a plain store above zero, the release order below it
   and the acquire fence for the last holder; the string is freed by Rust
   (`prom_kernel_text_free`) until its storage moves.
+- **Kernel code calls C with integers of any width.** A `foreign` flow
+  kernel code runs takes and gives integers of 8 to 64 bits as C declares
+  them (the narrower passed as the calling convention wants, an input that
+  does not fit its kind stops the process); kernel code has 64-bit
+  `atomically swap` and `atomically exchange` too (sequentially
+  consistent). A C function the target has not (`mmap`, `munmap`,
+  `madvise` on Windows) jumps to `prom_kernel_unavailable`, never run.
+- **Large blocks in prom.** `k_large_alloc`, `k_large_free` and
+  `k_large_grow` (macOS's mappings of their own, with room after them),
+  calling `mmap`, `munmap`, `memset` and `memcpy` directly. Rust keeps the
+  word holding the mapping kept (kernel code has no memory of its own yet),
+  the thread that faults pages in ahead, and `mach_vm_remap` (it answers
+  through memory it is given).
 
 ---
 

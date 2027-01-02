@@ -479,3 +479,214 @@ flow k_text_drop t as address, exported as "k_text_drop":
             if old wrapping plus 1 is 0:
                 fence, acquire
                 run text_free with d: d
+
+# Large blocks (src/typed/mem.rs, `large`; spec/typed.md §6.36, §6.43,
+# §6.44, §6.102): on macOS a block of 2 MB or more is a mapping of its
+# own, with room reserved after it (eight times what it asks, at least
+# 1 GB of addresses) so that a list that grows stays where it is. Before
+# the block, in its mapping, 32 bytes: the mapping's length, a mark
+# (the bytes of "promlarg"), how many bytes of the mapping were ever the
+# block's (the most that may not be zero) and how far its pages were
+# asked to be faulted in ahead. One mapping freed is kept for the next
+# large block, for the whole process (its start in a word Rust keeps,
+# swapped atomically). Only macOS makes large blocks: elsewhere these
+# flows are never run.
+foreign flow c_mmap a as address and n as unsigned 64 bit and prot as signed 32 bit and flags as signed 32 bit and fd as signed 32 bit and off as signed 64 bit, gives address, named "mmap"
+foreign flow c_munmap a as address and n as unsigned 64 bit, gives signed 32 bit, named "munmap"
+foreign flow c_memset a as address and c as signed 32 bit and n as unsigned 64 bit, gives address, named "memset"
+foreign flow c_memcpy a as address and b as address and n as unsigned 64 bit, gives address, named "memcpy"
+# What large blocks ask of Rust: where the mapping kept is, the thread
+# that faults pages in ahead of the writer (spec/typed.md §6.43), and
+# moving a mapping's pages without copying them (`mach_vm_remap`, whose
+# answers come back through memory kernel code has none of).
+foreign flow large_kept, gives address, named "prom_kernel_large_kept"
+foreign flow pages_ahead a as address and b as address, gives signed 64 bit, named "prom_kernel_pages_ahead"
+foreign flow move_pages a as address and b as address and n as signed 64 bit, gives signed 64 bit, named "prom_kernel_move_pages"
+
+# The larger of `a` and `b`.
+flow large_most a as signed 64 bit and b as signed 64 bit, gives signed 64 bit:
+    if a is more than b:
+        finish with a
+    finish with b
+
+# The pages (16 KB each on every Mac) of `n` bytes, or -1 when there is
+# no such number.
+flow large_pages n as signed 64 bit, gives signed 64 bit:
+    if n is more than 4611686018427387904:
+        finish with -1
+    finish with (n + 16383) bit and -16384
+
+# A new mapping of `n` bytes, zeroed, at `a` when it can be there (else
+# anywhere; never over another mapping), or 0.
+flow large_map a as address and n as signed 64 bit, gives address:
+    unsafe:
+        set p to run c_mmap with a: a, n: n, prot: 3, flags: 4098, fd: -1, off: 0
+        if p is -1:
+            finish with 0
+        finish with p
+
+# The length of the mapping at `p`, which must be a large block's.
+flow large_len p as address, gives signed 64 bit:
+    unsafe:
+        set mark to signed 64 bit at address (p wrapping plus 8)
+        if mark is not 8102661195353387623:
+            # Not a large block: the process stops (a byte cannot hold it).
+            set bad to 256 wrapping plus mark
+            set unsigned 8 bit at address p to bad
+        finish with signed 64 bit at address p
+
+# The head of the mapping at `p` written.
+flow large_set_head p as address and len as signed 64 bit and used as signed 64 bit:
+    unsafe:
+        set signed 64 bit at address p to len
+        set signed 64 bit at address (p wrapping plus 8) to 8102661195353387623
+        set signed 64 bit at address (p wrapping plus 16) to used
+
+# The mapping at `p` unmapped.
+flow large_unmap p as address:
+    unsafe:
+        set len to run large_len with p: p
+        run c_munmap with a: p, n: len
+
+# Where a block grown to `n` bytes has its pages faulted in ahead to,
+# from the start of its mapping: 512 KB past its end.
+flow large_ahead_to n as signed 64 bit, gives signed 64 bit:
+    if n is more than 9223372036854775807 - 524320:
+        finish with 9223372036854775807
+    finish with n + 524320
+
+# Eight times `want` bytes, and at least 1 GB, as room for a mapping
+# (the most there is when that is more).
+flow large_room want as signed 64 bit, gives signed 64 bit:
+    if want is more than 1152921504606846975:
+        finish with 9223372036854775807
+    finish with run large_most with a: want * 8, b: 1073741824
+
+# Asks for the pages of the mapping at `p` from byte `low` to byte `high`
+# (at most its end) to be faulted in ahead, past those asked for before;
+# when the range is too short to be worth it, it is left, and the next
+# range asked for starts where it did.
+flow large_touch_ahead p as address and low as signed 64 bit and high as signed 64 bit:
+    unsafe:
+        set len to run large_len with p: p
+        set top to run large_pages with n: high
+        if top is -1:
+            finish
+        if top is more than len:
+            set top to len
+        set asked to signed 64 bit at address (p wrapping plus 24)
+        set bottom to run large_most with a: low bit and -16384, b: asked
+        set done to run pages_ahead with a: p wrapping plus bottom, b: p wrapping plus top
+        if done is not 0:
+            set signed 64 bit at address (p wrapping plus 24) to top
+
+# A new mapping for a block of `size` bytes, with its room, its head
+# written; or 0.
+flow large_reserve size as signed 64 bit, gives address:
+    unsafe:
+        if size is more than 4611686018427387904:
+            finish with 0
+        set want to run large_pages with n: size + 32
+        if want is -1:
+            finish with 0
+        set len to run large_room with want: want
+        set p to run large_map with a: 0, n: len
+        if p is 0:
+            set len to want
+            set p to run large_map with a: 0, n: want
+            if p is 0:
+                finish with 0
+        run large_set_head with p: p, len: len, used: size + 32
+        set signed 64 bit at address (p wrapping plus 24) to 0
+        finish with p
+
+# A new large block of `size` bytes, zeroed when `zero` is not 0, or 0
+# (`large::alloc`): the mapping kept when it has the room (only its
+# bytes ever used may not be zero), else a new one. Its pages past the
+# first `low` bytes, which the caller writes at once, are faulted in
+# ahead.
+flow k_large_alloc size as signed 64 bit and zero as signed 64 bit and low as signed 64 bit, gives address, exported as "k_large_alloc":
+    unsafe:
+        set kept to run large_kept
+        set p to atomically swap 0 into signed 64 bit at address kept, acquire
+        if p is not 0:
+            set len to run large_len with p: p
+            set used to signed 64 bit at address (p wrapping plus 16)
+            if size + 32 is at most len:
+                if zero is not 0 and used is more than 32:
+                    set upto to used
+                    if size + 32 is less than upto:
+                        set upto to size + 32
+                    run c_memset with a: p wrapping plus 32, c: 0, n: upto - 32
+                set now to run large_most with a: used, b: size + 32
+                run large_set_head with p: p, len: len, used: now
+                set from_here to run large_most with a: used, b: low + 32
+                run large_touch_ahead with p: p, low: from_here, high: size + 32
+                finish with p wrapping plus 32
+            set back to atomically exchange signed 64 bit at address kept from 0 to p, release
+            if not back:
+                run large_unmap with p: p
+        set p to run large_reserve with size: size
+        if p is 0:
+            finish with 0
+        set from_here to run large_most with a: 16384, b: low + 32
+        run large_touch_ahead with p: p, low: from_here, high: size + 32
+        finish with p wrapping plus 32
+
+# The large block `b` given back (`large::free`): kept for the next (the
+# one kept before unmapped), or unmapped when its mapping was used for
+# more than 1 GB.
+flow k_large_free b as address, exported as "k_large_free":
+    unsafe:
+        set p to b wrapping minus 32
+        set len to run large_len with p: p
+        if signed 64 bit at address (p wrapping plus 16) is more than 1073741824:
+            run large_unmap with p: p
+            finish
+        set kept to run large_kept
+        set old to atomically swap p into signed 64 bit at address kept, acquire and release
+        if old is not 0:
+            run large_unmap with p: old
+
+# The large block `b` of `old` bytes made `new` bytes long (`large::grow`):
+# where it is when its mapping has the room, or can be made longer (no
+# other mapping after it), else moved to a new mapping (its pages moved,
+# or its bytes copied); 0 when there is no memory (`b` is kept).
+flow k_large_grow b as address and old as signed 64 bit and new as signed 64 bit, gives address, exported as "k_large_grow":
+    unsafe:
+        set p to b wrapping minus 32
+        set len to run large_len with p: p
+        set was to signed 64 bit at address (p wrapping plus 16)
+        set used to run large_most with a: was, b: new + 32
+        set ahead to run large_ahead_to with n: new
+        if new + 32 is at most len:
+            run large_set_head with p: p, len: len, used: used
+            run large_touch_ahead with p: p, low: was, high: ahead
+            finish with b
+        set want to -1
+        if new is at most 4611686018427387904:
+            set want to run large_pages with n: new + 32
+        if want is not -1:
+            set wide to run large_room with want: want
+            set more to wide - len
+            set after to p wrapping plus len
+            set q to run large_map with a: after, n: more
+            if q is after:
+                run large_set_head with p: p, len: len + more, used: used
+                run large_touch_ahead with p: p, low: was, high: ahead
+                finish with b
+            if q is not 0:
+                run c_munmap with a: q, n: more
+        set np to run large_reserve with size: new
+        if np is 0:
+            finish with 0
+        set room to run large_len with p: np
+        set moved to run large_pages with n: old + 32
+        set done to run move_pages with a: p, b: np, n: moved
+        if done is 0:
+            run c_memcpy with a: np wrapping plus 32, b: b, n: old
+        run c_munmap with a: p, n: len
+        run large_set_head with p: np, len: room, used: used
+        set signed 64 bit at address (np wrapping plus 24) to moved
+        run large_touch_ahead with p: np, low: moved, high: ahead
+        finish with np wrapping plus 32
