@@ -12,6 +12,7 @@
 //! string, whose allocator and layout stay Rust until the memory of
 //! system.md §17 S12 is written in prom, and the slow paths those need.
 
+use crate::typed::large_c as L;
 use crate::value::Text;
 use std::sync::OnceLock;
 
@@ -30,6 +31,16 @@ pub(crate) type Concat = unsafe extern "C" fn(*mut Text, *const Text, *const Tex
 /// `k_text_drop`: the text at the address given back.
 pub(crate) type TextDrop = unsafe extern "C" fn(*mut Text);
 
+/// `k_large_alloc`: a large block of the first argument's bytes, zeroed
+/// when the second is not 0, its pages past the third faulted in ahead;
+/// null when there is no memory (src/typed/mem.rs, `large`).
+pub(crate) type LargeAlloc = unsafe extern "C" fn(usize, u64, usize) -> *mut u8;
+/// `k_large_free`: the large block given back.
+pub(crate) type LargeFree = unsafe extern "C" fn(*mut u8);
+/// `k_large_grow`: the large block of the second argument's bytes made the
+/// third's long, or null.
+pub(crate) type LargeGrow = unsafe extern "C" fn(*mut u8, usize, usize) -> *mut u8;
+
 /// The kernel functions written in prom, as they are called.
 pub(crate) struct Kernel {
     pub text_eq: TextEq,
@@ -41,6 +52,13 @@ pub(crate) struct Kernel {
     /// Only native code gives texts back through the kernel.
     #[cfg_attr(any(not(prom_native), target_arch = "wasm32"), allow(dead_code))]
     pub text_drop: TextDrop,
+    /// Large blocks are macOS's only (`typed::mem`).
+    #[cfg_attr(not(all(target_os = "macos", not(miri))), allow(dead_code))]
+    pub large_alloc: LargeAlloc,
+    #[cfg_attr(not(all(target_os = "macos", not(miri))), allow(dead_code))]
+    pub large_free: LargeFree,
+    #[cfg_attr(not(all(target_os = "macos", not(miri))), allow(dead_code))]
+    pub large_grow: LargeGrow,
 }
 
 /// Whether `PROM_KERNEL=rust` puts the Rust functions back.
@@ -62,6 +80,9 @@ pub(crate) fn kernel() -> &'static Kernel {
             concat: pick("k_concat", rust, rust_concat as Concat),
             concat_take: pick("k_concat_take", rust, rust_concat_take as Concat),
             text_drop: pick("k_text_drop", rust, rust_text_drop as TextDrop),
+            large_alloc: pick("k_large_alloc", rust, L::alloc as LargeAlloc),
+            large_free: pick("k_large_free", rust, L::free as LargeFree),
+            large_grow: pick("k_large_grow", rust, L::grow as LargeGrow),
         }
     })
 }
@@ -235,6 +256,15 @@ pub unsafe extern "C" fn prom_kernel_contains(a: *const Text, b: *const Text) ->
     unsafe { rust_text_test(a, b, 2) }
 }
 
+/// What kernel code calls in place of a C function the target's C library
+/// has not (`build.rs`, `POSIX_ONLY`): never run, as what calls it is
+/// only run where there is the function.
+#[cfg(all(not(target_arch = "wasm32"), prom_native, windows))]
+#[unsafe(no_mangle)]
+pub extern "C" fn prom_kernel_unavailable() -> ! {
+    std::process::abort()
+}
+
 #[cfg(all(test, not(target_arch = "wasm32"), prom_native))]
 mod tests {
     //! Each kernel function written in prom against the Rust one it
@@ -254,6 +284,9 @@ mod tests {
             "k_concat",
             "k_concat_take",
             "k_text_drop",
+            "k_large_alloc",
+            "k_large_free",
+            "k_large_grow",
         ];
         let found: Vec<_> = all.iter().map(|s| crate::selfhost::exported(s)).collect();
         if found.iter().all(Option::is_none) {
@@ -274,6 +307,9 @@ mod tests {
             concat: pick("k_concat", false, rust_concat as Concat),
             concat_take: pick("k_concat_take", false, rust_concat_take as Concat),
             text_drop: pick("k_text_drop", false, rust_text_drop as TextDrop),
+            large_alloc: pick("k_large_alloc", false, L::alloc as LargeAlloc),
+            large_free: pick("k_large_free", false, L::free as LargeFree),
+            large_grow: pick("k_large_grow", false, L::grow as LargeGrow),
         })
     }
 
@@ -964,6 +1000,9 @@ mod tests {
             concat: rust_concat,
             concat_take: rust_concat_take,
             text_drop: rust_text_drop,
+            large_alloc: L::alloc,
+            large_free: L::free,
+            large_grow: L::grow,
         });
         let mut rng = Rng(7);
         let long = "héllo, a text longer than what is kept in place, wörld! ".repeat(4);
@@ -1189,5 +1228,298 @@ mod tests {
         };
         let (r, p) = (drop_last(&rust), drop_last(&prom));
         eprintln!("text_drop     made, freed  rust {r:7.2} ns  prom {p:7.2} ns");
+    }
+
+    /// What a large block's mapping says of it, and where it is: its
+    /// head (length, how many bytes were ever used, how far its pages were
+    /// asked to be faulted in ahead).
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn large_head(b: *mut u8) -> [usize; 3] {
+        // SAFETY: a large block, its mapping 32 bytes before it.
+        unsafe {
+            let p = b.sub(32) as *const usize;
+            assert_eq!(
+                p.add(1).read(),
+                0x7072_6f6d_6c61_7267,
+                "a large block's mark"
+            );
+            [p.read(), p.add(2).read(), p.add(3).read()]
+        }
+    }
+
+    /// Whether the `n` bytes at `b` are all zero.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn zeroed(b: *const u8, n: usize) -> bool {
+        // SAFETY: as the caller says, `n` bytes at `b`.
+        let s = unsafe { std::slice::from_raw_parts(b, n) };
+        let (head, words, tail) = unsafe { s.align_to::<u64>() };
+        head.iter().all(|&x| x == 0)
+            && words.iter().all(|&x| x == 0)
+            && tail.iter().all(|&x| x == 0)
+    }
+
+    /// The process's addresses in use, in bytes (`task_info`): every large
+    /// block's mapping reserves 1 GB or more, so one left mapped shows.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    #[allow(deprecated)]
+    fn addresses_used() -> u64 {
+        // SAFETY: the calling task's own basic information, into room of
+        // the size given.
+        unsafe {
+            let mut info: libc::mach_task_basic_info = std::mem::zeroed();
+            let mut n = (size_of::<libc::mach_task_basic_info>() / size_of::<libc::natural_t>())
+                as libc::mach_msg_type_number_t;
+            let r = libc::task_info(
+                libc::mach_task_self(),
+                libc::MACH_TASK_BASIC_INFO,
+                &mut info as *mut _ as libc::task_info_t,
+                &mut n,
+            );
+            assert_eq!(r, 0, "task_info");
+            info.virtual_size
+        }
+    }
+
+    /// One run of a sequence of large blocks made, written, grown and
+    /// given back by `k` (its sizes from `seed`), each step checked (the
+    /// bytes written kept, those asked zero zero, the head as it must be)
+    /// and described: what the differential test compares.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn large_run(k: &Kernel, seed: u64, steps: usize) -> Vec<String> {
+        const MB: usize = 1 << 20;
+        let mut rng = Rng(seed);
+        let mut live: Vec<(*mut u8, usize, u8)> = vec![];
+        let mut out = vec![];
+        let size_of = |rng: &mut Rng| match rng.below(8) {
+            0 => 2 * MB,
+            1 => 2 * MB + 1 + rng.below(16384),
+            2..=5 => 2 * MB + rng.below(14 * MB),
+            6 => 16 * MB + rng.below(48 * MB),
+            _ => 64 * MB + rng.below(64 * MB),
+        };
+        // The bytes a block holds: its mark at its first, last and some
+        // middle bytes (what growing must keep).
+        let marks = |b: *mut u8, n: usize, m: u8| {
+            // SAFETY: `n` bytes at `b`.
+            unsafe {
+                for at in [0, n / 3, n / 2, n - 1] {
+                    *b.add(at) = m;
+                }
+            }
+        };
+        // The marks of a block of `n` bytes, those of its first `keep`.
+        let check = |b: *mut u8, n: usize, keep: usize, m: u8| {
+            // SAFETY: `keep` bytes at `b`.
+            unsafe {
+                for at in [0, n / 3, n / 2, n - 1] {
+                    if at < keep {
+                        assert_eq!(*b.add(at), m, "byte {at} of a block of {n} kept");
+                    }
+                }
+            }
+        };
+        for step in 0..steps {
+            let what = if live.is_empty() { 0 } else { rng.below(3) };
+            match what {
+                0 => {
+                    let n = size_of(&mut rng);
+                    let zero = rng.below(2) == 0;
+                    let from = [0, 4096, n / 2, n][rng.below(4)];
+                    // SAFETY: a large block, given back below.
+                    let b = unsafe { (k.large_alloc)(n, u64::from(zero), from) };
+                    assert!(!b.is_null(), "a block of {n} bytes");
+                    if zero {
+                        assert!(zeroed(b, n), "step {step}: a block of {n} bytes zeroed");
+                    }
+                    let m = (step % 250) as u8 + 1;
+                    marks(b, n, m);
+                    out.push(format!("alloc {n} {zero} {from}: {:?}", large_head(b)));
+                    live.push((b, n, m));
+                }
+                1 => {
+                    let i = rng.below(live.len());
+                    let (b, n, m) = live[i];
+                    // Within the room reserved after each block (1 GB of
+                    // addresses): past it, where the system puts mappings
+                    // decides (the next test).
+                    let new = match rng.below(4) {
+                        0 => n + rng.below(MB),
+                        1 => n + n / 4,
+                        2 => n * 3,
+                        _ => n - rng.below(n - 2 * MB + 1),
+                    }
+                    .min(600 * MB);
+                    // SAFETY: a large block of `n` bytes nothing else holds.
+                    let nb = unsafe { (k.large_grow)(b, n, new) };
+                    assert!(!nb.is_null(), "a block grown to {new} bytes");
+                    check(nb, n, n.min(new), m);
+                    marks(nb, new, m);
+                    out.push(format!(
+                        "grow {n} -> {new}: {} {:?}",
+                        if nb == b { "in place" } else { "moved" },
+                        large_head(nb)
+                    ));
+                    live[i] = (nb, new, m);
+                }
+                _ => {
+                    let i = rng.below(live.len());
+                    let (b, n, m) = live.swap_remove(i);
+                    check(b, n, n, m);
+                    out.push(format!("free {n}: {:?}", large_head(b)));
+                    // SAFETY: a large block nothing holds any more.
+                    unsafe { (k.large_free)(b) };
+                }
+            }
+        }
+        for (b, n, m) in live {
+            check(b, n, n, m);
+            // SAFETY: as above.
+            unsafe { (k.large_free)(b) };
+        }
+        out
+    }
+
+    /// Large blocks (macOS's: src/typed/mem.rs, `large`) made, grown and
+    /// given back by prom and by Rust, the same steps: the same heads, the
+    /// same blocks grown in place, the mapping kept reused the same way;
+    /// and each run checks that bytes written are kept and blocks asked
+    /// zero are. The mapping kept is the process's: another test that
+    /// makes a large block meanwhile changes what one run sees, so a run
+    /// that differs is made again (at most three times).
+    #[test]
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn large_blocks_in_prom_are_the_rust_ones() {
+        let Some(prom) = linked() else { return };
+        let rust = linked_rust();
+        for seed in [3, 17, 91, 1234] {
+            let mut same = false;
+            for _ in 0..3 {
+                crate::typed::large_c::drop_kept();
+                let r = large_run(&rust, seed, 400);
+                crate::typed::large_c::drop_kept();
+                let before = addresses_used();
+                let p = large_run(&prom, seed, 400);
+                crate::typed::large_c::drop_kept();
+                // No mapping of prom's left (each is 1 GB of addresses or
+                // more, and a run makes a hundred); another test's large
+                // blocks, made meanwhile, may hold a few.
+                let after = addresses_used();
+                assert!(
+                    after < before + (8 << 30),
+                    "seed {seed}: prom left mappings ({before} -> {after} bytes of addresses)"
+                );
+                if r == p {
+                    same = true;
+                    break;
+                }
+                let at = r.iter().zip(&p).position(|(a, b)| a != b);
+                eprintln!("seed {seed}: first difference at {at:?}, run again");
+            }
+            assert!(same, "seed {seed}: prom's large blocks are not Rust's");
+        }
+        crate::typed::large_c::drop_kept();
+    }
+
+    /// A large block grown past the room reserved after it (1 GB of
+    /// addresses): made longer where it is, or moved, its pages moved
+    /// or its bytes copied, by prom as by Rust; every byte kept.
+    #[test]
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn large_blocks_grow_past_their_room_in_prom() {
+        let Some(prom) = linked() else { return };
+        const MB: usize = 1 << 20;
+        for k in [&prom, &linked_rust()] {
+            // SAFETY: a large block, grown, given back.
+            unsafe {
+                let b = (k.large_alloc)(3 * MB, 1, 0);
+                for at in (0..3 * MB).step_by(4096) {
+                    *b.add(at) = (at / 4096) as u8;
+                }
+                let nb = (k.large_grow)(b, 3 * MB, 1100 * MB);
+                assert!(!nb.is_null());
+                for at in (0..3 * MB).step_by(4096) {
+                    assert_eq!(*nb.add(at), (at / 4096) as u8);
+                }
+                let [len, used, _] = large_head(nb);
+                assert!(len >= 1100 * MB + 32 && used == 1100 * MB + 32);
+                *nb.add(1100 * MB - 1) = 7;
+                (k.large_free)(nb);
+            }
+        }
+        crate::typed::large_c::drop_kept();
+    }
+
+    /// The Rust kernel, for the tests that compare it with prom's.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn linked_rust() -> Kernel {
+        Kernel {
+            text_eq: rust_text_eq,
+            text_test: rust_text_test,
+            text_of_int: rust_text_of_int,
+            integer_of: rust_integer_of,
+            concat: rust_concat,
+            concat_take: rust_concat_take,
+            text_drop: rust_text_drop,
+            large_alloc: L::alloc,
+            large_free: L::free,
+            large_grow: L::grow,
+        }
+    }
+
+    /// The speed of large blocks in prom against Rust: a block made and
+    /// given back (the mapping kept, reused: no system call), and grown in
+    /// the room after it.
+    #[test]
+    #[ignore = "a measure, not a test"]
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn large_speed() {
+        let Some(prom) = linked() else { return };
+        let rust = linked_rust();
+        let (prom, rust) = (std::hint::black_box(prom), std::hint::black_box(rust));
+        const MB: usize = 1 << 20;
+        let round = |k: &Kernel| {
+            let n = 20_000;
+            let t = std::time::Instant::now();
+            for i in 0..n {
+                // SAFETY: a large block made and given back.
+                unsafe {
+                    let b = (k.large_alloc)(4 * MB + (i % 7) * 8, 0, 4 * MB);
+                    (k.large_free)(std::hint::black_box(b));
+                }
+            }
+            t.elapsed().as_nanos() as f64 / n as f64
+        };
+        let grow = |k: &Kernel| {
+            let n = 20_000;
+            // SAFETY: a large block grown in its room, given back.
+            unsafe {
+                let mut b = (k.large_alloc)(2 * MB, 0, 2 * MB);
+                let t = std::time::Instant::now();
+                for i in 0..n {
+                    let (old, new) = (2 * MB + i * 8, 2 * MB + (i + 1) * 8);
+                    b = (k.large_grow)(b, old, new);
+                }
+                let ns = t.elapsed().as_nanos() as f64 / n as f64;
+                (k.large_free)(b);
+                ns
+            }
+        };
+        for (name, f) in [
+            ("alloc+free", &round as &dyn Fn(&Kernel) -> f64),
+            ("grow", &grow),
+        ] {
+            let mut best = (f64::MAX, f64::MAX);
+            for _ in 0..15 {
+                crate::typed::large_c::drop_kept();
+                best.0 = best.0.min(f(&rust));
+                crate::typed::large_c::drop_kept();
+                best.1 = best.1.min(f(&prom));
+            }
+            eprintln!(
+                "large {name:12} rust {:7.2} ns  prom {:7.2} ns",
+                best.0, best.1
+            );
+        }
+        crate::typed::large_c::drop_kept();
     }
 }

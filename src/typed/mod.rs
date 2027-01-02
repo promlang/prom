@@ -31,6 +31,7 @@ pub(crate) use mem::Made;
 pub(crate) use mem::TKey;
 pub(crate) use mem::image;
 pub(crate) use mem::is_closed_error;
+pub(crate) use mem::large_c;
 pub use mem::track;
 /// How every pointer word of typed memory is written (PROM-143).
 pub(crate) use mem::wr_ptr;

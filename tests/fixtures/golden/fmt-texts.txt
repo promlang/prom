@@ -70,8 +70,8 @@ selfhost/estimate.prom (typed)	dd87c23af4c54202e72a62a996249484
 selfhost/estimate.prom (without types)	0db2cab7964a7e917576a87add207a54
 selfhost/fmt.prom (typed)	dae88f6613709d851e128bcb0b7adc1a
 selfhost/fmt.prom (without types)	09e8d12c5d6a764d498928958a6e4a44
-selfhost/kernel.prom (typed)	90733c978f12418563186de176e7179e
-selfhost/kernel.prom (without types)	90733c978f12418563186de176e7179e
+selfhost/kernel.prom (typed)	e05c28b68edac95040844133b5c78e16
+selfhost/kernel.prom (without types)	e05c28b68edac95040844133b5c78e16
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lower.prom (typed)	957a53ac0c6ce2e47fdc4ba171a19112

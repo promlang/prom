@@ -8,6 +8,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Large blocks in prom (PROM-201, M12 S12; spec/typed.md §6.102): the
+  mappings of their own that lists of 2 MB or more get on macOS are made,
+  grown and given back by `selfhost/kernel.prom`, which calls `mmap`,
+  `munmap`, `memset` and `memcpy` itself, as fast as the Rust it
+  replaces. Kernel code now calls C functions with integers of 8, 16 and
+  32 bits as well as 64, and has 64-bit `atomically swap` and
+  `atomically exchange`.
 - Orders for atomics (PROM-199, M12 S12; spec/system.md §14.3): an
   atomic or a fence in `unsafe:` may say its memory order after a comma,
   `atomically add 1 to signed 64 bit at address c, release`, `fence,

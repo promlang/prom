@@ -17901,6 +17901,113 @@ runs share it). `prom build` of every file of those trees and the
 executable run: 618 files, 97 built, 609 the same the first time; the 9
 others the same when run again (timing under a load of 12).
 
+### 6.102. Large blocks in prom; kernel code calls C with integers of any width (M12 S12 part 2)
+
+The second part of the twelfth step of the system layer (spec/system.md
+§17, *As built (S12)*): the first of the allocator's parts written in
+prom, with what kernel code needed for it, C functions of the system
+called directly.
+
+**Kernel code and C.** A `foreign` flow kernel code runs
+(`tnative::bare`) could take and give only 64-bit integers and
+addresses. Now it takes and gives integers of 8, 16, 32 and 64 bits,
+signed or not, as C declares them (`mmap`'s `int` protection, flags and
+file): an input that does not fit its kind stops the process, as a store
+of it would; a narrower one is passed as C passes it (the calling
+convention's extension: Apple's arm64 wants the caller to extend to 32
+bits); what a C function gives of fewer than 64 bits is extended by its
+sign or with zeros. Kernel code also has `atomically swap` and
+`atomically exchange` of 64 bits now (Cranelift's, sequentially
+consistent whatever order is written: never weaker, and on no fast
+path). A C function the target's C library has not (`mmap`, `munmap`
+and `madvise` on Windows) is called through a stub that jumps to
+`prom_kernel_unavailable`, which stops the process: kernel code calls
+them only where they are (large blocks are macOS's).
+
+**What moved.** Large blocks (§6.36, §6.43, §6.44), the blocks of 2 MB
+or more that on macOS are a mapping of their own with room after them:
+`k_large_alloc`, `k_large_free` and `k_large_grow` in
+`selfhost/kernel.prom`, and what they run (the mapping's head, its room,
+mapping after it, the one mapping kept for the process, the pages asked
+to be faulted in ahead), calling `mmap`, `munmap`, `memset` and
+`memcpy` directly. `typed::mem`'s `large::alloc`, `free` and `grow` call
+them through the kernel (`runtime::kfns`), on both engines; the Rust
+ones stay for `PROM_KERNEL=rust`, the tests, and builds without the
+prom kernel (PROM-198). Rust keeps what kernel code has no way to do
+yet: the word that holds the mapping kept (`prom_kernel_large_kept`
+gives its address: kernel code has no memory of its own), the thread
+that faults pages in ahead (a thread, a lock and a condition:
+`prom_kernel_pages_ahead`), and `mach_vm_remap`, which answers through
+memory it is given (`prom_kernel_move_pages`).
+
+**The same answers** (`runtime/kfns.rs`, macOS):
+
+- `large_blocks_in_prom_are_the_rust_ones`: four sequences of 400 steps
+  each, run by Rust and then by prom from no mapping kept: blocks of 2 MB
+  to 128 MB made (zeroed or not, their pages faulted in ahead from 0, 4
+  KB, half or all of them), grown (by under a megabyte, by a quarter,
+  threefold, or shrunk, within the 1 GB reserved after each) and given
+  back. After each step the head of the block (its mapping's length, the
+  bytes ever used, how far its pages were asked for) and whether a block
+  grew where it was are the same for both; each run checks that the
+  bytes written are kept through every step and that a block asked zero
+  is zero (the mapping kept is reused: only its bytes used are zeroed).
+  The mapping kept is the process's, so another test that makes a large
+  block meanwhile could change what one run sees: a run that differs
+  would be made again, at most three times; none did.
+- `large_blocks_grow_past_their_room_in_prom`: a block of 3 MB grown to
+  1,100 MB, past its room: made longer where it is, or moved (its pages
+  moved, else copied), by each; every page's byte kept.
+- No mapping left: each reserves 1 GB of addresses or more, and a run
+  makes about a hundred, so the process's addresses in use (`task_info`)
+  are compared before and after each of prom's runs (within 8 GB: other
+  tests' large blocks may be made meanwhile).
+
+**Speed of each function** (`large_speed`, release, ns a call through a
+pointer, best of 15 rounds of 20,000): a block of 4 MB made and given
+back (the mapping kept reused: no system call) 14.22 Rust, 14.23 prom;
+a block grown by 8 bytes in its room 7.86 Rust, 7.58 prom.
+
+**Whole programs** (CPU ms, medians of 21 runs in random order, native
+code cached first; 600,000 integers added to a list, 200 times: a list
+of 4.8 MB grown in its mapping and given back each time): main 151.1,
+this change 150.7 (the prom functions); on the VM 954 and 955. The same
+binary with `PROM_KERNEL=rust` ran it in 121.6 (91 to 125, where the
+others stay within 148 to 152), though main with `PROM_KERNEL=rust`
+runs the same Rust functions in 151.0: a profile shows the same loop in
+the code generated for the flow, and a little less time zeroing; with
+large blocks off (`PROM_BLOCK_CACHE=0`) every variant takes 110. The
+cause is not found; the prom functions are as fast as main's Rust here
+and per call.
+
+**Speed of the default path** (release, macOS arm64, CPU ms, medians of
+31 runs in random order; the machine had a load of 30 to 160 from other
+work, so the wall times are not comparable): every command within the
+noise of the series, in two series: `--version` 3.38 / 3.10 and 3.21 /
+3.15, `check selfhost` 76.66 / 77.09 and 79.34 / 79.69, `test examples
+--offline` 7.57 / 7.86 and 7.60 / 7.69, `run examples/reply` 5.36 /
+5.61 and 5.81 / 5.41, VM `check selfhost` 76.28 / 76.43 and 79.72 /
+79.47, `run lexer.prom` with empty caches 271.82 / 271.06 and 278.34 /
+284.17 (main / this change).
+
+**Memory** (max RSS, medians): `check selfhost` with empty caches 139.4
+MB on main, 137.9 MB here; `run lexer.prom` with empty caches 237.1 and
+235.0 MB; the program above 12.6 and 12.7 MB.
+
+**Sizes** (against 2a87bae): `prom` 14,571,264 to 14,601,648 bytes
+(+30,384, +0.21%; stripped +33,056); the seed unchanged (the kernel is
+compiled by it, not in it); the playground 2,412,428 to 2,412,617 bytes
+(brotli 831,258 to 830,348: kernel.prom is not in its image).
+
+**The same answers as main** (the sweep of §6.101, on the repository
+and v0.9.0, v0.12.0, v0.15.0): 29,788 commands, 265 differing: 251 in
+tests/fixtures/offline with the same exit codes and outputs (the
+`.prom-traces` race), one there the sockets fixture's `half_closed`
+(PROM-195), and 13 in examples whose `prom trace` printed "took 1.3 s"
+where the harness masks only milliseconds (runs of over a second under
+the load). `prom build` and the executables: 619 files, 97 built, 617
+the same, the other 2 the same when run again.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
